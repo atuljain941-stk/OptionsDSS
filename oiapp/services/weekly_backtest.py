@@ -29,13 +29,16 @@ def replay(config):
     sessions = {d.date(): (r.market_open.to_pydatetime().astimezone(ET),r.market_close.to_pydatetime().astimezone(ET)) for d,r in calendar.iterrows()}
     con = _connect()
     results = []
+    tables = ['options']
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='weekly_option_history'").fetchone(): tables.insert(0,'weekly_option_history')
     def snapshot(symbol, expiry, target, max_age):
         # Legacy fetch_ts is naive local time; caller explicitly selects its timezone.
         local = target.astimezone(zone).replace(tzinfo=None)
         earliest = local-dt.timedelta(minutes=max_age)
-        stamp = con.execute("SELECT MAX(fetch_ts) FROM options WHERE symbol=? AND expiration=? AND fetch_ts BETWEEN ? AND ?",(symbol,expiry,earliest.strftime("%Y-%m-%d %H:%M:%S"),local.strftime("%Y-%m-%d %H:%M:%S"))).fetchone()[0]
+        candidates = [(con.execute(f"SELECT MAX(fetch_ts) FROM {table} WHERE symbol=? AND expiration=? AND fetch_ts BETWEEN ? AND ?",(symbol,expiry,earliest.strftime("%Y-%m-%d %H:%M:%S"),local.strftime("%Y-%m-%d %H:%M:%S"))).fetchone()[0],table) for table in tables]
+        stamp, table = max(candidates,key=lambda x:x[0] or "")
         if not stamp: return None, []
-        rows = [dict(r) for r in con.execute("SELECT * FROM options WHERE symbol=? AND expiration=? AND fetch_ts=? ORDER BY id DESC",(symbol,expiry,stamp))]
+        rows = [dict(r) for r in con.execute(f"SELECT * FROM {table} WHERE symbol=? AND expiration=? AND fetch_ts=? ORDER BY id DESC",(symbol,expiry,stamp))]
         return stamp,rows
     def chain(rows):
         out={}
