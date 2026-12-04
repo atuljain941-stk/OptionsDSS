@@ -2760,6 +2760,14 @@
             Output includes all parameters plus composite scores for PS, CS, IC, CB, and PB structures. This is Weekly Plan, not Weekly Analysis.
           </div>
         </div>
+        <details style="margin:10px 0;border:1px solid var(--border);padding:10px" open>
+          <summary>Weekly Intelligence — automatic ET captures and performance</summary>
+          <p>SPY / QQQ / IWM · first trading day 10 AM ET · daily morning and pre-close · final session outcome.</p>
+          <button type="button" class="btn" onclick="weeklyIntel(false)">Refresh status / performance</button>
+          <button type="button" class="btn" onclick="weeklyIntel(true)">Run all three now</button>
+          <pre id="wk-intel-status" style="white-space:pre-wrap"></pre>
+          <div id="wk-intel-results" style="overflow:auto"></div>
+        </details>
         <div id="wk-page-tabs" style="display:flex;gap:6px;margin:8px 0 10px 0;align-items:center;flex-wrap:wrap">
           <button id="wk-tab-current" class="btn btn-primary" style="font-size:11px;padding:5px 12px" onclick="_weeklySwitchPane('current')">Current run</button>
           <button id="wk-tab-saved" class="btn btn-secondary" style="font-size:11px;padding:5px 12px" onclick="_weeklySwitchPane('saved');_weeklyPlanViewSavedRuns()">Saved plans</button>
@@ -3562,6 +3570,7 @@
 </script>
 <script src="/static/market_structure.js"></script>
 <script src="/static/app.js?v=20260925-oi-bubbles-strike-window"></script>
+<script src="/static/weekly_intelligence.js"></script>
 <script src="/static/watchlist_ui.js"></script>
 <script src="/static/trade_analyzer_ui.js"></script>
 <script src="/static/schwab_ui.js"></script>
