@@ -467,6 +467,12 @@ def create_app():
     except Exception as e:
         print(f"[app] WARNING: agentic_ai_scanner not loaded — {e}")
     try:
+        from .services.weekly_intelligence import register, start
+        register(app)
+        start(app)
+    except Exception as e:
+        print(f"[app] WARNING: weekly intelligence not started — {e}")
+    try:
         from .services.scheduled_jobs import start_daily_jobs
         started_daily = start_daily_jobs(app)
         print(f"[app] Scheduler Hub dispatcher {'started' if started_daily else 'already running'} (nonessential jobs paused by lean mode)")
