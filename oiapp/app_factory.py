@@ -467,6 +467,12 @@ def create_app():
     except Exception as e:
         print(f"[app] WARNING: agentic_ai_scanner not loaded — {e}")
     try:
+        from .scanners.alert_intelligence import register as register_alert_intelligence, start as start_alert_intelligence
+        register_alert_intelligence(app)
+        start_alert_intelligence(app)
+    except Exception as e:
+        print(f"[app] WARNING: alert intelligence not started: {e}")
+    try:
         from .services.weekly_intelligence import register, start
         register(app)
         start(app)
