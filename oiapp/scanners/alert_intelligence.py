@@ -56,6 +56,7 @@ def evaluate(config, persist=True):
     import pandas_market_calendars as mcal
     from .backtest_engine import _parse_legs_fallback
     from .alert_diagnostics import analyze, features, number
+    from .alert_regime import Regimes
     c=connection()
     try:
         ensure(c)
@@ -80,6 +81,7 @@ def evaluate(config, persist=True):
         cal=mcal.get_calendar("NYSE").schedule(first-dt.timedelta(days=7),now.date()+dt.timedelta(days=60))
         sessions={d.date():v.market_close.to_pydatetime().astimezone(ET) for d,v in cal.iterrows()}
         dates=sorted(sessions)
+        regimes=Regimes(c,first)
         prices={}
         results=[]
         for r in rows:
@@ -103,9 +105,15 @@ def evaluate(config, persist=True):
             feature=c.execute("SELECT payload FROM alert_intelligence_features WHERE alert_id=?",(r["id"],)).fetchone()
             try: factors=features(json.loads(feature[0])) if feature else {}
             except (ValueError,TypeError,AttributeError): factors={}
+            try:
+                original=json.loads(feature[0]).get("opportunity",{}) if feature else {}
+                sector=original.get("sector_etf") if isinstance(original,dict) else None
+                if not isinstance(sector,str):sector=None
+            except (ValueError,TypeError,AttributeError):sector=None
+            context=regimes.alert(sym,sent.date().isoformat(),sector)
             future=[d for d in dates if d>sent.date()]
             for h in config["horizons"]:
-                base={"alert_id":r["id"],"source":k,"label":r.get("source_label") or r["bucket"],"symbol":sym,"alert_date":r["alert_date"],"sent_at":sent.isoformat(),"horizon":str(h),"direction":direction,"score":r.get("score"),"pop":r.get("pop"),"dte":r.get("dte"),"trade_type":r["trade_type"],"entry":entry,"entry_source":entry_source,"feature_available":bool(feature),"features":factors,"status":"missing"}
+                base={"alert_id":r["id"],"source":k,"label":r.get("source_label") or r["bucket"],"symbol":sym,"alert_date":r["alert_date"],"sent_at":sent.isoformat(),"horizon":str(h),"direction":direction,"score":r.get("score"),"pop":r.get("pop"),"dte":r.get("dte"),"trade_type":r["trade_type"],"grade":r.get("grade") or "Unknown","setup":r.get("bucket") or "Unknown","regime":context,"entry":entry,"entry_source":entry_source,"feature_available":bool(feature),"features":factors,"status":"missing"}
                 if h=="expiry":
                     try: target=dt.date.fromisoformat(r["expiry"])
                     except (ValueError,TypeError):base["reason"]="No expiry";results.append(base);continue
@@ -121,6 +129,11 @@ def evaluate(config, persist=True):
                 if entry and entry>0:
                     ret=100*(close/entry-1)
                     base["return_pct"]=round(ret,3)
+                    spy_dates,spy_prices=regimes.series("SPY")
+                    prior=[d for d in spy_dates if d<sent.date().isoformat()]
+                    if prior and str(target) in spy_prices:
+                        base["benchmark_prior_close_return_pct"]=round(100*(spy_prices[str(target)]/spy_prices[prior[-1]]-1),3)
+                        if entry_source=="recorded alert":base["relative_return_proxy_pct"]=round(ret-base["benchmark_prior_close_return_pct"],3)
                     if direction in ("bullish","bearish") and entry_source=="recorded alert":base["direction_win"]=ret>0 if direction=="bullish" else ret<0
                     path=[bars[str(d)] for d in dates if sent.date()<d<=target and str(d) in bars]
                     highs=[float(b["high"]) for b in path if b.get("high") is not None]
