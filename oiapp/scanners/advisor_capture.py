@@ -15,8 +15,14 @@ def record_score(fn):
     signature=inspect.signature(fn)
     @functools.wraps(fn)
     def wrapped(*args,**kwargs):
-        result=fn(*args,**kwargs)
         attempt=_current.get()
+        if attempt is not None:
+            bound=signature.bind(*args,**kwargs);bound.apply_defaults()
+            if bound.arguments.get("params") is None:
+                from ..services.scoring_params import get_params
+                bound.arguments["params"]=get_params()
+            args,kwargs=bound.args,bound.kwargs
+        result=fn(*args,**kwargs)
         if attempt is not None:
             try:
                 bound=signature.bind(*args,**kwargs);bound.apply_defaults()
