@@ -71,11 +71,17 @@ def run_slot(app, kind, scheduled, manual=False):
                     try:
                         exists = con.execute("SELECT 1 FROM saved_scanner_runs WHERE scanner_key=? AND run_name=?",("weekly_plan",name)).fetchone()
                     finally: con.close()
-                    if exists: continue
+                    if exists:
+                        continue
                     monday = scheduled.date()-dt.timedelta(days=scheduled.weekday())
                     initial = next((r["payload"] for r in list_saved_scanner_runs("weekly_plan",symbol=symbol,limit=200) if r["payload"].get("schedule_kind")=="initial" and monday.isoformat() <= r["payload"].get("scheduled_et","")[:10] <= scheduled.date().isoformat()),None)
                     if kind=="outcome":
-                        if not initial: raise RuntimeError("No initial capture for this week")
+                        if not initial:
+                            message = "Skipped weekly outcome: no initial capture for this week"
+                            if _status.get(symbol) != message:
+                                app.logger.info("%s: %s", symbol, message)
+                            _status[symbol] = message
+                            continue
                         import yfinance as yf
                         bars = yf.Ticker(symbol).history(period="5d",interval="5m",prepost=False)
                         start = dt.datetime.fromisoformat(initial["capture_finished_et"])

@@ -114,6 +114,8 @@ def evaluate(config, persist=True, backfill=False):
                 sector=original.get("sector_etf") if isinstance(original,dict) else None
                 if not isinstance(sector,str):sector=None
             except (ValueError,TypeError,AttributeError):sector=None
+            from .advisor_sector import sector_at
+            sector=sector or sector_at(c,sym,sent.date().isoformat())
             context=regimes.alert(sym,sent.date().isoformat(),sector)
             future=[d for d in dates if d>sent.date()]
             for h in config["horizons"]:
@@ -208,6 +210,12 @@ def evaluate(config, persist=True, backfill=False):
 def register(app):
     from .scanner_improvement import register as register_improvement
     register_improvement(app)
+    from .advisor_deployment import register as register_deployment
+    register_deployment(app)
+    from .advisor_sector import register as register_sector
+    register_sector(app)
+    from .advisor_weight_replay import register as register_weights
+    register_weights(app)
     from flask import request,jsonify,render_template
     from .signal_notifier import _ensure_table
     @app.get("/alert-intelligence")

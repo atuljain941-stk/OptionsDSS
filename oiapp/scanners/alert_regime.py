@@ -20,7 +20,7 @@ class Regimes:
                 v=number(r[1])
                 if v is not None and v>0:rows[str(r[0])[:10]]=v
             self.origin[symbol]="price_cache"
-            if symbol in ("SPY","QQQ","IWM"):
+            if symbol in ("SPY","QQQ","IWM","XLB","XLC","XLE","XLF","XLI","XLK","XLP","XLRE","XLU","XLV","XLY"):
                 extra={str(r[0]):float(r[1]) for r in self.con.execute("SELECT date,close FROM alert_regime_history WHERE symbol=? AND date>=?",(symbol,self.first))}
                 if extra:
                     rows.update(extra);self.origin[symbol]="cached benchmark backfill + local cache"
