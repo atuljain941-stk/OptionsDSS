@@ -34,7 +34,7 @@ def proposals(c,run):
         source=report["source"];candidate=report.get("candidate")
         if not source.startswith("id:") or known.get(source,{}).get("kind")!="trade_scanner" or not candidate:continue
         rule=candidate["rule"]
-        if not candidate.get("improved") or any(f not in ("grade","setup","score","pop","dte_band") for f,op,v in rule):continue
+        if not candidate.get("improved") or any(f not in ("grade","setup","score","pop","dte_band","market","sector","reward_risk") for f,op,v in rule):continue
         out.append({"source":source,"strategy":report["strategy"],"rule":rule,"evidence":candidate,"reason":"Training-selected filter improved later estimated P&L, expectancy and risk-weighted return. Existing alerts only."})
     return out
 
@@ -113,6 +113,18 @@ def load_policies(source_id):
 def evaluate_output(state,opp,bucket,dry_run):
     source,ident,rules,shadow,shadow_rules=state
     row={**opp,"setup":bucket}
+    row["risk"]=100*(number(opp.get("max_loss")) or 0)
+    row["credit"]=number(opp.get("rr"))*row["risk"]/100 if number(opp.get("rr")) is not None else None
+    fields={f for group in (rules,shadow_rules) for rule in group.values() for f,op,v in rule}
+    if fields & {"market","sector"}:
+        from .alert_intelligence import connection
+        from .alert_regime import Regimes
+        from zoneinfo import ZoneInfo
+        day=dt.datetime.now(ZoneInfo("America/New_York")).date()
+        c=connection()
+        try:
+            row["regime"]=Regimes(c,day).alert(opp["symbol"],day.isoformat(),opp.get("sector_etf"))
+        finally:c.close()
     if shadow and not dry_run:
         from .alert_intelligence import connection
         c=connection()
