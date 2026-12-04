@@ -37,10 +37,12 @@ def sources(c):
     out={}
     for r in c.execute("SELECT id,kind,label,query_text FROM signal_notifier_sources"):
         out["id:"+str(r["id"])]={"label":r["label"],"kind":r["kind"],"query":r["query_text"],"count":0}
-    for r in c.execute("SELECT source_id,source_kind,source_label,bucket,COUNT(*) n FROM signal_notifier_alerts GROUP BY source_id,source_kind,source_label,bucket"):
+    for r in c.execute("SELECT source_id,source_kind,source_label,bucket,COUNT(*) n, MIN(alert_date) first_date, MAX(alert_date) last_date FROM signal_notifier_alerts GROUP BY source_id,source_kind,source_label,bucket"):
         d=dict(r); k=key(d)
         out.setdefault(k,{"label":d["source_label"] or d["bucket"],"kind":d["source_kind"] or "legacy","count":0})
         out[k]["count"]+=d["n"]
+        out[k]["first_date"]=min(out[k].get("first_date") or d["first_date"],d["first_date"])
+        out[k]["last_date"]=max(out[k].get("last_date") or d["last_date"],d["last_date"])
     return out
 
 def capture(c,alert_id,opp,source_id):
@@ -58,8 +60,19 @@ def evaluate(config, persist=True):
         ensure(c)
         rows=[dict(r) for r in c.execute("SELECT * FROM signal_notifier_alerts ORDER BY alert_date,id")]
         selected=config.get("sources",{})
-        rows=[r for r in rows if key(r) in selected and (not config.get("start") or r["alert_date"]>=config["start"]) and (not config.get("end") or r["alert_date"]<=config["end"]) and (config.get("historical") or r.get("sent_at","")>=config.get("enabled_at",""))]
-        if not rows:return {"config":config,"results":[],"summary":[],"optimization":[]}
+        diagnostics={"total_alerts":len(rows),"selected_sources":len(selected),"source_counts":{}}
+        for k in selected:
+            subset=[r for r in rows if key(r)==k]
+            diagnostics["source_counts"][k]={"total":len(subset),"first_date":min((r["alert_date"] for r in subset),default=None),"last_date":max((r["alert_date"] for r in subset),default=None)}
+        rows=[r for r in rows if key(r) in selected]
+        diagnostics["source_matched"]=len(rows)
+        rows=[r for r in rows if (not config.get("start") or r["alert_date"]>=config["start"]) and (not config.get("end") or r["alert_date"]<=config["end"])]
+        diagnostics["date_matched"]=len(rows)
+        rows=[r for r in rows if config.get("historical") or r.get("sent_at","")>=(config.get("enabled_at") or "")]
+        diagnostics["matched_alerts"]=len(rows)
+        if not rows:
+            diagnostics["message"]="Select at least one source." if not selected else "No alerts match the selected sources." if not diagnostics["source_matched"] else "No selected alerts in this date range. Check source date coverage or clear dates." if not diagnostics["date_matched"] else "Historical alerts excluded by tracking settings."
+            return {"config":config,"results":[],"summary":[],"optimization":[],"diagnostics":diagnostics}
         zone=ZoneInfo(config["timezone"])
         now=dt.datetime.now(ET)
         first=min(dt.date.fromisoformat(r["alert_date"]) for r in rows)
@@ -74,7 +87,9 @@ def evaluate(config, persist=True):
             try:
                 sent=dt.datetime.fromisoformat(r["sent_at"])
                 sent=(sent.replace(tzinfo=zone) if sent.tzinfo is None else sent).astimezone(ET)
-            except (ValueError,TypeError):continue
+            except (ValueError,TypeError):
+                diagnostics["invalid_timestamps"]=diagnostics.get("invalid_timestamps",0)+1
+                continue
             if sym not in prices:
                 prices[sym]={x["date"]:dict(x) for x in c.execute("SELECT * FROM price_cache WHERE symbol=? AND date>=? ORDER BY date",(sym,first.isoformat()))}
             bars=prices[sym]
@@ -155,7 +170,11 @@ def evaluate(config, persist=True):
             b=[x for x in test if x["score"]>=threshold]
             if gain>0 and len(b)>=10 and len(b)<len(test) and rate(b)>rate(test):
                 optimization.append({"source":k,"horizon":h,"suggested_min_score":threshold,"train_n":len(train),"test_n":len(test),"filtered_test_n":len(b),"baseline_test_win_pct":round(100*rate(test),2),"filtered_test_win_pct":round(100*rate(b),2),"note":"Exploratory score filter; not a production change or proof of profitability."})
-        return {"config":config,"results":results,"summary":summary,"optimization":optimization}
+        diagnostics["evaluated"]=sum(x["status"]=="evaluated" for x in results)
+        diagnostics["pending"]=sum(x["status"]=="pending" for x in results)
+        diagnostics["missing"]=sum(x["status"]=="missing" for x in results)
+        diagnostics["message"]="Matched alerts but no evaluable outcomes. Check cached prices and pending dates." if not diagnostics["evaluated"] else "Analysis completed."
+        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics}
     finally:c.close()
 
 def register(app):
