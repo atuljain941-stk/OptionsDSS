@@ -45,6 +45,7 @@ def sources(c):
 
 def capture(c,alert_id,opp,source_id):
     # Called inside notifier transaction. No external requests or live reconstruction.
+    c.execute("CREATE TABLE IF NOT EXISTS alert_intelligence_features(alert_id INTEGER PRIMARY KEY, captured_at TEXT NOT NULL, payload TEXT NOT NULL)")
     source=c.execute("SELECT * FROM signal_notifier_sources WHERE id=?",(source_id,)).fetchone() if source_id is not None else None
     payload={"opportunity":opp,"source":dict(source) if source else None}
     c.execute("INSERT OR IGNORE INTO alert_intelligence_features VALUES(?,?,?)",(alert_id,dt.datetime.now(ET).isoformat(),json.dumps(payload,default=str)))
@@ -90,11 +91,12 @@ def evaluate(config, persist=True):
                 if h=="expiry":
                     try: target=dt.date.fromisoformat(r["expiry"])
                     except (ValueError,TypeError):base["reason"]="No expiry";results.append(base);continue
+                    if target>now.date():base.update(status="pending",reason="Expiry not reached");results.append(base);continue
                     target=max((d for d in dates if d<=target),default=None)
                 else: target=future[int(h)-1] if len(future)>=int(h) else None
                 if target is None or target<sent.date():base["reason"]="Invalid target";results.append(base);continue
                 base["target"]=str(target)
-                if sessions[target]>now:base.update(status="pending",reason="Session not closed");results.append(base);continue
+                if target not in sessions or sessions[target]>now:base.update(status="pending",reason="Session not closed");results.append(base);continue
                 bar=bars.get(str(target))
                 if not bar or not bar.get("close"):base["reason"]="Missing exact session close";results.append(base);continue
                 close=float(bar["close"]);base["close"]=close
@@ -124,8 +126,10 @@ def evaluate(config, persist=True):
                             base.update(estimated_pnl=round(pnl,2),ror=round(100*pnl/(100*(width-credit)),2),option_win=pnl>0,pricing="estimated entry credit / expiry intrinsic, before fees")
                 base["status"]="evaluated"
                 results.append(base)
-                if persist:c.execute("INSERT OR REPLACE INTO alert_intelligence_outcomes VALUES(?,?,?)",(r["id"],str(h),json.dumps(base)))
-        if persist:c.commit()
+                
+        if persist:
+            c.executemany("INSERT OR REPLACE INTO alert_intelligence_outcomes VALUES(?,?,?)",[(x["alert_id"],x["horizon"],json.dumps(x)) for x in results if x["status"]=="evaluated"])
+            c.commit()
         def stats(items):
             d=[x for x in items if "direction_win" in x];o=[x for x in items if "estimated_pnl" in x]
             gains=sum(max(0,x["estimated_pnl"]) for x in o);loss=-sum(min(0,x["estimated_pnl"]) for x in o)
@@ -174,7 +178,7 @@ def register(app):
                         if p.get(k):dt.date.fromisoformat(p[k])
                     if p.get("start") and p.get("end") and p["start"]>p["end"]:raise ValueError()
                 except Exception:return jsonify(error="Invalid timezone or dates"),400
-                old=settings(c);p["enabled_at"]=old.get("enabled_at") if old.get("continuous") else dt.datetime.now().isoformat()
+                old=settings(c);p["enabled_at"]=old.get("enabled_at") or dt.datetime.now().isoformat() if old.get("continuous") else dt.datetime.now().isoformat()
                 c.execute("INSERT OR REPLACE INTO alert_intelligence_settings VALUES(1,?)",(json.dumps(p),));c.commit()
             return jsonify(config=settings(c),sources=sources(c))
         finally:c.close()
