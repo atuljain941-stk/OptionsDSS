@@ -3,3 +3,5 @@ yfinance
 pandas
 waitress
 tastytrade
+pandas_market_calendars
+tzdata

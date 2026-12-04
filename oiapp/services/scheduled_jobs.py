@@ -234,8 +234,6 @@ def _scheduler_loop(app) -> None:
         ('gex_snapshot_pre', 'GEX plan (premarket)',
          'Saves retained 8:45 AM GEX-plan snapshots for SPY, QQQ, and IWM.',
          lambda: _run_gex_premarket_snapshots(app), {"times": ["08:45"], "weekdays": [0, 1, 2, 3, 4]}, (0, 1, 2, 3, 4)),
-        ('weekly_plan_snapshot', 'Weekly plan snapshot', 'Saves the SPY weekly options plan (Mondays only).',
-         lambda: _run_weekly_plan_snapshot(app), {"times": ["10:00"], "weekdays": [0]}, (0,)),
         ('weekly_plan_grading', 'Weekly plan grading (backtest)',
          'Grades prior Monday weekly-plan snapshots whose Friday expiry has passed against the realized close -- '
          'builds the real (non-approximated) track record. Fridays after close.',

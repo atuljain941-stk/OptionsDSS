@@ -1365,6 +1365,8 @@ def _fetch_tf_history(symbol, timeframe="1d"):
         if tf in ("2h", "4h"):
             df = get_history_cached(sym, period="90d", interval="1h")
             return _resample_history(df, tf)
+        if tf == "15m":
+            return get_history_cached(sym, period="30d", interval="15m")
         if tf == "1h":
             return get_history_cached(sym, period="60d", interval="1h")
         if tf in ("1w", "weekly"):
@@ -1500,6 +1502,8 @@ def _tf_profile(symbol, timeframe="1d", change_mult=2.0, vol_mult=1.2):
             "bars": len(C),
             "last_time": str(idx[-1])[:19] if idx else None,
             "close": round(C[-1], 2),
+            "open": O[-1], "high": H[-1], "low": L[-1], "volume": V[-1],
+            "ema13": round(_series_ema(C, 13)[-1], 2),
             "change_pct": round(chg[-1], 2),
             "ema20": round(e20, 2), "ema50": round(e50, 2), "ema200": round(e200, 2),
             "rsi": round(rsi, 1), "rsi_diff90": round(rd, 1),
@@ -1943,6 +1947,8 @@ def api_weekly():
         "1d": _tf_profile(sym, "1d"),
         "4h": _tf_profile(sym, "4h"),
         "2h": _tf_profile(sym, "2h"),
+        "1h": _tf_profile(sym, "1h"),
+        "15m": _tf_profile(sym, "15m"),
     }
 
     # IV rank
@@ -2461,7 +2467,7 @@ def api_weekly():
         "iv_atm":round(iv_atm,2),"iv_rank":iv_rank,"option_chain":chain_ctx,"vix":vix_ctx,
         "rsi":round(rsi14_val,1),"rsi_ema_diff":round(rsi_ema_diff,1),
         "macd_hist":round(macd_h,4),"adx":(profiles.get("1d") or {}).get("adx",20),
-        "ema20":round(ema20,2),"ema50":round(ema50,2),"ema200":round(ema200,2),
+        "ema13":(profiles.get("1d") or {}).get("ema13"),"ema20":round(ema20,2),"ema50":round(ema50,2),"ema200":round(ema200,2),
         "skew_factor":round(skew_f,2),"otm_pct":round(otm*100,1),
         "expected_move":expected_move,
         "timeframes":profiles,
