@@ -58,6 +58,7 @@ def evaluate(config, persist=True, backfill=False):
     from .alert_diagnostics import analyze, features, number
     from .alert_regime import Regimes
     from .scanner_improvement import recommendations
+    from .advisor import report as advisor_report
     c=connection()
     try:
         ensure(c)
@@ -199,7 +200,7 @@ def evaluate(config, persist=True, backfill=False):
         diagnostics["pending"]=sum(x["status"]=="pending" for x in results)
         diagnostics["missing"]=sum(x["status"]=="missing" for x in results)
         diagnostics["message"]="Matched alerts but no evaluable outcomes. Check cached prices and pending dates." if not diagnostics["evaluated"] else "Analysis completed."
-        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics,"advanced":analyze(results),"improvements":recommendations(results),"analysis_version":5}
+        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics,"advanced":analyze(results),"improvements":recommendations(results),"analysis_version":6,"advisor_report":advisor_report(results)}
     finally:c.close()
 
 def register(app):

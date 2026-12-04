@@ -39,6 +39,30 @@ function regimeControls(p){
  };
  $('regime-export').onclick=()=>{if(!comparison)return;const u=URL.createObjectURL(new Blob([JSON.stringify(comparison,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='regime-comparison.json';a.click();URL.revokeObjectURL(u);};
 }
+function renderAdvisorReport(p){
+ const box=$('advisor-report');box.replaceChildren();
+ const reports=p.advisor_report||[];
+ const label=k=>sources[k]?.label||k;
+ const headers=['Sample','Trades','P&L $','Expectancy $','Win %','Profit factor','Risk-weighted ROR %','Symbols','Entry dates'];
+ const row=(n,x)=>[n,x.option_n,x.pnl,x.expectancy,x.option_win_pct,x.profit_factor,x.risk_weighted_ror,x.symbols,x.entry_dates];
+ for(const [i,r] of reports.entries()){
+ const panel=document.createElement('section');box.append(panel);
+ const add=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;panel.append(n);return n;};
+ add('h3',label(r.source)+' / '+r.strategy);
+ add('p','Eligible clean expiry outcomes: '+r.eligible+' / '+r.alerts+'; excluded '+r.excluded+'.');
+ const d=add('div','');d.id='advisor-base-'+i;table(d.id,headers,[row('All eligible',r.baseline)]);
+ const f=add('div','');f.id='advisor-findings-'+i;table(f.id,['Factor','Value',...headers.slice(1)],r.findings.slice(0,5).map(x=>[x.field,x.value,...row('',x).slice(1)]));
+ if(!r.candidate){add('p','Action: collect more evidence / retain current rules. '+(r.reason||''));continue;}
+ const c=r.candidate;
+ add('h4',c.improved?'Candidate for further validation':'Do not promote: test criteria not met');
+ add('p','Retain alerts where '+c.rule.map(x=>x.join(' ')).join(' AND ')+'; test starts '+r.split+'.');
+ add('p','Estimated P&L change: $'+(c.pnl_delta??'—')+'. '+c.note);
+ const m=add('div','');m.id='advisor-test-'+i;table(m.id,headers,[row('Test baseline',c.baseline),row('Test filtered',c.filtered)]);
+ const b=add('button','View retained test alerts');b.onclick=()=>{const ids=new Set(c.alert_ids);table('candidate-evidence',['Alert','Symbol','Date','Grade','Setup','P&L $'],p.results.filter(x=>x.horizon==='expiry'&&ids.has(x.alert_id)).map(x=>[x.alert_id,x.symbol,x.alert_date,x.grade,x.setup,x.estimated_pnl]));$('candidate-evidence').scrollIntoView({block:'nearest'});};
+ }
+ if(!reports.length)box.textContent='No strategy reports. Run a fresh analysis with expiry selected.';
+ $('advisor-export').onclick=()=>{const u=URL.createObjectURL(new Blob([JSON.stringify({run_id:p.run_id,config:p.config,reports},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='scanner-advisor-report.json';a.click();URL.revokeObjectURL(u);};
+}
 function advisor(p){
  const box=$('advisor-actions');box.replaceChildren();
  const label=k=>sources[k]?.label||k;
@@ -46,7 +70,8 @@ function advisor(p){
  const coverage=['SPY','QQQ','IWM'].map(s=>{const a=unique.map(x=>x.regime?.benchmark_context?.[s]).filter(Boolean);return [s,a.filter(x=>x.daily!=='Unknown').length,unique.length,a.length?Math.min(...a.map(x=>x.bars||0)):null,a.find(x=>x.fetch_error)?.fetch_error||a.find(x=>x.reason)?.reason||'—'];});
  table('advisor-coverage',['Benchmark','Known alerts','Total alerts','Minimum prior bars','Coverage issue'],coverage);
  function note(t){const n=document.createElement('p');n.textContent=t;box.append(n);}
- if(p.analysis_version!==5)note('Rerun analysis with V5 to obtain profitability-first recommendations.');
+ if(p.analysis_version!==6)note('Rerun analysis with V6 to obtain full advisor reports.');
+ renderAdvisorReport(p);
  const unknown=unique.filter(x=>!x.regime?.market_daily||x.regime.market_daily==='Unknown').length;
  if(unknown)note('Priority: repair market coverage. '+unknown+' of '+unique.length+' alerts have unknown regime. Use Rebuild Historical Regimes & Run.');
  const rows=(p.improvements||[]).filter(x=>x.improved&&x.pnl_delta!=null);
