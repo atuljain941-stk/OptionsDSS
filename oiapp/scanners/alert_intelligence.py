@@ -57,6 +57,7 @@ def evaluate(config, persist=True):
     from .backtest_engine import _parse_legs_fallback
     from .alert_diagnostics import analyze, features, number
     from .alert_regime import Regimes
+    from .scanner_improvement import recommendations
     c=connection()
     try:
         ensure(c)
@@ -197,10 +198,12 @@ def evaluate(config, persist=True):
         diagnostics["pending"]=sum(x["status"]=="pending" for x in results)
         diagnostics["missing"]=sum(x["status"]=="missing" for x in results)
         diagnostics["message"]="Matched alerts but no evaluable outcomes. Check cached prices and pending dates." if not diagnostics["evaluated"] else "Analysis completed."
-        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics,"advanced":analyze(results)}
+        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics,"advanced":analyze(results),"improvements":recommendations(results),"analysis_version":4}
     finally:c.close()
 
 def register(app):
+    from .scanner_improvement import register as register_improvement
+    register_improvement(app)
     from flask import request,jsonify,render_template
     from .signal_notifier import _ensure_table
     @app.get("/alert-intelligence")
@@ -232,6 +235,7 @@ def register(app):
             try:ensure(c);p=settings(c)
             finally:c.close()
             result=evaluate(p);rid=uuid.uuid4().hex
+            result["run_id"]=rid
             c=connection()
             try:c.execute("INSERT INTO alert_intelligence_runs VALUES(?,?,?)",(rid,dt.datetime.now(ET).isoformat(),json.dumps(result)));c.commit()
             finally:c.close()
