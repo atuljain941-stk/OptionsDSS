@@ -49,6 +49,7 @@ def recommendations(results):
 def ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS scanner_improvement_versions(
       id TEXT PRIMARY KEY, created_at TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS scanner_change_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, version_id TEXT NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL)""")
     c.commit()
 
 def register(app):
@@ -74,6 +75,7 @@ def register(app):
             candidate=candidates[index];candidate["run_id"]=run_id
             ident=uuid.uuid4().hex
             c.execute("INSERT INTO scanner_improvement_versions VALUES(?,?,?,?)",(ident,dt.datetime.now(dt.timezone.utc).isoformat(),"draft",json.dumps(candidate)));c.commit()
+            c.execute("INSERT INTO scanner_change_audit(version_id,event,payload,created_at) VALUES(?,?,?,?)",(ident,"draft_created",json.dumps(candidate),dt.datetime.now(dt.timezone.utc).isoformat()));c.commit()
             return jsonify(id=ident)
         finally:c.close()
     @app.post("/alert-intelligence/versions/<ident>/status")
@@ -82,6 +84,10 @@ def register(app):
         if status not in ("draft","reviewed","archived"):return jsonify(error="Invalid review status"),400
         c=connection()
         try:
-            ensure(c);cur=c.execute("UPDATE scanner_improvement_versions SET status=? WHERE id=?",(status,ident));c.commit()
+            ensure(c)
+            old=c.execute("SELECT status FROM scanner_improvement_versions WHERE id=?",(ident,)).fetchone()
+            if not old:return jsonify(error="Not found"),404
+            cur=c.execute("UPDATE scanner_improvement_versions SET status=? WHERE id=?",(status,ident))
+            c.execute("INSERT INTO scanner_change_audit(version_id,event,payload,created_at) VALUES(?,?,?,?)",(ident,"review_status",json.dumps({"before":old[0],"after":status}),dt.datetime.now(dt.timezone.utc).isoformat()));c.commit()
             return jsonify(ok=True) if cur.rowcount else (jsonify(error="Not found"),404)
         finally:c.close()
