@@ -55,6 +55,7 @@ def capture(c,alert_id,opp,source_id):
 def evaluate(config, persist=True):
     import pandas_market_calendars as mcal
     from .backtest_engine import _parse_legs_fallback
+    from .alert_diagnostics import analyze, features, number
     c=connection()
     try:
         ensure(c)
@@ -100,9 +101,11 @@ def evaluate(config, persist=True):
                 entry=bars[str(prior[-1])]["close"] if prior else None
                 entry_source="prior close proxy"
             feature=c.execute("SELECT payload FROM alert_intelligence_features WHERE alert_id=?",(r["id"],)).fetchone()
+            try: factors=features(json.loads(feature[0])) if feature else {}
+            except (ValueError,TypeError,AttributeError): factors={}
             future=[d for d in dates if d>sent.date()]
             for h in config["horizons"]:
-                base={"alert_id":r["id"],"source":k,"label":r.get("source_label") or r["bucket"],"symbol":sym,"alert_date":r["alert_date"],"sent_at":sent.isoformat(),"horizon":str(h),"direction":direction,"score":r.get("score"),"pop":r.get("pop"),"dte":r.get("dte"),"trade_type":r["trade_type"],"entry":entry,"entry_source":entry_source,"feature_available":bool(feature),"status":"missing"}
+                base={"alert_id":r["id"],"source":k,"label":r.get("source_label") or r["bucket"],"symbol":sym,"alert_date":r["alert_date"],"sent_at":sent.isoformat(),"horizon":str(h),"direction":direction,"score":r.get("score"),"pop":r.get("pop"),"dte":r.get("dte"),"trade_type":r["trade_type"],"entry":entry,"entry_source":entry_source,"feature_available":bool(feature),"features":factors,"status":"missing"}
                 if h=="expiry":
                     try: target=dt.date.fromisoformat(r["expiry"])
                     except (ValueError,TypeError):base["reason"]="No expiry";results.append(base);continue
@@ -129,7 +132,8 @@ def evaluate(config, persist=True):
                 if h=="expiry" and r["trade_type"] in ("PS","CS","IC"):
                     p={n:r.get(n+"_strike") for n in ("short_put","long_put","short_call","long_call")}
                     if all(v is None for v in p.values()):p=_parse_legs_fallback(r["trade_type"],r.get("legs") or "")
-                    credit=r.get("est_credit")
+                    credit=number(r.get("est_credit"))
+                    base["option_quality"]="Missing or invalid credit/strikes"
                     sp,lp,sc,lc=(p[n] for n in ("short_put","long_put","short_call","long_call"))
                     put=r["trade_type"] in ("PS","IC");call=r["trade_type"] in ("CS","IC")
                     valid=(not put or (sp is not None and lp is not None and sp>lp)) and (not call or (sc is not None and lc is not None and lc>sc)) and (not (put and call) or sp<sc)
@@ -138,6 +142,12 @@ def evaluate(config, persist=True):
                         if 0<credit<width:
                             loss=(min(sp-lp,max(0,sp-close)) if put else 0)+(min(lc-sc,max(0,close-sc)) if call else 0)
                             pnl=100*(credit-loss)
+                            base.pop("option_quality",None)
+                            base["credit"]=credit
+                            base["strikes"]=p
+                            base["risk"]=100*(width-credit)
+                            reported=number(r.get("max_loss_amt"))
+                            if reported is not None and abs(reported-(width-credit))>0.05:base["option_quality"]="Reported risk differs from calculated per-share risk"
                             base.update(estimated_pnl=round(pnl,2),ror=round(100*pnl/(100*(width-credit)),2),option_win=pnl>0,pricing="estimated entry credit / expiry intrinsic, before fees")
                 base["status"]="evaluated"
                 results.append(base)
@@ -174,7 +184,7 @@ def evaluate(config, persist=True):
         diagnostics["pending"]=sum(x["status"]=="pending" for x in results)
         diagnostics["missing"]=sum(x["status"]=="missing" for x in results)
         diagnostics["message"]="Matched alerts but no evaluable outcomes. Check cached prices and pending dates." if not diagnostics["evaluated"] else "Analysis completed."
-        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics}
+        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics,"advanced":analyze(results)}
     finally:c.close()
 
 def register(app):
