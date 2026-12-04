@@ -1,9 +1,9 @@
 (()=> {
 const $=id=>document.getElementById(id);
 let config={},sources={},result=null,settingsReady=false;
-const tabs=['overview','settings','history','factors','optimization','diagnostics','lab','improvement','versions','backtesting'];
+const tabs=['overview','settings','history','factors','optimization','diagnostics','lab','improvement','versions','deployment','backtesting'];
 function tab(t){for(const x of tabs){$(x).hidden=x!==t; $('tab-'+x).classList.toggle('active',x===t);}}
-for(const t of tabs){const b=document.createElement('button');b.id='tab-'+t;b.textContent=t==='settings'?'Tracking Settings':t==='improvement'?'Scanner Improvement':t==='versions'?'Scanner Versions':t[0].toUpperCase()+t.slice(1);b.onclick=()=>{tab(t);if(t==='versions')guard(loadVersions)();};$('tabs').append(b);}
+for(const t of tabs){const b=document.createElement('button');b.id='tab-'+t;b.textContent=t==='settings'?'Tracking Settings':t==='improvement'?'Scanner Improvement':t==='versions'?'Scanner Versions':t[0].toUpperCase()+t.slice(1);b.onclick=()=>{tab(t);if(t==='versions')guard(loadVersions)();if(t==='deployment')guard(deployRefresh)();};$('tabs').append(b);}
 tab('settings');
 async function api(path,body){const r=await fetch('/alert-intelligence'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const p=await r.json();if(!r.ok)throw Error(p.error||r.status);return p;}
 function status(t){$('status').textContent=t;}
@@ -141,5 +141,10 @@ async function runs(){const p=await api('/runs');$('runs').replaceChildren(new O
 $('run').onclick=$('save-run').onclick=guard(async()=>{$('run').disabled=$('save-run').disabled=true;try{await saveSettings();status('Evaluating current tracking configuration…');render(await api('/run',{}));await runs();tab('overview');}finally{$('run').disabled=$('save-run').disabled=false;}});
 $('refresh').onclick=guard(runs);$('runs').onchange=guard(async()=>{if($('runs').value){render(await api('/runs/'+encodeURIComponent($('runs').value)));tab('overview');}});
 $('export').onclick=()=>{if(!result)return;const u=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='alert-intelligence.json';a.click();URL.revokeObjectURL(u);};
+let deployRun=null,deployChoices=[];
+$('deploy-generate').onclick=guard(async()=>{if(!result?.run_id)throw Error('Run and save analysis first');deployRun=result.run_id;const p=await api('/deployment/generate',{run_id:deployRun});const box=$('deploy-proposals');box.replaceChildren();deployChoices=[];for(const [i,x] of p.proposals.entries()){const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';deployChoices.push(c);l.append(c,document.createTextNode((sources[x.source]?.label||x.source)+' / '+x.strategy+' : '+JSON.stringify(x.rule)+' | '+x.reason+' | Test P&L delta '+x.evidence.pnl_delta));box.append(l,document.createElement('br'));}if(!deployChoices.length)box.textContent='No supported candidate passed validation.';});
+$('deploy-save').onclick=guard(async()=>{const p=await api('/deployment/save',{run_id:deployRun,indices:deployChoices.flatMap((c,i)=>c.checked?[i]:[])});$('deploy-comparison').textContent=JSON.stringify(p,null,2);await deployRefresh();});
+async function deployRefresh(){const p=await api('/deployment');const box=$('deploy-versions');box.replaceChildren();for(const v of p.versions){const d=document.createElement('section'),h=document.createElement('h3'),pre=document.createElement('pre');h.textContent=(sources[v.source]?.label||v.source)+' / '+v.id.slice(0,8)+(p.active[v.source]===v.id?' ACTIVE':'');pre.textContent=JSON.stringify({before:v.before,after:v.after,comparison:v.comparison},null,2);d.append(h,pre);for(const action of ['shadow','activate','rollback']){const b=document.createElement('button');b.textContent=action==='activate'?'Approve & activate':action==='shadow'?'Shadow mode':'Rollback';b.onclick=guard(async()=>{if(!window.confirm(action+' version '+v.id+'? '+(action==='activate'?'This changes live notifier output.':'')))return;await api('/deployment/action',{id:v.id,action,confirm:action});await deployRefresh();});d.append(b);}box.append(d);}$('deploy-events').textContent=JSON.stringify(p.events,null,2);}
+$('deploy-refresh').onclick=guard(deployRefresh);
 guard(async()=>{await load();settingsReady=true;$('save-state').textContent='Saved configuration loaded';await runs();})()
 })();
