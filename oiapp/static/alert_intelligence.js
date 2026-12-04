@@ -39,7 +39,31 @@ function regimeControls(p){
  };
  $('regime-export').onclick=()=>{if(!comparison)return;const u=URL.createObjectURL(new Blob([JSON.stringify(comparison,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='regime-comparison.json';a.click();URL.revokeObjectURL(u);};
 }
+function advisor(p){
+ const box=$('advisor-actions');box.replaceChildren();
+ const label=k=>sources[k]?.label||k;
+ const unique=[...new Map((p.results||[]).map(x=>[x.alert_id,x])).values()];
+ const coverage=['SPY','QQQ','IWM'].map(s=>{const a=unique.map(x=>x.regime?.benchmark_context?.[s]).filter(Boolean);return [s,a.filter(x=>x.daily!=='Unknown').length,unique.length,a.length?Math.min(...a.map(x=>x.bars||0)):null,a.find(x=>x.fetch_error)?.fetch_error||a.find(x=>x.reason)?.reason||'—'];});
+ table('advisor-coverage',['Benchmark','Known alerts','Total alerts','Minimum prior bars','Coverage issue'],coverage);
+ function note(t){const n=document.createElement('p');n.textContent=t;box.append(n);}
+ if(p.analysis_version!==5)note('Rerun analysis with V5 to obtain profitability-first recommendations.');
+ const unknown=unique.filter(x=>!x.regime?.market_daily||x.regime.market_daily==='Unknown').length;
+ if(unknown)note('Priority: repair market coverage. '+unknown+' of '+unique.length+' alerts have unknown regime. Use Rebuild Historical Regimes & Run.');
+ const rows=(p.improvements||[]).filter(x=>x.improved&&x.pnl_delta!=null);
+ if(!rows.length)note('No candidate currently meets positive expectancy and improved total P&L on the later test sample. Do not change production based on these results; extend the date range.');
+ for(const [i,c] of rows.entries()){
+ note((i+1)+'. '+label(c.source)+' / '+c.strategy+': test retaining '+Object.entries(c.rule).map(([k,v])=>k+' = '+v).join(' AND ')+'. Estimated test P&L improvement $'+c.pnl_delta+'; expectancy $'+c.baseline.expectancy+' to $'+c.filtered.expectancy+'; retained '+c.retained_pct+'%; winners excluded '+c.wins_removed+', non-winners excluded '+c.nonwins_removed+'. Save candidate below for review; not a live setting.');
+ }
+ const grades=(p.advanced?.breakdown||[]).filter(x=>x.factor==='Grade × Strategy'&&x.horizon==='expiry'&&x.option_n>=10);
+ for(const source of [...new Set(grades.map(x=>x.source))]){
+ const a=grades.filter(x=>x.source===source);const bad=a.filter(x=>x.expectancy<0).sort((x,y)=>x.pnl-y.pnl)[0],good=a.filter(x=>x.expectancy>0).sort((x,y)=>y.expectancy-x.expectancy)[0];
+ if(bad)note('Investigate '+label(source)+' '+bad.value+': estimated P&L $'+bad.pnl+' across '+bad.option_n+' trades. Check regime and scoring components before changing grades.');
+ if(good)note('Promising descriptive scenario: '+good.value+' with expectancy $'+good.expectancy+' across '+good.option_n+' trades. Requires independent validation.');
+ }
+}
+$('rebuild-regimes').onclick=guard(async()=>{const b=$('rebuild-regimes');b.disabled=true;try{await saveSettings();status('Fetching historical benchmark prices and rebuilding regimes…');render(await api('/run',{backfill:true}));await runs();tab('improvement');}finally{b.disabled=false;}});
 function improvement(p){
+ advisor(p);
  const a=p.advanced||{},rows=(a.breakdown||[]).filter(x=>x.horizon==='expiry'),label=k=>sources[k]?.label||k;
  const box=$('overview-breakdowns');box.replaceChildren();
  const headers=['Source','Group','Alerts','Options n','Win %','P&L $','Expectancy $','Profit factor','ROR %'];
