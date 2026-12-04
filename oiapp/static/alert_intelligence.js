@@ -16,7 +16,31 @@ async function saveSettings(){for(const k of ['historical','continuous'])config[
 $('save').onclick=$('save-top').onclick=guard(saveSettings);
 $('clear-dates').onclick=()=>{$('start').value='';$('end').value='';$('historical').checked=true;$('save-state').textContent='Unsaved changes';};
 $('settings').addEventListener('change',()=>{$('save-state').textContent='Unsaved changes';});
+let comparison=null;
+function regimeControls(p){
+ const box=$('regime-controls');box.replaceChildren();comparison=null;$('regime-results').replaceChildren();
+ const rows=(p.results||[]).filter(x=>x.horizon==='expiry'&&x.estimated_pnl!=null);
+ const controls={};
+ function select(name,values){const l=document.createElement('label'),s=document.createElement('select');l.textContent=name+' ';s.add(new Option('All',''));for(const v of [...new Set(values.filter(Boolean))].sort())s.add(new Option(v,v));l.append(s);box.append(l);controls[name]=s;}
+ select('Source',rows.map(x=>x.source));select('Strategy',rows.map(x=>x.trade_type));select('Setup',rows.map(x=>x.setup));select('Market', ['Bullish','Bearish','Mixed','Unknown','Aligned','Countertrend']);select('Sector',['Bullish','Bearish','Transition','Unknown','Aligned']);
+ const grades=[...new Set(rows.map(x=>x.grade||'Unknown'))].sort();const checks=grades.map(g=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.checked=true;l.append(c,document.createTextNode(g));box.append(l);return [g,c];});
+ function min(name){const l=document.createElement('label'),n=document.createElement('input');n.type='number';n.min='0';n.step='any';n.placeholder='Optional';l.textContent=name+' ';l.append(n);box.append(l);return n;}
+ const score=min('Min score'),pop=min('Min POP'),rr=min('Min reward/risk');
+ $('regime-run').onclick=()=>{
+ const v=k=>controls[k].value,align=x=>x.trade_type==='PS'?'Bullish':x.trade_type==='CS'?'Bearish':x.trade_type==='IC'?'Mixed':'Unknown';
+ const baseline=rows.filter(x=>(!v('Source')||x.source===v('Source'))&&(!v('Strategy')||x.trade_type===v('Strategy')));
+ const filtered=baseline.filter(x=>{
+ const m=x.regime?.market_daily||'Unknown',s=x.regime?.sector_daily||'Unknown',a=align(x);
+ return (!v('Setup')||x.setup===v('Setup'))&&checks.some(([g,c])=>c.checked&&g===(x.grade||'Unknown'))&&(!v('Market')||(v('Market')==='Aligned'?a!=='Unknown'&&m===a:v('Market')==='Countertrend'?['Bullish','Bearish'].includes(a)&&['Bullish','Bearish'].includes(m)&&m!==a:m===v('Market')))&&(!v('Sector')||(v('Sector')==='Aligned'?a!=='Unknown'&&s===a:s===v('Sector')))&&(!score.value||x.score!=null&&x.score>=Number(score.value))&&(!pop.value||x.pop!=null&&x.pop>=Number(pop.value))&&(!rr.value||x.risk>0&&100*x.credit/x.risk>=Number(rr.value));
+ });
+ function stats(a){const gain=a.reduce((s,x)=>s+Math.max(0,x.estimated_pnl),0),loss=a.reduce((s,x)=>s-Math.min(0,x.estimated_pnl),0);return [a.length,a.length?100*a.filter(x=>x.option_win).length/a.length:null,gain-loss,a.length?(gain-loss)/a.length:null,loss?gain/loss:null,a.length?a.reduce((s,x)=>s+x.ror,0)/a.length:null];}
+ comparison={config:{...Object.fromEntries(Object.entries(controls).map(([k,s])=>[k,s.value])),grades:checks.filter(x=>x[1].checked).map(x=>x[0]),score:score.value,pop:pop.value,rr:rr.value},baseline:stats(baseline),filtered:stats(filtered),alert_ids:filtered.map(x=>x.alert_id)};
+ table('regime-results',['Sample','Trades','Win %','P&L $','Expectancy $','Profit factor','ROR %'],[['Baseline',...comparison.baseline],['Filtered',...comparison.filtered]].map(a=>a.map(x=>typeof x==='number'?Math.round(x*100)/100:x)));
+ };
+ $('regime-export').onclick=()=>{if(!comparison)return;const u=URL.createObjectURL(new Blob([JSON.stringify(comparison,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='regime-comparison.json';a.click();URL.revokeObjectURL(u);};
+}
 function advanced(p){
+ regimeControls(p);
  const a=p.advanced||{}, label=k=>sources[k]?.label||k;
  const b=a.breakdown||[], f=$('diag-factor'),h=$('diag-horizon');
  f.replaceChildren(...[...new Set(b.map(x=>x.factor))].map(x=>new Option(x,x)));

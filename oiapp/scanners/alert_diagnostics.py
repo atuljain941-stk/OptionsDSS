@@ -43,7 +43,7 @@ def analyze(results):
     groups=defaultdict(list);quality=defaultdict(int);coverage=defaultdict(int);unique={}
     for r in results:
         unique[r["alert_id"]]=r
-        for field,val in (("Strategy",r.get("trade_type")),("DTE",dte_band(r.get("dte"))),("Direction",r.get("direction"))):
+        for field,val in (("Strategy",r.get("trade_type")),("DTE",dte_band(r.get("dte"))),("Direction",r.get("direction")),("Grade",r.get("grade")),("Setup",r.get("setup")),("Setup × Strategy",str(r.get("setup"))+" / "+str(r.get("trade_type"))),("Grade × Strategy",str(r.get("grade"))+" / "+str(r.get("trade_type"))),("Market regime",r.get("regime",{}).get("market_daily")),("Market weekly (SPY)",r.get("regime",{}).get("market_weekly")),("Sector regime",r.get("regime",{}).get("sector_daily")),("Stock regime",r.get("regime",{}).get("stock_daily")),("Regime × Setup × Strategy × Grade"," / ".join(str(x or "Unknown") for x in (r.get("regime",{}).get("market_daily"),r.get("setup"),r.get("trade_type"),r.get("grade"))))):
             groups[(r["source"],r["horizon"],field,str(val or "Unknown"))].append(r)
         for field,val in (r.get("features") or {}).items():
             if isinstance(val,(int,float)):
