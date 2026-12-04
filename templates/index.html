@@ -2725,6 +2725,12 @@
 
     <!-- ════════ WEEKLY PLAN ════════ -->
     <div id="tab-weeklyplan" class="section">
+      <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+        <button type="button" id="wk-main-plan" class="btn btn-primary" onclick="weeklyMainTab('plan')">Weekly Plan</button>
+        <button type="button" id="wk-main-intel" class="btn btn-secondary" onclick="weeklyMainTab('intel')">Weekly Intelligence</button>
+        <button type="button" id="wk-main-backtest" class="btn btn-secondary" onclick="weeklyMainTab('backtest')">Weekly Backtesting</button>
+      </div>
+      <div id="wk-main-plan-pane">
       <div class="card" data-pt-pin="top" data-pt-title="Weekly Plan Controls" style="max-width:none">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px">
           <div>
@@ -2760,14 +2766,7 @@
             Output includes all parameters plus composite scores for PS, CS, IC, CB, and PB structures. This is Weekly Plan, not Weekly Analysis.
           </div>
         </div>
-        <details style="margin:10px 0;border:1px solid var(--border);padding:10px" open>
-          <summary>Weekly Intelligence — automatic ET captures and performance</summary>
-          <p>SPY / QQQ / IWM · first trading day 10 AM ET · daily morning and pre-close · final session outcome.</p>
-          <button type="button" class="btn" onclick="weeklyIntel(false)">Refresh status / performance</button>
-          <button type="button" class="btn" onclick="weeklyIntel(true)">Run all three now</button>
-          <pre id="wk-intel-status" style="white-space:pre-wrap"></pre>
-          <div id="wk-intel-results" style="overflow:auto"></div>
-        </details>
+
         <div id="wk-page-tabs" style="display:flex;gap:6px;margin:8px 0 10px 0;align-items:center;flex-wrap:wrap">
           <button id="wk-tab-current" class="btn btn-primary" style="font-size:11px;padding:5px 12px" onclick="_weeklySwitchPane('current')">Current run</button>
           <button id="wk-tab-saved" class="btn btn-secondary" style="font-size:11px;padding:5px 12px" onclick="_weeklySwitchPane('saved');_weeklyPlanViewSavedRuns()">Saved plans</button>
@@ -2813,6 +2812,46 @@
           </div>
         </div>
         <div id="wkr-result"><div style="color:var(--muted);font-size:12px;padding:16px">Pick a DTE range and view, then generate.</div></div>
+      </div>
+      </div>
+      <div id="wk-main-intel-pane" class="card" style="display:none;max-width:none">
+        <details style="margin:10px 0;border:1px solid var(--border);padding:10px" open>
+          <summary>Weekly Intelligence — automatic ET captures and performance</summary>
+          <p>SPY / QQQ / IWM · first trading day 10 AM ET · daily morning and pre-close · final session outcome.</p>
+          <button type="button" class="btn" onclick="weeklyIntel(false)">Refresh status / performance</button>
+          <button type="button" class="btn" onclick="weeklyIntel(true)">Run all three now</button>
+          <pre id="wk-intel-status" style="white-space:pre-wrap"></pre>
+          <div id="wk-intel-results" style="overflow:auto"></div>
+        </details>
+      </div>
+      <div id="wk-main-backtest-pane" class="card" style="display:none;max-width:none">
+        <div class="card-title">Weekly options backtesting</div>
+        <p>Historical OI-wall strategy replay using stored bid/ask snapshots only. All trade times are Eastern. Missing quotes or holiday sessions are skipped.</p>
+        <form id="wk-bt-form" style="display:flex;gap:12px;flex-wrap:wrap;align-items:end" onsubmit="weeklyBacktest(event)">
+          <label>Start date <input name="start" type="date" required></label>
+          <label>End date <input name="end" type="date" required></label>
+          <label>Entry day <select name="entry_day"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option></select></label>
+          <label>Entry ET <input name="entry_time" type="time" value="10:00" required></label>
+          <label>Expiry week <select name="expiry_week"><option value="0">Entry week</option><option value="1">Next week</option><option value="2">+2 weeks</option><option value="3">+3 weeks</option><option value="4">+4 weeks</option></select></label>
+          <label>Exit week <select name="exit_week"><option value="0">Entry week</option><option value="1">Next week</option><option value="2">+2 weeks</option><option value="3">+3 weeks</option><option value="4">+4 weeks</option></select></label>
+          <label>Exit day <select name="exit_day"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2" selected>Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option></select></label>
+          <label>Exit ET <input name="exit_time" type="time" value="15:45" required></label>
+          <label>Strategy <select name="strategy"><option value="IC">Iron condor</option><option value="PS">Put credit spread</option><option value="CS">Call credit spread</option><option value="AUTO">Auto OI-change rule</option></select></label>
+          <label>Width ($) <input name="width" type="number" min="0.5" max="100" step="0.5" value="5" required></label>
+          <label>Fee per leg per side ($) <input name="fee" type="number" min="0" max="20" step="0.01" value="0.65" required></label>
+          <label>Max quote age (min) <input name="tolerance" type="number" min="0" max="120" value="30" required></label>
+          <label>Stored fetch timestamp timezone <input name="source_timezone" value="America/New_York" required></label>
+          <label><input type="checkbox" name="symbols" value="SPY" checked> SPY</label>
+          <label><input type="checkbox" name="symbols" value="QQQ" checked> QQQ</label>
+          <label><input type="checkbox" name="symbols" value="IWM" checked> IWM</label>
+          <button class="btn btn-primary" type="submit">Run &amp; save backtest</button>
+        </form>
+        <p style="color:var(--muted)">Confirm the timezone used by the machine that collected historical options. AUTO is a simple OI-change rule, not a replay of the full live Weekly Plan model.</p>
+        <button type="button" class="btn" onclick="weeklyBacktestSaved()">Saved backtests</button>
+        <select id="wk-bt-saved" onchange="weeklyBacktestLoad(this.value)"><option value="">Select saved run</option></select>
+        <button type="button" class="btn" onclick="weeklyBacktestExport()">Export JSON</button>
+        <pre id="wk-bt-status" style="white-space:pre-wrap"></pre>
+        <div id="wk-bt-results" style="overflow:auto"></div>
       </div>
     </div>
 

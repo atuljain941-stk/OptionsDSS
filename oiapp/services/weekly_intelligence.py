@@ -120,6 +120,8 @@ def start(app):
     threading.Thread(target=loop,args=(app,),daemon=True,name="weekly-intelligence").start()
 
 def register(app):
+    from .weekly_backtest import register as register_backtest
+    register_backtest(app)
     from flask import jsonify
     from ..db import list_saved_scanner_runs
     @app.get("/weekly-intelligence/status")
