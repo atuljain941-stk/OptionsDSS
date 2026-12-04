@@ -398,7 +398,7 @@ def _log_alert(symbol: str, bucket: str, opp: Dict, telegram_ok: bool,
 
     con = _conn()
     try:
-        con.execute(
+        cur = con.execute(
             """INSERT INTO signal_notifier_alerts
                (alert_date, symbol, bucket, trade_type, grade, score, pop,
                 legs, rationale, manage, sent_at, telegram_ok,
@@ -424,6 +424,11 @@ def _log_alert(symbol: str, bucket: str, opp: Dict, telegram_ok: bool,
                 opp.get("est_credit"), opp.get("max_loss"),
             ),
         )
+        try:
+            from .alert_intelligence import capture
+            capture(con, cur.lastrowid, opp, source_id)
+        except Exception:
+            pass  # analytics must never interrupt alert logging
         con.commit()
     finally:
         con.close()
@@ -814,7 +819,7 @@ def _send_combined_alert(passed: List[Dict[str, Any]], *, source_id: Optional[in
 
     if not dry_run:
         for r in scored:
-            opp = {"trade_type": "SCAN", "score": r["score"], "pros": r["pros"]}
+            opp = {"trade_type": "SCAN", "score": r["score"], "pros": r["pros"], "price": r.get("price")}
             _log_alert(r["symbol"], "COMBINED", opp, ok, source_id=source_id, source_kind=source_kind,
                        source_label=source_label, message=message)
         if source_id is not None:
