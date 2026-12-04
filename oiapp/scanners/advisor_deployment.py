@@ -76,9 +76,11 @@ def register(app):
             if any(x["source"]!=source for x in selected):return jsonify(error="Select one source per version"),400
             c.execute("BEGIN IMMEDIATE")
             previous=active(c,source);before=policy(c,previous).get("after",{});after=dict(before)
-            for x in selected:after[x["strategy"]]=x["rule"]
+            for x in selected:after[x["strategy"]]=before.get(x["strategy"],[])+x["rule"]
             ident=uuid.uuid4().hex
             payload={"previous":previous,"before":before,"after":after,"run_id":p["run_id"],"proposals":selected,"comparison":compare(run,source,before,after)}
+            b,a=payload["comparison"]["baseline"],payload["comparison"]["candidate"]
+            payload["eligible_for_activation"]=bool(a["option_n"]>=10 and a["pnl"] is not None and b["pnl"] is not None and a["pnl"]>b["pnl"] and a["expectancy"]>max(0,b["expectancy"]))
             c.execute("INSERT INTO advisor_policy_versions VALUES(?,?,?,?)",(ident,source,now(),json.dumps(payload)))
             c.commit();return jsonify(id=ident,**payload)
         finally:c.close()
@@ -91,6 +93,7 @@ def register(app):
             if not r:return jsonify(error="Unknown version"),404
             source=r[0];v=json.loads(r[1]);event=p.get("action");current=active(c,source)
             if event not in ("shadow","activate","rollback") or p.get("confirm")!=event:return jsonify(error="Explicit confirmation required"),400
+            if event=="activate" and not v.get("eligible_for_activation"):return jsonify(error="Combined comparison did not pass profitability requirements"),400
             if event=="activate" and current!=v["previous"]:return jsonify(error="Active version changed; regenerate candidate"),409
             if event=="rollback" and current!=ident:return jsonify(error="Only active version can be rolled back"),409
             target=v["previous"] if event=="rollback" else ident
@@ -115,6 +118,9 @@ def evaluate_output(state,opp,bucket,dry_run):
         c=connection()
         try:
             c.execute("INSERT INTO advisor_shadow_log(created,source,version,symbol,allowed,payload) VALUES(?,?,?,?,?,?)",(now(),source,shadow,opp["symbol"],int(rules_pass(row,shadow_rules)),json.dumps(row,default=str)));c.commit()
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Shadow capture failed")
         finally:c.close()
     opp["advisor_policy_version"]=ident
     return rules_pass(row,rules)
