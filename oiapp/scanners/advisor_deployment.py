@@ -114,7 +114,7 @@ def evaluate_output(state,opp,bucket,dry_run):
     source,ident,rules,shadow,shadow_rules=state
     row={**opp,"setup":bucket}
     row["risk"]=100*(number(opp.get("max_loss")) or 0)
-    row["credit"]=number(opp.get("rr"))*row["risk"]/100 if number(opp.get("rr")) is not None else None
+    row["credit"]=number(opp.get("est_credit"))
     fields={f for group in (rules,shadow_rules) for rule in group.values() for f,op,v in rule}
     if fields & {"market","sector"}:
         from .alert_intelligence import connection
@@ -123,7 +123,8 @@ def evaluate_output(state,opp,bucket,dry_run):
         day=dt.datetime.now(ZoneInfo("America/New_York")).date()
         c=connection()
         try:
-            row["regime"]=Regimes(c,day).alert(opp["symbol"],day.isoformat(),opp.get("sector_etf"))
+            from .advisor_sector import sector_at
+            row["regime"]=Regimes(c,day).alert(opp["symbol"],day.isoformat(),opp.get("sector_etf") or sector_at(c,opp["symbol"],day.isoformat()))
         finally:c.close()
     if shadow and not dry_run:
         from .alert_intelligence import connection
