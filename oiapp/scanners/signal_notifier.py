@@ -599,7 +599,10 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
         if r and not r.get("filtered"):
             results.append(r)
 
+    from .advisor_deployment import load_policies, evaluate_output
+    policy_state = load_policies(source_id)
     sent, skipped = [], []
+    policy_filtered = 0
     can_send = telegram_configured() and not dry_run
 
     for opp in results:
@@ -607,6 +610,9 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
         trade_type = opp.get("trade_type", "")
         trend = (opp.get("trend") or "").upper()
         bucket = "MEAN_REVERSION" if (trade_type == "IC" or "SIDEWAYS" in trend) else "TRENDING"
+        if not evaluate_output(policy_state, opp, bucket, dry_run):
+            policy_filtered += 1
+            continue
 
         if _is_duplicate_recommendation(symbol, opp.get("expiry", ""), opp.get("legs", "")):
             skipped.append(symbol)
@@ -637,6 +643,7 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
         "candidates": len(results),
         "sent": len(sent),
         "skipped_duplicate": len(skipped),
+        "policy_filtered": policy_filtered,
         "telegram_configured": telegram_configured(),
         "alerts": sent,
     }
