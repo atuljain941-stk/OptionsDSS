@@ -1,9 +1,9 @@
 (()=> {
 const $=id=>document.getElementById(id);
 let config={},sources={},result=null;
-const tabs=['overview','settings','history','factors','optimization','diagnostics','lab','backtesting'];
+const tabs=['overview','settings','history','factors','optimization','diagnostics','lab','improvement','versions','backtesting'];
 function tab(t){for(const x of tabs){$(x).hidden=x!==t; $('tab-'+x).classList.toggle('active',x===t);}}
-for(const t of tabs){const b=document.createElement('button');b.id='tab-'+t;b.textContent=t==='settings'?'Tracking Settings':t[0].toUpperCase()+t.slice(1);b.onclick=()=>tab(t);$('tabs').append(b);}
+for(const t of tabs){const b=document.createElement('button');b.id='tab-'+t;b.textContent=t==='settings'?'Tracking Settings':t==='improvement'?'Scanner Improvement':t==='versions'?'Scanner Versions':t[0].toUpperCase()+t.slice(1);b.onclick=()=>{tab(t);if(t==='versions')guard(loadVersions)();};$('tabs').append(b);}
 tab('settings');
 async function api(path,body){const r=await fetch('/alert-intelligence'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const p=await r.json();if(!r.ok)throw Error(p.error||r.status);return p;}
 function status(t){$('status').textContent=t;}
@@ -39,7 +39,37 @@ function regimeControls(p){
  };
  $('regime-export').onclick=()=>{if(!comparison)return;const u=URL.createObjectURL(new Blob([JSON.stringify(comparison,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='regime-comparison.json';a.click();URL.revokeObjectURL(u);};
 }
+function improvement(p){
+ const a=p.advanced||{},rows=(a.breakdown||[]).filter(x=>x.horizon==='expiry'),label=k=>sources[k]?.label||k;
+ const box=$('overview-breakdowns');box.replaceChildren();
+ const headers=['Source','Group','Alerts','Options n','Win %','P&L $','Expectancy $','Profit factor','ROR %'];
+ const values=x=>[label(x.source),x.value,x.n,x.option_n,x.option_win_pct,x.pnl,x.expectancy,x.profit_factor,x.ror];
+ for(const [i,f] of ['Strategy','Grade','Setup','Market regime','Setup × Strategy','Grade × Strategy'].entries()){
+ const h=document.createElement('h3'),d=document.createElement('div');h.textContent=f;d.id='overview-group-'+i;d.className='scroll';box.append(h,d);table(d.id,headers,rows.filter(x=>x.factor===f).map(values));
+ }
+ const rank=()=>table('scenario-ranking',headers,rows.filter(x=>x.factor==='Regime × Setup × Strategy × Grade'&&x.option_n>=Math.max(1,Number($('scenario-min').value)||10)).sort((a,b)=>b.expectancy-a.expectancy).map(values));
+ $('scenario-min').oninput=rank;rank();
+ const candidates=$('candidate-rules');candidates.replaceChildren();$('candidate-evidence').replaceChildren();
+ if(!(p.improvements||[]).length)candidates.textContent='No candidate met training/test sample requirements. Try a longer date range; older runs need rerunning.';
+ for(const [i,c] of (p.improvements||[]).entries()){
+ const panel=document.createElement('section'),h=document.createElement('h3'),desc=document.createElement('p'),e=document.createElement('button'),save=document.createElement('button'),d=document.createElement('div');
+ h.textContent=label(c.source)+' / '+c.strategy+' — '+(c.improved?'Positive test improvement':'Not validated');
+ desc.textContent=Object.entries(c.rule).map(([k,v])=>k+' = '+v).join(' AND ')+' | Test begins '+c.split+' | '+c.note;
+ e.textContent='View supporting alerts';save.textContent='Save candidate version';save.disabled=!p.run_id;d.id='candidate-metrics-'+i;
+ panel.append(h,desc,d,e,save);candidates.append(panel);
+ table(d.id,['Sample','Trades','Win %','P&L $','Expectancy $','Profit factor','ROR %'],[['Baseline',c.baseline],['Filtered',c.filtered]].map(([n,x])=>[n,x.option_n,x.option_win_pct,x.pnl,x.expectancy,x.profit_factor,x.ror]));
+ e.onclick=()=>{const ids=new Set(c.alert_ids);table('candidate-evidence',['Alert','Symbol','Date','Grade','Setup','Market','P&L $'],p.results.filter(x=>x.horizon==='expiry'&&ids.has(x.alert_id)).map(x=>[x.alert_id,x.symbol,x.alert_date,x.grade,x.setup,x.regime?.market_daily,x.estimated_pnl]));$('candidate-evidence').scrollIntoView({block:'nearest'});};
+ save.onclick=guard(async()=>{await api('/versions',{run_id:p.run_id,index:i});status('Candidate saved as draft. No production changes.');});
+ }
+}
+async function loadVersions(){
+ const rows=await api('/versions'),box=$('versions-list');box.replaceChildren();
+ for(const r of rows){const d=document.createElement('section'),h=document.createElement('h3'),p=document.createElement('p'),sel=document.createElement('select'),b=document.createElement('button');h.textContent=(sources[r.candidate.source]?.label||r.candidate.source)+' / '+r.candidate.strategy+' · '+r.created_at;p.textContent=JSON.stringify(r.candidate.rule)+' | Test expectancy '+r.candidate.filtered.expectancy+' vs '+r.candidate.baseline.expectancy;for(const x of ['draft','reviewed','archived'])sel.add(new Option(x,x));sel.value=r.status;b.textContent='Save review status';b.onclick=guard(async()=>{await api('/versions/'+encodeURIComponent(r.id)+'/status',{status:sel.value});status('Review status saved. No production changes.');});d.append(h,p,sel,b);box.append(d);}
+ if(!rows.length)box.textContent='No saved candidates yet.';
+}
+$('versions-refresh').onclick=guard(loadVersions);
 function advanced(p){
+ improvement(p);
  regimeControls(p);
  const a=p.advanced||{}, label=k=>sources[k]?.label||k;
  const b=a.breakdown||[], f=$('diag-factor'),h=$('diag-horizon');
