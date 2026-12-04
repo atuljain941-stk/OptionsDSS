@@ -70,7 +70,7 @@ function advisor(p){
  const coverage=['SPY','QQQ','IWM'].map(s=>{const a=unique.map(x=>x.regime?.benchmark_context?.[s]).filter(Boolean);return [s,a.filter(x=>x.daily!=='Unknown').length,unique.length,a.length?Math.min(...a.map(x=>x.bars||0)):null,a.find(x=>x.fetch_error)?.fetch_error||a.find(x=>x.reason)?.reason||'—'];});
  table('advisor-coverage',['Benchmark','Known alerts','Total alerts','Minimum prior bars','Coverage issue'],coverage);
  function note(t){const n=document.createElement('p');n.textContent=t;box.append(n);}
- if(p.analysis_version!==7)note('Rerun analysis with V7 to obtain full advisor reports.');
+ if(p.analysis_version!==8)note('Rerun analysis with V8 to obtain full advisor reports.');
  renderAdvisorReport(p);
  const research=p.research||{};
  table('advisor-strikes',['Source','Strategy','Short strike distance','Trades','P&L 
@@ -343,7 +343,7 @@ $('refresh').onclick=guard(runs);$('runs').onchange=guard(async()=>{if($('runs')
 $('export').onclick=()=>{if(!result)return;const u=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='alert-intelligence.json';a.click();URL.revokeObjectURL(u);};
 guard(async()=>{await load();$('save-state').textContent='Saved configuration loaded';await runs();})()
 })();,'Most frequent symbols','Method'],(research.risk_timeline||[]).map(x=>[label(x.source),x.peak_reserved_risk,x.settlement_only_drawdown,JSON.stringify(x.top_symbols),x.note]));
- $('advisor-research-coverage').textContent=JSON.stringify(research.coverage||{},null,2);
+ $('advisor-research-coverage').textContent=JSON.stringify({...research.coverage,scanner_attempt_capture:p.capture_coverage||{}},null,2);
  const unknown=unique.filter(x=>!x.regime?.market_daily||x.regime.market_daily==='Unknown').length;
  if(unknown)note('Priority: repair market coverage. '+unknown+' of '+unique.length+' alerts have unknown regime. Use Rebuild Historical Regimes & Run.');
  const rows=(p.improvements||[]).filter(x=>x.improved&&x.pnl_delta!=null);
