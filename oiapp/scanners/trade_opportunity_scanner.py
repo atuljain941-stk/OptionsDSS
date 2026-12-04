@@ -739,6 +739,9 @@ def _grade_for_score(score: float) -> tuple:
     else:             return "F", "AVOID"
 
 
+from .advisor_capture import record_score, record_attempt
+
+@record_score
 def _entry_score(
     symbol: str, trade_type: str, spot: float,
     regime_bias: str, rs: Optional[float], iv_rank: Optional[float],
@@ -1366,6 +1369,7 @@ def _build_trade(
 
 # ── Main scan function for one symbol ─────────────────────────────────────
 
+@record_attempt
 def _scan_one(symbol: str, dte_min: int, dte_max: int, min_earn_days: int, min_score: int, min_rr: float = 0.35,
                allowed_types: Optional[List[str]] = None, prefetched_df=None,
                params: Optional[Dict] = None) -> Optional[Dict]:
