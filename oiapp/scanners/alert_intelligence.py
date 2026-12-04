@@ -208,6 +208,8 @@ def evaluate(config, persist=True, backfill=False):
 def register(app):
     from .scanner_improvement import register as register_improvement
     register_improvement(app)
+    from .advisor_deployment import register as register_deployment
+    register_deployment(app)
     from flask import request,jsonify,render_template
     from .signal_notifier import _ensure_table
     @app.get("/alert-intelligence")
