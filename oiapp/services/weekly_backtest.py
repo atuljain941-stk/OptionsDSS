@@ -2,7 +2,7 @@
 import datetime as dt
 import math
 import uuid
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ET = ZoneInfo("America/New_York")
 SYMBOLS = ("SPY", "QQQ", "IWM")
@@ -46,6 +46,8 @@ def replay(config):
             out.setdefault((str(r["type"]).lower(),float(r["strike"])),r)
         return out
     def quote(row, side):
+        bid, ask = row.get("bid"), row.get("ask")
+        if bid is not None and ask is not None and float(bid)>float(ask): raise ValueError("Crossed bid/ask")
         value=row.get("bid" if side=="sell" else "ask")
         if value is None or not math.isfinite(float(value)) or float(value)<=0: raise ValueError("Missing executable bid/ask")
         return float(value)
@@ -108,7 +110,11 @@ def replay(config):
             monday+=dt.timedelta(days=7)
     finally: con.close()
     done=[r for r in results if r["status"]=="completed"]
-    summary={"count":len(done),"skipped":len(results)-len(done),"pnl":round(sum(r["pnl"] for r in done),2),"win_rate":round(100*sum(r["pnl"]>0 for r in done)/len(done),2) if done else None}
+    def stats(rows):
+        d=[r for r in rows if r["status"]=="completed"]
+        return {"count":len(d),"skipped":len(rows)-len(d),"pnl":round(sum(r["pnl"] for r in d),2),"win_rate":round(100*sum(r["pnl"]>0 for r in d)/len(d),2) if d else None,"average_ror":round(sum(r["ror"] for r in d)/len(d),2) if d else None}
+    summary=stats(results)
+    summary["by_symbol"]={symbol:stats([r for r in results if r["symbol"]==symbol]) for symbol in symbols}
     return {"config":config,"summary":summary,"results":results,"method":"OI-wall replay; AUTO is a simple OI-change rule, not the full live Weekly Plan model. Historical bid/ask, one contract per leg, no synthetic fills."}
 
 def register(app):
@@ -124,7 +130,7 @@ def register(app):
             result["run_name"]=name
             result["saved"]=saved is not None
             return jsonify(result)
-        except (ValueError,KeyError,TypeError) as e: return jsonify(error=str(e)),400
+        except (ValueError,KeyError,TypeError,ZoneInfoNotFoundError) as e: return jsonify(error=str(e)),400
     @app.get("/weekly-backtest/saved")
     def weekly_backtest_saved():
         return jsonify([{"name":r["run_name"],"summary":r["summary"],"config":r["payload"].get("config")} for r in list_saved_scanner_runs("weekly_backtest",limit=100)])
