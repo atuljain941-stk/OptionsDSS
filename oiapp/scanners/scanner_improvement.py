@@ -30,20 +30,21 @@ def recommendations(results):
                 for fields in (("grade",),("setup",),("market",),("grade","setup"),("market","setup"),("market","grade")):
                     rule={k:r.get("regime",{}).get("market_daily") if k=="market" else r.get(k) for k in fields}
                     if any(v in (None,"","Unknown") for v in rule.values()):continue
+                    if "market" in rule and r.get("regime",{}).get("market_coverage",0)<2:continue
                     if rule not in rules:rules.append(rule)
             candidates=[]
             for rule in rules:
                 x=[r for r in a if match(r,rule)]
                 if 15<=len(x)<len(a):
                     m=stats(x)
-                    if m["expectancy"]>stats(a)["expectancy"]:candidates.append((m["expectancy"],rule,m))
+                    if m["expectancy"]>stats(a)["expectancy"] and m["pnl"]>stats(a)["pnl"]:candidates.append((m["pnl"],rule,m))
             if not candidates:continue
             _,rule,training=max(candidates,key=lambda x:x[0])
             x=[r for r in b if match(r,rule)]
             if len(x)<10 or len(x)==len(b):continue
             baseline=stats(b);filtered=stats(x)
-            out.append({"source":source,"strategy":strategy,"rule":rule,"split":split,"training":training,"baseline":baseline,"filtered":filtered,"improved":filtered["expectancy"]>baseline["expectancy"] and filtered["expectancy"]>0,"alert_ids":[r["alert_id"] for r in x],"note":"Retrospective logged-alert filter; test period is not prospective validation."})
-    return out
+            out.append({"source":source,"strategy":strategy,"rule":rule,"split":split,"training":training,"baseline":baseline,"filtered":filtered,"improved":filtered["expectancy"]>baseline["expectancy"] and filtered["expectancy"]>0 and filtered["pnl"]>baseline["pnl"] and (filtered["profit_factor"] is None or filtered["profit_factor"]>1),"alert_ids":[r["alert_id"] for r in x],"pnl_delta":round(filtered["pnl"]-baseline["pnl"],2),"retained_pct":round(100*len(x)/len(b),1),"wins_removed":sum(r["option_win"] for r in b)-sum(r["option_win"] for r in x),"nonwins_removed":sum(not r["option_win"] for r in b)-sum(not r["option_win"] for r in x),"note":"Retrospective logged-alert filter; test period is not prospective validation."})
+    return sorted(out,key=lambda x:(x["improved"],x["pnl_delta"]),reverse=True)
 
 def ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS scanner_improvement_versions(
