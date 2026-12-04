@@ -119,7 +119,9 @@ def _near_buildup_batch(con, symbols, min_pct, min_oi, max_distance_pct, lookbac
         side = str(row["side"] or "")
         strike = _number(row["strike"])
         if side in ("call", "put") and strike > 0:
-            key = (side, strike)
+            # Round strikes before matching snapshots so the same listed strike
+            # cannot fail validation because of insignificant float representation.
+            key = (side, round(strike, 4))
             bucket["oi"][key] = bucket["oi"].get(key, 0.0) + _number(row["oi"])
 
     results = []
@@ -138,14 +140,23 @@ def _near_buildup_batch(con, symbols, min_pct, min_oi, max_distance_pct, lookbac
             continue
         old_oi = previous.get(symbol, {}).get(expiry, {}).get("oi", {})
         for (side, strike), now in chain["oi"].items():
-            before = old_oi.get((side, strike), 0.0)
-            if now <= before:
+            # A buildup percentage is valid only when the prior snapshot contains
+            # the exact same expiry/side/strike.  Do not treat a missing contract
+            # as prior OI=0; that would manufacture +100% buildup for new rows.
+            key = (side, round(strike, 4))
+            if key not in old_oi:
+                continue
+            before = _number(old_oi[key])
+            if before <= 0:
+                continue
+            change = now - before
+            # Only positive OI change qualifies as buildup.
+            if change <= 0:
                 continue
             distance_pct = abs(strike - spot) / spot * 100.0
             if distance_pct > max_distance_pct:
                 continue
-            change = now - before
-            change_pct = 100.0 if before <= 0 else change / before * 100.0
+            change_pct = change / before * 100.0
             if change_pct < min_pct or now < min_oi:
                 continue
             results.append({
@@ -192,7 +203,7 @@ PAGE = r"""<!doctype html>
 <style>
 body{max-width:1500px;margin:0 auto;padding:18px}.toolbar{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin:14px 0}.toolbar label{display:grid;gap:5px;font-size:12px}.toolbar input,.toolbar select{min-width:105px}.muted{color:var(--muted)}table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:8px;border-bottom:1px solid var(--border);text-align:right}th{text-align:right;color:var(--muted)}th:first-child,td:first-child{text-align:left}.call{color:#60a5fa;font-weight:700}.put{color:#fb7185;font-weight:700}.positive{color:#86efac}
 </style></head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><div><h1 style="margin:0">Near-Price OI Buildup</h1><p class="muted">Saved strike-level OI only — no multi-timeframe price logic. Finds fresh positive call or put buildup close to current saved spot.</p></div><a class="btn btn-ghost" href="/">← OI Viewer</a></div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><div><h1 style="margin:0">Near-Price OI Buildup</h1><p class="muted">Saved strike-level OI only — no multi-timeframe price logic. Finds positive buildup near current saved spot only when prior OI exists for the exact expiry, side, and strike.</p></div><a class="btn btn-ghost" href="/">← OI Viewer</a></div>
 <div class="card" style="padding:14px"><div class="toolbar">
 <label>Watchlist<select id="watchlist"></select></label>
 <label>Minimum OI buildup %<input id="minPct" type="number" value="20" min="0" step="5"></label>
