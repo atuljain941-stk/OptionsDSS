@@ -52,7 +52,7 @@ def capture(c,alert_id,opp,source_id):
     payload={"opportunity":opp,"source":dict(source) if source else None}
     c.execute("INSERT OR IGNORE INTO alert_intelligence_features VALUES(?,?,?)",(alert_id,dt.datetime.now(ET).isoformat(),json.dumps(payload,default=str)))
 
-def evaluate(config, persist=True):
+def evaluate(config, persist=True, backfill=False):
     import pandas_market_calendars as mcal
     from .backtest_engine import _parse_legs_fallback
     from .alert_diagnostics import analyze, features, number
@@ -82,7 +82,7 @@ def evaluate(config, persist=True):
         cal=mcal.get_calendar("NYSE").schedule(first-dt.timedelta(days=7),now.date()+dt.timedelta(days=60))
         sessions={d.date():v.market_close.to_pydatetime().astimezone(ET) for d,v in cal.iterrows()}
         dates=sorted(sessions)
-        regimes=Regimes(c,first)
+        regimes=Regimes(c,first,backfill=backfill)
         prices={}
         results=[]
         for r in rows:
@@ -194,11 +194,12 @@ def evaluate(config, persist=True):
             b=[x for x in test if x["score"]>=threshold]
             if gain>0 and len(b)>=10 and len(b)<len(test) and rate(b)>rate(test):
                 optimization.append({"source":k,"horizon":h,"suggested_min_score":threshold,"train_n":len(train),"test_n":len(test),"filtered_test_n":len(b),"baseline_test_win_pct":round(100*rate(test),2),"filtered_test_win_pct":round(100*rate(b),2),"note":"Exploratory score filter; not a production change or proof of profitability."})
+        diagnostics["benchmark_fetch_errors"]=regimes.errors
         diagnostics["evaluated"]=sum(x["status"]=="evaluated" for x in results)
         diagnostics["pending"]=sum(x["status"]=="pending" for x in results)
         diagnostics["missing"]=sum(x["status"]=="missing" for x in results)
         diagnostics["message"]="Matched alerts but no evaluable outcomes. Check cached prices and pending dates." if not diagnostics["evaluated"] else "Analysis completed."
-        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics,"advanced":analyze(results),"improvements":recommendations(results),"analysis_version":4}
+        return {"config":config,"results":results,"summary":summary,"optimization":optimization,"diagnostics":diagnostics,"advanced":analyze(results),"improvements":recommendations(results),"analysis_version":5}
     finally:c.close()
 
 def register(app):
@@ -234,7 +235,7 @@ def register(app):
             c=connection()
             try:ensure(c);p=settings(c)
             finally:c.close()
-            result=evaluate(p);rid=uuid.uuid4().hex
+            result=evaluate(p,backfill=bool((request.get_json(silent=True) or {}).get("backfill")));rid=uuid.uuid4().hex
             result["run_id"]=rid
             c=connection()
             try:c.execute("INSERT INTO alert_intelligence_runs VALUES(?,?,?)",(rid,dt.datetime.now(ET).isoformat(),json.dumps(result)));c.commit()
