@@ -620,6 +620,18 @@ def store_option_chain(symbol, expiration, opt_chain, underlying=None):
         con = _connect()
         try:
             _ensure_options_enrichment_columns(con)
+            # Keep intraday history separately; existing daily OI readers remain unchanged.
+            if str(symbol).upper() in ("SPY", "QQQ", "IWM") and all_rows:
+                con.execute("""CREATE TABLE IF NOT EXISTS weekly_option_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, expiration TEXT,
+                    type TEXT, strike REAL, price REAL, oi INTEGER, volume INTEGER,
+                    date TEXT, bid REAL, ask REAL, last REAL, iv REAL, underlying REAL, fetch_ts TEXT,
+                    UNIQUE(symbol, expiration, type, strike, fetch_ts)
+                )""")
+                con.execute("CREATE INDEX IF NOT EXISTS idx_weekly_option_history_time ON weekly_option_history(symbol,expiration,fetch_ts)")
+                con.executemany(
+                    "INSERT OR IGNORE INTO weekly_option_history(symbol,expiration,type,strike,price,oi,volume,date,bid,ask,last,iv,underlying,fetch_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    all_rows)
             con.execute("DELETE FROM options WHERE symbol=? AND expiration=? AND date=?",
                         (symbol, expiration, today))
             if all_rows:
