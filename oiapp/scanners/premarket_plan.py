@@ -26,6 +26,26 @@ PLAN_DIR = Path(DB_PATH).resolve().parent / "premarket_plans"
 LOG_PATH = Path(DB_PATH).resolve().parent / "premarket_daily_log.csv"
 
 
+def _new_york_today():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/New_York")).date()
+    except Exception:
+        return date.today()
+
+
+def _is_us_trading_day(target):
+    """Use the NYSE calendar when installed; otherwise fall back to weekdays."""
+    if target.weekday() >= 5:
+        return False
+    try:
+        import pandas_market_calendars as mcal
+        calendar = mcal.get_calendar("XNYS")
+        return not calendar.schedule(start_date=target, end_date=target).empty
+    except Exception:
+        return True
+
+
 def _num(value, default=None):
     try:
         if value in (None, ""):
@@ -557,6 +577,33 @@ def _context(target_date):
         return out
     finally:
         con.close()
+
+
+def run_scheduled_premarket_plan():
+    """Generate the daily 09:25 America/New_York context plan.
+
+    Events are intentionally not invented. If a same-day plan was already
+    saved manually, retain its event entries while refreshing market context.
+    """
+    target = _new_york_today()
+    if not _is_us_trading_day(target):
+        return {"ok": True, "skipped": True, "reason": "not an NYSE trading day", "date": target.isoformat()}
+    plan_date = target.isoformat()
+    body = {"date": plan_date, "events": []}
+    con = _connect()
+    try:
+        if _table_exists(con, "premarket_plans"):
+            row = con.execute("SELECT payload_json FROM premarket_plans WHERE plan_date=?", (plan_date,)).fetchone()
+            if row and row[0]:
+                try:
+                    prior = json.loads(row[0])
+                    body["events"] = prior.get("events") or []
+                except Exception:
+                    pass
+    finally:
+        con.close()
+    result = _save_payload(_normalise_payload(body))
+    return {"ok": True, "skipped": False, "date": plan_date, "path": result["path"], "telegram": result["telegram"]}
 
 
 @premarket_plan_bp.route("/")
