@@ -28,7 +28,7 @@ window.weeklyMainTab = function(tab) {
     b.classList.toggle('btn-primary',key===tab); b.classList.toggle('btn-secondary',key!==tab);
   }
   if(tab==='intel') weeklyIntel(false);
-  if(tab==='backtest') {weeklyBacktestSaved();weeklyCoverage();}
+  if(tab==='backtest') weeklyBacktestSaved();
 };
 let weeklyBacktestResult=null;
 function weeklyBacktestRender(p) {
@@ -37,6 +37,7 @@ function weeklyBacktestRender(p) {
   document.getElementById('wk-bt-save').disabled=!p.preview_id||p.saved===true;
   weeklyKpis('wk-bt-kpis',[['Completed',s.count],['Skipped',s.skipped],['Net P&L','$'+(s.pnl??0)],['Win rate',s.win_rate==null?'—':s.win_rate+'%'],['Average ROR',s.average_ror==null?'—':s.average_ror+'%'],['Run status',p.saved?'Saved':'Unsaved']]);
   document.getElementById('wk-bt-status').textContent=(p.method||'')+'\nCompleted: '+s.count+' | Skipped: '+s.skipped+' | Net P&L: $'+s.pnl+' | Win rate: '+(s.win_rate??'—')+'%'+(p.saved===false?' | Unsaved preview':'');
+  if(s.performance)document.getElementById('wk-bt-status').textContent+=' | Replay '+s.performance.elapsed_seconds+'s | SQL '+s.performance.query_seconds+'s | Queries '+s.performance.snapshot_queries;
   const summaryText=Object.entries(s.by_symbol||{}).map(([k,v])=>k+': '+v.count+' completed, '+v.skipped+' skipped, P&L $'+v.pnl+', average ROR '+(v.average_ror??'—')+'%').join('\n');
   document.getElementById('wk-bt-status').textContent+='\n'+summaryText;
   document.getElementById('wk-bt-status').textContent+='\n'+Object.entries(s.skip_reasons||{}).map(([k,v])=>k+': '+v).join('\n');
@@ -49,8 +50,9 @@ function weeklyBacktestRender(p) {
 window.weeklyBacktest=async function(e){
   e.preventDefault();const f=e.currentTarget,fd=new FormData(f),config=Object.fromEntries(fd);config.symbols=fd.getAll('symbols');
   const b=f.querySelector('button[type=submit]'),status=document.getElementById('wk-bt-status');b.disabled=true;document.getElementById('wk-bt-save').disabled=true;weeklyBacktestResult=null;status.textContent='Running historical replay…';
-  try{const r=await fetch('/weekly-backtest/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});const p=await r.json();if(!r.ok)throw Error(p.error||r.status);weeklyBacktestRender(p);await weeklyBacktestSaved();}
-  catch(err){status.textContent=err.message;}finally{b.disabled=false;}
+  const started=Date.now();const timer=setInterval(()=>{status.textContent='Running historical replay… '+Math.floor((Date.now()-started)/1000)+'s';},1000);
+  try{const r=await fetch('/weekly-backtest/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});const p=await r.json();if(!r.ok)throw Error(p.error||r.status);weeklyBacktestRender(p);}
+  catch(err){status.textContent=err.message;}finally{clearInterval(timer);b.disabled=false;}
 };
 window.weeklyBacktestSaved=async function(){
   try{const r=await fetch('/weekly-backtest/saved');if(!r.ok)throw Error(r.status);const rows=await r.json(),sel=document.getElementById('wk-bt-saved');sel.replaceChildren(new Option('Select saved run',''));for(const x of rows)sel.add(new Option((x.display_name||x.name)+' | '+(x.config?.start||'')+' to '+(x.config?.end||'')+' | '+(x.config?.strategy||'')+' | P&L $'+x.summary.pnl+' | '+x.name.slice(-8),x.name));}
