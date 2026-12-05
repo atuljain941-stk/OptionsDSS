@@ -46,7 +46,7 @@ def primitives(rows):
         out.extend((f,op,v) for v in vals)
     return out
 
-def report(results):
+def report(results, deployable=False):
     groups=defaultdict(list)
     for r in results:
         if r.get("horizon")=="expiry":groups[(r["source"],r["trade_type"])].append(r)
@@ -77,7 +77,9 @@ def report(results):
             m=metrics(a)
             if m["pnl"]<=baseline["pnl"] or m["expectancy"]<=baseline["expectancy"]:return None
             return (m["pnl"],rule,m)
-        singles=[x for p in primitives(train) if (x:=score([p])) is not None]
+        pool=primitives(train)
+        if deployable:pool=[p for p in pool if p[0] in ('grade','setup','score','pop','dte_band','market','sector','reward_risk')]
+        singles=[x for p in pool if (x:=score([p])) is not None]
         singles.sort(key=lambda x:x[0],reverse=True)
         pairs=[x for a,b in combinations(singles[:12],2) if a[1][0][0]!=b[1][0][0] and (x:=score(a[1]+b[1])) is not None]
         candidates=singles+pairs

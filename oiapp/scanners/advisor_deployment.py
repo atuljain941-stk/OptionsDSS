@@ -26,13 +26,19 @@ def policy(c,ident):
 def rules_pass(row,rules):
     return passes(row,rules.get(row.get("trade_type"),[]))
 
-def proposals(c,run):
+def proposals(c,run,diagnostics=None):
     from .alert_intelligence import sources
     known=sources(c)
     out=[]
-    for report in run.get("advisor_report",[]):
+    from .advisor import report as build_report
+    for report in build_report(run.get("results",[]),deployable=True):
         source=report["source"];candidate=report.get("candidate")
-        if not source.startswith("id:") or known.get(source,{}).get("kind")!="trade_scanner" or not candidate:continue
+        reason=None
+        if not source.startswith("id:") or known.get(source,{}).get("kind")!="trade_scanner":reason="Source is not a deployable Trade Opportunity Scanner source"
+        elif not candidate:reason=report.get("reason","No candidate")
+        elif not candidate.get("improved"):reason="Candidate failed later-period profitability or sample-diversity checks"
+        if diagnostics is not None:diagnostics.append({"source":source,"strategy":report["strategy"],"eligible":report["eligible"],"train_n":report.get("train_n"),"test_n":report.get("test_n"),"reason":reason or "Candidate available","candidate":candidate})
+        if reason:continue
         rule=candidate["rule"]
         if not candidate.get("improved") or any(f not in ("grade","setup","score","pop","dte_band","market","sector","reward_risk") for f,op,v in rule):continue
         out.append({"source":source,"strategy":report["strategy"],"rule":rule,"evidence":candidate,"reason":"Training-selected filter improved later estimated P&L, expectancy and risk-weighted return. Existing alerts only."})
@@ -59,9 +65,14 @@ def register(app):
         try:
             ensure(c)
             rid=(request.get_json() or {}).get("run_id")
+            if not rid:
+                latest=c.execute("SELECT id FROM alert_intelligence_runs ORDER BY created_at DESC LIMIT 1").fetchone()
+                rid=latest[0] if latest else None
             r=c.execute("SELECT payload FROM alert_intelligence_runs WHERE id=?",(rid,)).fetchone()
             if not r:return jsonify(error="Run and save analysis first"),400
-            run=json.loads(r[0]);return jsonify(proposals=proposals(c,run))
+            run=json.loads(r[0]);diagnostics=[]
+            candidates=proposals(c,run,diagnostics)
+            return jsonify(run_id=rid,proposals=candidates,diagnostics=diagnostics,message="No expiry outcomes in saved analysis; select expiry and rerun." if not diagnostics else "Review candidate evidence or blockers below.")
         finally:c.close()
     @app.post("/alert-intelligence/deployment/save")
     def deployment_save():
