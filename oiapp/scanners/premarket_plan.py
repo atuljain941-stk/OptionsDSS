@@ -591,6 +591,39 @@ def api_plans():
         con.close()
 
 
+@premarket_plan_bp.route("/api/outcome", methods=["POST"])
+def api_outcome():
+    body = request.get_json(silent=True) or {}
+    plan_date = _date(body.get("date"))
+    ticker = str(body.get("ticker") or "").upper().strip()
+    outcome = str(body.get("outcome") or "").strip()
+    if ticker not in TICKERS:
+        return jsonify({"ok": False, "error": "Ticker must be SPY, QQQ, or IWM."}), 400
+    con = _connect()
+    try:
+        _ensure_plan_tables(con)
+        con.execute(
+            "UPDATE premarket_daily_log SET outcome=? WHERE plan_date=? AND ticker=?",
+            (outcome, plan_date, ticker),
+        )
+        con.commit()
+    finally:
+        con.close()
+    if LOG_PATH.exists():
+        rows = []
+        with LOG_PATH.open("r", newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        for row in rows:
+            if row.get("date") == plan_date and row.get("ticker") == ticker:
+                row["outcome"] = outcome
+        fieldnames = ["date", "ticker", "spot price", "implied move percent", "net GEX today", "net GEX prior", "percent change versus prior close", "outcome"]
+        with LOG_PATH.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+    return jsonify({"ok": True, "date": plan_date, "ticker": ticker, "outcome": outcome})
+
+
 @premarket_plan_bp.route("/api/plans/<plan_date>")
 def api_plan(plan_date):
     con = _connect()
