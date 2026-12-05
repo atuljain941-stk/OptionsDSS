@@ -43,8 +43,8 @@ function weeklyBacktestRender(p) {
   document.getElementById('wk-bt-status').textContent+='\n'+Object.entries(s.skip_reasons||{}).map(([k,v])=>k+': '+v).join('\n');
   const table=document.createElement('table');
   const add=(values,header=false)=>{const tr=table.insertRow(); for(const v of values){const td=document.createElement(header?'th':'td');td.textContent=v??'—';tr.appendChild(td);}};
-  add(['Symbol','Entry','Exit','Expiry','Strategy','Entry snapshot','Exit snapshot','Put wall / ΔOI','Call wall / ΔOI','Legs','Credit','Risk $','P&L $','ROR %','Status / reason'],true);
-  for(const r of p.results||[]) add([r.symbol,r.entry_date,r.exit_date,r.expiry,r.strategy,r.entry_snapshot,r.exit_snapshot,r.put_wall? r.put_wall.strike+' / '+(r.put_wall.oi_change??'—'):null,r.call_wall?r.call_wall.strike+' / '+(r.call_wall.oi_change??'—'):null,r.legs?.map(l=>l.side+' '+l.type+' '+l.strike).join('; '),r.credit,r.risk,r.pnl,r.ror,r.reason||r.status]);
+  add(['Symbol','Entry','Exit','Expiry','Strategy','Entry snapshot','Exit snapshot','Put wall / ΔOI','Call wall / ΔOI','Legs','Est POP %','Reward/risk','Selection reason','Credit','Risk $','P&L $','ROR %','Status / reason'],true);
+  for(const r of p.results||[]) add([r.symbol,r.entry_date,r.exit_date,r.expiry,r.strategy,r.entry_snapshot,r.exit_snapshot,r.put_wall? r.put_wall.strike+' / '+(r.put_wall.oi_change??'—'):null,r.call_wall?r.call_wall.strike+' / '+(r.call_wall.oi_change??'—'):null,r.legs?.map(l=>l.side+' '+l.type+' '+l.strike).join('; '),r.estimated_pop,r.reward_risk,r.selection_reason,r.credit,r.risk,r.pnl,r.ror,r.reason||r.status]);
   document.getElementById('wk-bt-results').replaceChildren(table);
 }
 window.weeklyBacktest=async function(e){
