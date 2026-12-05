@@ -123,6 +123,10 @@ def replay(config):
 
 def register(app):
     from flask import request,jsonify
+    from collections import OrderedDict
+    import threading
+    pending=OrderedDict()
+    pending_lock=threading.Lock()
     from ..db import save_saved_scanner_run,list_saved_scanner_runs
     @app.get("/weekly-backtest/coverage")
     def weekly_backtest_coverage():
@@ -141,15 +145,34 @@ def register(app):
         try:
             config=request.get_json()
             result=replay(config)
-            name="weekly_backtest_"+uuid.uuid4().hex
-            saved=save_saved_scanner_run("weekly_backtest",name,result,summary=result["summary"],note="Historical OI wall replay")
-            result["run_name"]=name
-            result["saved"]=saved is not None
+            result["saved"]=False
+            token=uuid.uuid4().hex
+            result["preview_id"]=token
+            with pending_lock:
+                pending[token]=result
+                while len(pending)>20:pending.popitem(last=False)
             return jsonify(result)
         except (ValueError,KeyError,TypeError,ZoneInfoNotFoundError) as e: return jsonify(error=str(e)),400
+    @app.post("/weekly-backtest/save")
+    def weekly_backtest_save():
+        p=request.get_json(silent=True) or {}
+        name=str(p.get("name") or "").strip()
+        if not name or len(name)>100:return jsonify(error="Enter a run name (1–100 characters)"),400
+        try:
+            with pending_lock:
+                preview=pending.get(p.get("preview_id"))
+                if preview is None:return jsonify(error="Preview expired; rerun backtest"),409
+                result=dict(preview)
+            # Unique storage key preserves previous runs with the same display name.
+            key="weekly_backtest_"+uuid.uuid4().hex
+            result.update(run_name=key,display_name=name,saved=True)
+            saved=save_saved_scanner_run("weekly_backtest",key,result,summary=result["summary"],note=name)
+            if saved is None:return jsonify(error="Database is read-only or save failed"),409
+            return jsonify(result)
+        except (ValueError,KeyError,TypeError,ZoneInfoNotFoundError) as e:return jsonify(error=str(e)),400
     @app.get("/weekly-backtest/saved")
     def weekly_backtest_saved():
-        return jsonify([{"name":r["run_name"],"summary":r["summary"],"config":r["payload"].get("config")} for r in list_saved_scanner_runs("weekly_backtest",limit=100)])
+        return jsonify([{"name":r["run_name"],"display_name":r["payload"].get("display_name",r["run_name"]),"summary":r["summary"],"config":r["payload"].get("config")} for r in list_saved_scanner_runs("weekly_backtest",limit=100)])
     @app.get("/weekly-backtest/saved/<name>")
     def weekly_backtest_detail(name):
         for r in list_saved_scanner_runs("weekly_backtest",run_name=name,limit=10):

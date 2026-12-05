@@ -10,6 +10,18 @@ _lock = threading.Lock()
 _started = False
 _status = {}
 
+def scheduler_setting(enabled=None):
+    from ..db import _connect
+    c=_connect()
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS weekly_scheduler_settings(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL)")
+        if enabled is not None:
+            c.execute("INSERT OR REPLACE INTO weekly_scheduler_settings VALUES(1,?)",(int(enabled),))
+        row=c.execute("SELECT enabled FROM weekly_scheduler_settings WHERE id=1").fetchone()
+        c.commit()
+        return bool(row[0]) if row else True
+    finally:c.close()
+
 def slots(now):
     import pandas_market_calendars as mcal
     monday = now.date() - dt.timedelta(days=now.weekday())
@@ -117,7 +129,10 @@ def loop(app):
         try:
             now=dt.datetime.now(ET)
             due=[(k,t) for k,t in slots(now) if t.date()==now.date() and t<=now and (now-t).total_seconds()<(7200 if k=="outcome" else 1800)]
-            if due: run_slot(app,*due[-1])
+            if scheduler_setting():
+                initial=next((t for k,t in slots(now) if k=="initial" and t.date()==now.date() and t<=now<t.replace(hour=15,minute=30)),None)
+                if initial:run_slot(app,"initial",initial)
+                if due and due[-1][0]!="initial":run_slot(app,*due[-1])
         except Exception: app.logger.exception("Weekly scheduler error")
         time.sleep(60)
 
@@ -130,15 +145,22 @@ def start(app):
 def register(app):
     from .weekly_backtest import register as register_backtest
     register_backtest(app)
-    from flask import jsonify
+    from flask import jsonify, request
     from ..db import list_saved_scanner_runs
+    @app.route("/weekly-intelligence/settings",methods=["GET","POST"])
+    def weekly_intelligence_settings():
+        if request.method=="POST":
+            enabled=(request.get_json(silent=True) or {}).get("enabled")
+            if type(enabled) is not bool:return jsonify(error="Boolean enabled required"),400
+            scheduler_setting(enabled)
+        return jsonify(enabled=scheduler_setting())
     @app.get("/weekly-intelligence/status")
     def weekly_intelligence_status():
         now=dt.datetime.now(ET)
         upcoming=[(k,t.isoformat()) for k,t in slots(now) if t>now]
         if not upcoming: upcoming=[(k,t.isoformat()) for k,t in slots(now+dt.timedelta(days=7))]
         rows=list_saved_scanner_runs("weekly_plan",limit=200)
-        return jsonify({"next":upcoming[0] if upcoming else None,"running":_lock.locked(),"status":_status,"runs":[{"name":r["run_name"],**r["summary"],"outcome":r["payload"].get("outcome")} for r in rows if r["payload"].get("schedule_kind")]})
+        return jsonify({"enabled":scheduler_setting(),"worker_started":_started,"next":upcoming[0] if upcoming else None,"running":_lock.locked(),"status":_status,"runs":[{"name":r["run_name"],**r["summary"],"outcome":r["payload"].get("outcome")} for r in rows if r["payload"].get("schedule_kind")]})
     @app.post("/weekly-intelligence/run")
     def weekly_intelligence_run():
         if _lock.locked(): return jsonify({"error":"Capture already running"}),409

@@ -2814,20 +2814,22 @@
         <div id="wkr-result"><div style="color:var(--muted);font-size:12px;padding:16px">Pick a DTE range and view, then generate.</div></div>
       </div>
       </div>
-      <div id="wk-main-intel-pane" class="card" style="display:none;max-width:none">
-        <details style="margin:10px 0;border:1px solid var(--border);padding:10px" open>
-          <summary>Weekly Intelligence — automatic ET captures and performance</summary>
+      <style>
+#wk-main-intel-pane,#wk-main-backtest-pane{padding:20px;line-height:1.5}
+.wk-head,.wk-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}.wk-head h2{font-size:21px;margin:0}.wk-head p{margin:3px 0;color:var(--muted)}.wk-panel,.wk-form{border:1px solid var(--border);border-radius:10px;padding:16px;margin:12px 0}.wk-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:14px;align-items:end}.wk-form label{display:flex;flex-direction:column;gap:5px;font-size:12px}.wk-form label:has(input[type=checkbox]){flex-direction:row;align-items:center}.wk-form input:not([type=checkbox]),.wk-form select{width:100%;box-sizing:border-box;min-height:34px}.wk-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:16px 0}.wk-kpi{border:1px solid var(--border);border-radius:8px;padding:12px}.wk-kpi small{display:block;color:var(--muted)}.wk-kpi strong{font-size:21px;font-variant-numeric:tabular-nums}.wk-status{white-space:pre-wrap;color:var(--muted);font-size:12px;padding:10px 0}.wk-table{overflow:auto;max-height:65vh;border:1px solid var(--border);border-radius:8px}.wk-table table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}.wk-table th,.wk-table td{padding:10px 12px;border-bottom:1px solid var(--border);text-align:left}.wk-table th{position:sticky;top:0;background:var(--card,#202938);z-index:1}.wk-table tr:hover{background:rgba(128,128,128,.08)}.wk-toggle{display:flex;align-items:center;gap:8px}.wk-toolbar{justify-content:flex-start}
+</style><div id="wk-main-intel-pane" class="card" style="display:none;max-width:none">
+        <div class="wk-head"><div><h2>Weekly Intelligence</h2><p>Scheduled captures &amp; outcome tracking</p></div><label class="wk-toggle"><input id="wk-enabled" type="checkbox" disabled onchange="weeklyEnable(this.checked)"> Enable automatic captures</label></div><div class="wk-panel">
           <p>SPY / QQQ / IWM · first trading day 10 AM ET · daily morning and pre-close · final session outcome.</p>
           <button type="button" class="btn" onclick="weeklyIntel(false)">Refresh status / performance</button>
           <button type="button" class="btn" onclick="weeklyIntel(true)">Run all three now</button>
-          <pre id="wk-intel-status" style="white-space:pre-wrap"></pre>
-          <div id="wk-intel-results" style="overflow:auto"></div>
-        </details>
+          <div id="wk-intel-kpis" class="wk-kpis"></div><div id="wk-intel-status" class="wk-status"></div>
+          <div id="wk-intel-results" class="wk-table"></div>
+        </div>
       </div>
       <div id="wk-main-backtest-pane" class="card" style="display:none;max-width:none">
-        <div class="card-title">Weekly options backtesting</div>
+        <div class="wk-head"><div><h2>Weekly Backtesting</h2><p>Historical strategy research · Eastern time</p></div></div>
         <p>Historical OI-wall strategy replay using stored bid/ask snapshots only. All trade times are Eastern. Missing quotes or holiday sessions are skipped.</p>
-        <form id="wk-bt-form" style="display:flex;gap:12px;flex-wrap:wrap;align-items:end" onsubmit="weeklyBacktest(event)">
+        <form id="wk-bt-form" class="wk-form" onsubmit="weeklyBacktest(event)">
           <label>Start date <input name="start" type="date" required></label>
           <label>End date <input name="end" type="date" required></label>
           <label>Entry day <select name="entry_day"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option></select></label>
@@ -2844,14 +2846,14 @@
           <label><input type="checkbox" name="symbols" value="SPY" checked> SPY</label>
           <label><input type="checkbox" name="symbols" value="QQQ" checked> QQQ</label>
           <label><input type="checkbox" name="symbols" value="IWM" checked> IWM</label>
-          <button class="btn btn-primary" type="submit">Run &amp; save backtest</button>
+          <button class="btn btn-primary" type="submit">Run Backtest</button>
         </form>
         <p style="color:var(--muted)">Confirm the timezone used by the machine that collected historical options. AUTO is a simple OI-change rule, not a replay of the full live Weekly Plan model.</p>
-        <button type="button" class="btn" onclick="weeklyBacktestSaved()">Saved backtests</button>
+        <div class="wk-toolbar"><input id="wk-bt-name" placeholder="Name this run" maxlength="100"><button id="wk-bt-save" type="button" class="btn btn-primary" disabled onclick="weeklySave()">Save Results</button><button type="button" class="btn" onclick="weeklyBacktestSaved()">Refresh saved runs</button>
         <select id="wk-bt-saved" onchange="weeklyBacktestLoad(this.value)"><option value="">Select saved run</option></select>
         <button type="button" class="btn" onclick="weeklyBacktestExport()">Export JSON</button>
-        <button type="button" class="btn" onclick="weeklyCoverage()">Check historical data coverage</button><pre id="wk-bt-coverage" style="white-space:pre-wrap"></pre><pre id="wk-bt-status" style="white-space:pre-wrap"></pre>
-        <div id="wk-bt-results" style="overflow:auto"></div>
+        </div><div id="wk-bt-kpis" class="wk-kpis"></div><details class="wk-panel"><summary>Historical data coverage</summary><button type="button" class="btn" onclick="weeklyCoverage()">Refresh coverage</button><pre id="wk-bt-coverage" style="white-space:pre-wrap"></pre></details><div id="wk-bt-status" class="wk-status"></div>
+        <div id="wk-bt-results" class="wk-table"></div>
       </div>
     </div>
 
@@ -3609,7 +3611,7 @@
 </script>
 <script src="/static/market_structure.js"></script>
 <script src="/static/app.js?v=20260925-oi-bubbles-strike-window"></script>
-<script src="/static/weekly_intelligence.js?v=weekly-fix-1"></script>
+<script src="/static/weekly_intelligence.js?v=weekly-professional-2"></script>
 <script src="/static/watchlist_ui.js"></script>
 <script src="/static/trade_analyzer_ui.js"></script>
 <script src="/static/schwab_ui.js"></script>
