@@ -123,6 +123,10 @@ def replay(config):
 
 def register(app):
     from flask import request,jsonify
+    from collections import OrderedDict
+    import threading
+    pending=OrderedDict()
+    pending_lock=threading.Lock()
     from ..db import save_saved_scanner_run,list_saved_scanner_runs
     @app.get("/weekly-backtest/coverage")
     def weekly_backtest_coverage():
@@ -142,6 +146,11 @@ def register(app):
             config=request.get_json()
             result=replay(config)
             result["saved"]=False
+            token=uuid.uuid4().hex
+            result["preview_id"]=token
+            with pending_lock:
+                pending[token]=result
+                while len(pending)>20:pending.popitem(last=False)
             return jsonify(result)
         except (ValueError,KeyError,TypeError,ZoneInfoNotFoundError) as e: return jsonify(error=str(e)),400
     @app.post("/weekly-backtest/save")
@@ -150,7 +159,10 @@ def register(app):
         name=str(p.get("name") or "").strip()
         if not name or len(name)>100:return jsonify(error="Enter a run name (1–100 characters)"),400
         try:
-            result=replay(p["config"])
+            with pending_lock:
+                preview=pending.get(p.get("preview_id"))
+                if preview is None:return jsonify(error="Preview expired; rerun backtest"),409
+                result=dict(preview)
             # Unique storage key preserves previous runs with the same display name.
             key="weekly_backtest_"+uuid.uuid4().hex
             result.update(run_name=key,display_name=name,saved=True)
