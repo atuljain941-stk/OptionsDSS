@@ -84,6 +84,7 @@ def run_slot(app, kind, scheduled, manual=False, symbols=None, expiry=None, stri
                     monday = scheduled.date()-dt.timedelta(days=scheduled.weekday())
                     initial = next((r["payload"] for r in list_saved_scanner_runs("weekly_plan",symbol=symbol,limit=200) if r["payload"].get("schedule_kind")=="initial" and monday.isoformat() <= r["payload"].get("scheduled_et","")[:10] <= scheduled.date().isoformat()),None)
                     if kind=="outcome":
+                        if initial and initial.get("expiry","")>scheduled.date().isoformat():continue
                         if not initial:
                             message = "Skipped weekly outcome: no initial capture for this week"
                             if _status.get(symbol) != message:
@@ -135,13 +136,14 @@ def execute(app, scheduled=None):
     import pandas_market_calendars as mcal
     cfg=config()
     now=dt.datetime.now(ET)
+    manual=scheduled is None
     scheduled=scheduled or now.replace(second=0,microsecond=0)
     monday=scheduled.date()-dt.timedelta(days=scheduled.weekday())+dt.timedelta(weeks=cfg["expiry_week"])
     cal=mcal.get_calendar("NYSE").schedule(monday,monday+dt.timedelta(days=4))
     if cal.empty:raise RuntimeError("No trading session in target expiry week")
     expiry=cal.index[-1].date().isoformat()
     if expiry<now.date().isoformat():raise RuntimeError("Target expiry already passed")
-    return run_slot(app,"initial",scheduled,manual=False,symbols=cfg["symbols"],expiry=expiry,strict=True)
+    return run_slot(app,"initial",scheduled,manual=manual,symbols=cfg["symbols"],expiry=expiry,strict=True)
 
 def loop(app):
     import time
