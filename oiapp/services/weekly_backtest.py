@@ -2,12 +2,18 @@
 import datetime as dt
 import math
 import uuid
+import time
+import sqlite3
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ET = ZoneInfo("America/New_York")
 SYMBOLS = ("SPY", "QQQ", "IWM")
 
-def replay(config):
+def replay(config, progress=None):
+    started=time.monotonic()
+    deadline=started+90
+    queries=0
+    query_seconds=0.0
     import pandas_market_calendars as mcal
     from ..db import _connect
     start, end = (dt.date.fromisoformat(config[k]) for k in ("start","end"))
@@ -27,18 +33,43 @@ def replay(config):
     if not symbols or any(s not in SYMBOLS for s in symbols): raise ValueError("Invalid symbols")
     calendar = mcal.get_calendar("NYSE").schedule(start-dt.timedelta(days=7),end+dt.timedelta(days=35))
     sessions = {d.date(): (r.market_open.to_pydatetime().astimezone(ET),r.market_close.to_pydatetime().astimezone(ET)) for d,r in calendar.iterrows()}
-    con = _connect()
+    from ..config import DB_PATH
+    from pathlib import Path
+    con = sqlite3.connect(Path(DB_PATH).resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
+    con.row_factory=sqlite3.Row
+    con.execute('PRAGMA query_only=ON')
+    con.set_progress_handler(lambda: int(time.monotonic()>deadline),10000)
     results = []
     tables = ['options']
     if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='weekly_option_history'").fetchone(): tables.insert(0,'weekly_option_history')
     def snapshot(symbol, expiry, target, max_age):
+        nonlocal queries,query_seconds
+        tick=time.monotonic()
         # Legacy fetch_ts is naive local time; caller explicitly selects its timezone.
         local = target.astimezone(zone).replace(tzinfo=None)
         earliest = local-dt.timedelta(minutes=max_age)
-        candidates = [(con.execute(f"SELECT MAX(fetch_ts) FROM {table} WHERE symbol=? AND expiration=? AND fetch_ts BETWEEN ? AND ?",(symbol,expiry,earliest.strftime("%Y-%m-%d %H:%M:%S"),local.strftime("%Y-%m-%d %H:%M:%S"))).fetchone()[0],table) for table in tables]
+        candidates=[]
+        for table in tables:
+            # Bound legacy options by its existing symbol/expiry/date index.
+            bounds=(symbol,expiry,earliest.strftime("%Y-%m-%d %H:%M:%S"),local.strftime("%Y-%m-%d %H:%M:%S"))
+            clause=""
+            if table=="options":
+                clause=" AND date BETWEEN ? AND ?"
+                bounds+=(str(earliest.date()-dt.timedelta(days=1)),str(local.date()+dt.timedelta(days=1)))
+            stamp=con.execute(f"SELECT MAX(fetch_ts) FROM {table} WHERE symbol=? AND expiration=? AND fetch_ts BETWEEN ? AND ?"+clause,bounds).fetchone()[0]
+            queries+=1
+            candidates.append((stamp,table))
         stamp, table = max(candidates,key=lambda x:x[0] or "")
-        if not stamp: return None, []
-        rows = [dict(r) for r in con.execute(f"SELECT * FROM {table} WHERE symbol=? AND expiration=? AND fetch_ts=? ORDER BY id DESC",(symbol,expiry,stamp))]
+        if not stamp:
+            query_seconds+=time.monotonic()-tick
+            return None, []
+        bounds=(symbol,expiry,stamp)
+        clause=""
+        if table=="options":
+            day=dt.date.fromisoformat(stamp[:10]);clause=" AND date BETWEEN ? AND ?";bounds+=(str(day-dt.timedelta(days=1)),str(day+dt.timedelta(days=1)))
+        rows=[dict(r) for r in con.execute(f"SELECT type,strike,oi,underlying,bid,ask,iv FROM {table} WHERE symbol=? AND expiration=? AND fetch_ts=?"+clause+" ORDER BY id DESC",bounds)]
+        queries+=1
+        query_seconds+=time.monotonic()-tick
         return stamp,rows
     def chain(rows):
         out={}
@@ -63,15 +94,18 @@ def replay(config):
                 for symbol in dict.fromkeys(symbols):
                     row={"symbol":symbol,"entry_date":str(ed),"exit_date":str(xd),"expiry":str(expiry),"strategy":strategy}
                     results.append(row)
+                    if time.monotonic()>deadline:raise TimeoutError("Replay exceeded 90 seconds; check database contention or indexes")
+                    if progress:progress(len(results),symbol,str(ed))
                     try:
                         if ed not in sessions or xd not in sessions or not expiry: raise ValueError("Non-trading entry/exit or expiry week")
                         en=dt.datetime.combine(ed,entry_time,ET); ex=dt.datetime.combine(xd,exit_time,ET)
                         if xd>end or ex>dt.datetime.now(ET) or ex<=en or xd>expiry: raise ValueError("Exit outside range, before entry, or after expiry")
                         if not sessions[ed][0]<=en<=sessions[ed][1] or not sessions[xd][0]<=ex<=sessions[xd][1]: raise ValueError("Time outside exchange session")
                         es,er=snapshot(symbol,str(expiry),en,tolerance)
-                        xs,xr=snapshot(symbol,str(expiry),ex,tolerance)
-                        row.update(entry_snapshot=es,exit_snapshot=xs)
+                        row["entry_snapshot"]=es
                         if not er: raise ValueError("Missing entry chain within time tolerance")
+                        xs,xr=snapshot(symbol,str(expiry),ex,tolerance)
+                        row["exit_snapshot"]=xs
                         if not xr: raise ValueError("Missing exit chain within time tolerance")
                         ec,xc=chain(er),chain(xr)
                         spots=[float(r["underlying"]) for r in er if r.get("underlying") and float(r["underlying"])>0]
@@ -116,6 +150,7 @@ def replay(config):
         d=[r for r in rows if r["status"]=="completed"]
         return {"count":len(d),"skipped":len(rows)-len(d),"pnl":round(sum(r["pnl"] for r in d),2),"win_rate":round(100*sum(r["pnl"]>0 for r in d)/len(d),2) if d else None,"average_ror":round(sum(r["ror"] for r in d)/len(d),2) if d else None}
     summary=stats(results)
+    summary["performance"]={"elapsed_seconds":round(time.monotonic()-started,3),"snapshot_queries":queries,"query_seconds":round(query_seconds,3)}
     from collections import Counter
     summary["skip_reasons"]=dict(Counter(r.get("reason","Unknown") for r in results if r["status"]=="skipped"))
     summary["by_symbol"]={symbol:stats([r for r in results if r["symbol"]==symbol]) for symbol in symbols}
@@ -152,6 +187,7 @@ def register(app):
                 pending[token]=result
                 while len(pending)>20:pending.popitem(last=False)
             return jsonify(result)
+        except (sqlite3.OperationalError,TimeoutError) as e:return jsonify(error="Historical replay database timeout/error: "+str(e)),503
         except (ValueError,KeyError,TypeError,ZoneInfoNotFoundError) as e: return jsonify(error=str(e)),400
     @app.post("/weekly-backtest/save")
     def weekly_backtest_save():
