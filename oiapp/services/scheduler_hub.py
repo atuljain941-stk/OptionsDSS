@@ -35,7 +35,19 @@ def api_set_schedule(job_key: str):
     body = request.get_json(force=True, silent=True) or {}
     kind = body.get("kind")
     try:
-        if kind == "interval":
+        if job_key=="weekly_plan_capture":
+            import re
+            from datetime import time
+            times=body.get("times") or []
+            weekdays=body.get("weekdays") or []
+            symbols=list(dict.fromkeys(x.strip().upper() for x in str(body.get("symbols","")).split(",") if x.strip()))
+            week=int(body.get("expiry_week",0))
+            if len(times)!=1 or not re.fullmatch(r"\d{2}:\d{2}",times[0]):raise ValueError("One HH:MM time required")
+            time.fromisoformat(times[0])
+            if len(weekdays)!=1 or int(weekdays[0]) not in range(5) or week not in range(5):raise ValueError("Choose a weekday and expiry week 0–4")
+            if not 1<=len(symbols)<=30 or any(not re.fullmatch(r"[A-Z0-9.^=-]{1,15}",x) for x in symbols):raise ValueError("Enter 1–30 comma-separated symbols")
+            set_schedule(job_key,{"times":times,"weekdays":[int(weekdays[0])],"expiry_week":week,"symbols":symbols,"timezone":"America/New_York"})
+        elif kind == "interval":
             minutes = max(1, int(body.get("interval_min") or 15))
             set_schedule(job_key, {"interval_min": minutes})
         elif kind == "time":
