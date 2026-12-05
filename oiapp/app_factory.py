@@ -286,6 +286,12 @@ def create_app():
     except Exception as e:
         print(f"[app] WARN: near_price_oi failed: {e}")
     try:
+        from .scanners.premarket_plan import premarket_plan_bp
+        app.register_blueprint(premarket_plan_bp)
+        print("[app] Pre-market context plan registered at /premarket-plan")
+    except Exception as e:
+        print(f"[app] WARN: premarket_plan failed: {e}")
+    try:
         from .scanners.backtest import backtest_bp
         app.register_blueprint(backtest_bp)
         print("[app] Backtest API registered at /backtest")
