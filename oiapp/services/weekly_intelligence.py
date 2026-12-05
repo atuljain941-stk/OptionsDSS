@@ -14,16 +14,6 @@ def scheduler_setting(enabled=None):
     from .job_registry import set_enabled, list_jobs
     if enabled is not None:set_enabled("weekly_plan_capture",enabled)
     return next((j["enabled"] for j in list_jobs() if j["key"]=="weekly_plan_capture"),True)
-    from ..db import _connect
-    c=_connect()
-    try:
-        c.execute("CREATE TABLE IF NOT EXISTS weekly_scheduler_settings(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL)")
-        if enabled is not None:
-            c.execute("INSERT OR REPLACE INTO weekly_scheduler_settings VALUES(1,?)",(int(enabled),))
-        row=c.execute("SELECT enabled FROM weekly_scheduler_settings WHERE id=1").fetchone()
-        c.commit()
-        return bool(row[0]) if row else True
-    finally:c.close()
 
 def slots(now):
     import pandas_market_calendars as mcal
@@ -143,7 +133,6 @@ def config():
 
 def execute(app, scheduled=None):
     import pandas_market_calendars as mcal
-    from .job_registry import is_stop_requested
     cfg=config()
     now=dt.datetime.now(ET)
     scheduled=scheduled or now.replace(second=0,microsecond=0)
@@ -156,7 +145,7 @@ def execute(app, scheduled=None):
 
 def loop(app):
     import time
-    from .job_registry import is_enabled,run_now
+    from .job_registry import is_enabled,list_jobs
     attempted=set()
     while True:
         try:
@@ -166,7 +155,7 @@ def loop(app):
                 for t in cfg["times"]:
                     target=dt.datetime.combine(now.date(),dt.time.fromisoformat(t),ET)
                     key=target.isoformat()
-                    if now.weekday() in cfg["weekdays"] and target<=now<target+dt.timedelta(minutes=30) and key not in attempted:
+                    if now.weekday() in cfg["weekdays"] and target<=now<target+dt.timedelta(minutes=30) and key not in attempted and not any(j["is_running"] for j in list_jobs() if j["key"]==JOB):
                         import pandas_market_calendars as mcal
                         if not mcal.get_calendar("NYSE").schedule(now.date(),now.date()).empty:
                             # Persisted capture names prevent duplicate saved plans after restart.
@@ -180,6 +169,8 @@ def loop(app):
                                 mark_run(JOB,False,str(e));log_run_finish(rid,False,str(e))
                             finally:mark_finished(JOB)
                 attempted={k for k in attempted if k[:10]==now.date().isoformat()}
+                due=[(k,t) for k,t in slots(now) if k!="initial" and t.date()==now.date() and t<=now and (now-t).total_seconds()<(7200 if k=="outcome" else 1800)]
+                if due:run_slot(app,*due[-1],symbols=cfg["symbols"])
         except Exception:app.logger.exception("Weekly scheduler error")
         time.sleep(30)
 
@@ -206,8 +197,8 @@ def register(app):
     @app.get("/weekly-intelligence/status")
     def weekly_intelligence_status():
         now=dt.datetime.now(ET)
-        upcoming=[(k,t.isoformat()) for k,t in slots(now) if t>now]
-        if not upcoming: upcoming=[(k,t.isoformat()) for k,t in slots(now+dt.timedelta(days=7))]
+        cfg=config()
+        upcoming=sorted((("initial",t.isoformat()) for i in range(8) for day in [now.date()+dt.timedelta(days=i)] if day.weekday() in cfg["weekdays"] for hh in cfg["times"] for t in [dt.datetime.combine(day,dt.time.fromisoformat(hh),ET)] if t>now),key=lambda x:x[1])
         rows=list_saved_scanner_runs("weekly_plan",limit=200)
         return jsonify({"enabled":scheduler_setting(),"worker_started":_started,"next":upcoming[0] if upcoming else None,"running":_lock.locked(),"status":_status,"runs":[{"name":r["run_name"],**r["summary"],"outcome":r["payload"].get("outcome")} for r in rows if r["payload"].get("schedule_kind")]})
     @app.post("/weekly-intelligence/run")
