@@ -2850,7 +2850,7 @@
         <button type="button" class="btn" onclick="weeklyBacktestSaved()">Saved backtests</button>
         <select id="wk-bt-saved" onchange="weeklyBacktestLoad(this.value)"><option value="">Select saved run</option></select>
         <button type="button" class="btn" onclick="weeklyBacktestExport()">Export JSON</button>
-        <pre id="wk-bt-status" style="white-space:pre-wrap"></pre>
+        <button type="button" class="btn" onclick="weeklyCoverage()">Check historical data coverage</button><pre id="wk-bt-coverage" style="white-space:pre-wrap"></pre><pre id="wk-bt-status" style="white-space:pre-wrap"></pre>
         <div id="wk-bt-results" style="overflow:auto"></div>
       </div>
     </div>
@@ -3609,7 +3609,7 @@
 </script>
 <script src="/static/market_structure.js"></script>
 <script src="/static/app.js?v=20260925-oi-bubbles-strike-window"></script>
-<script src="/static/weekly_intelligence.js"></script>
+<script src="/static/weekly_intelligence.js?v=weekly-fix-1"></script>
 <script src="/static/watchlist_ui.js"></script>
 <script src="/static/trade_analyzer_ui.js"></script>
 <script src="/static/schwab_ui.js"></script>
