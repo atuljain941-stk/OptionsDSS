@@ -94,8 +94,10 @@ def run_slot(app, kind, scheduled, manual=False):
                         p = {"symbol":symbol,"expiry":initial["expiry"],"spot":close,"capture_started_et":dt.datetime.now(ET).isoformat(),"capture_finished_et":dt.datetime.now(ET).isoformat(),"bias":initial.get("bias"),"confidence":initial.get("confidence"),"outcome":{"entry":entry,"close":close,"high":high,"low":low,"return_pct":100*(close/entry-1) if entry else None,"expected_range_held":low>=lo and high<=hi if lo is not None and hi is not None else None,"support_held":low>=walls["support"] if walls.get("support") is not None else None,"resistance_held":high<=walls["resistance"] if walls.get("resistance") is not None else None,"bars":len(bars),"first_bar":str(bars.index[0]),"last_bar":str(bars.index[-1])}}
                     else:
                         p = _capture(symbol,initial.get("expiry") if initial and kind!="initial" else None)
+                        if not initial and kind!="initial":
+                            p["partial_week_baseline"]=True
                     p.update(schedule_kind=kind,scheduled_et=scheduled.isoformat(),manual=manual,late_seconds=max(0,(dt.datetime.fromisoformat(p["capture_started_et"])-scheduled).total_seconds()))
-                    summary = {k:p.get(k) for k in ("symbol","expiry","spot","bias","confidence","dte","schedule_kind","scheduled_et","data_quality")}
+                    summary = {k:p.get(k) for k in ("symbol","expiry","spot","bias","confidence","dte","schedule_kind","scheduled_et","data_quality","partial_week_baseline","capture_finished_et","late_seconds")}
                     con = _connect()
                     try:
                         con.execute("BEGIN IMMEDIATE")
