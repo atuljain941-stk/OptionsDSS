@@ -26,7 +26,7 @@ window.weeklyMainTab = function(tab) {
     b.classList.toggle('btn-primary',key===tab); b.classList.toggle('btn-secondary',key!==tab);
   }
   if(tab==='intel') weeklyIntel(false);
-  if(tab==='backtest') weeklyBacktestSaved();
+  if(tab==='backtest') {weeklyBacktestSaved();weeklyCoverage();}
 };
 let weeklyBacktestResult=null;
 function weeklyBacktestRender(p) {
@@ -35,6 +35,7 @@ function weeklyBacktestRender(p) {
   document.getElementById('wk-bt-status').textContent=(p.method||'')+'\nCompleted: '+s.count+' | Skipped: '+s.skipped+' | Net P&L: $'+s.pnl+' | Win rate: '+(s.win_rate??'—')+'%'+(p.saved===false?' | NOT SAVED':'');
   const summaryText=Object.entries(s.by_symbol||{}).map(([k,v])=>k+': '+v.count+' completed, '+v.skipped+' skipped, P&L $'+v.pnl+', average ROR '+(v.average_ror??'—')+'%').join('\n');
   document.getElementById('wk-bt-status').textContent+='\n'+summaryText;
+  document.getElementById('wk-bt-status').textContent+='\n'+Object.entries(s.skip_reasons||{}).map(([k,v])=>k+': '+v).join('\n');
   const table=document.createElement('table');
   const add=(values,header=false)=>{const tr=table.insertRow(); for(const v of values){const td=document.createElement(header?'th':'td');td.textContent=v??'—';tr.appendChild(td);}};
   add(['Symbol','Entry','Exit','Expiry','Strategy','Entry snapshot','Exit snapshot','Put wall / ΔOI','Call wall / ΔOI','Legs','Credit','Risk $','P&L $','ROR %','Status / reason'],true);
@@ -53,3 +54,8 @@ window.weeklyBacktestSaved=async function(){
 };
 window.weeklyBacktestLoad=async function(name){if(!name)return;try{const r=await fetch('/weekly-backtest/saved/'+encodeURIComponent(name));if(!r.ok)throw Error(r.status);weeklyBacktestRender(await r.json());}catch(e){document.getElementById('wk-bt-status').textContent=e.message;}};
 window.weeklyBacktestExport=function(){if(!weeklyBacktestResult)return;const url=URL.createObjectURL(new Blob([JSON.stringify(weeklyBacktestResult,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='weekly-backtest.json';a.click();URL.revokeObjectURL(url);};
+
+window.weeklyCoverage=async function(){
+ const el=document.getElementById('wk-bt-coverage');el.textContent='Checking stored option quotes...';
+ try{const r=await fetch('/weekly-backtest/coverage');if(!r.ok)throw Error('HTTP '+r.status);const rows=await r.json();el.textContent=rows.length?rows.map(x=>x.symbol+' | '+x.table+' | '+x.first_snapshot+' to '+x.last_snapshot+' | '+x.days+' days | '+x.snapshots+' snapshots | '+x.executable_rows+'/'+x.total_rows+' valid bid/ask rows').join('\n'):'No stored ETF option snapshots found.';}catch(e){el.textContent='Coverage check: '+e.message;}
+};
