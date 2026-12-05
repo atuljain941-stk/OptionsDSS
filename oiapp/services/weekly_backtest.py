@@ -71,7 +71,8 @@ def replay(config):
                         es,er=snapshot(symbol,str(expiry),en,tolerance)
                         xs,xr=snapshot(symbol,str(expiry),ex,tolerance)
                         row.update(entry_snapshot=es,exit_snapshot=xs)
-                        if not er or not xr: raise ValueError("Missing historical chain within time tolerance")
+                        if not er: raise ValueError("Missing entry chain within time tolerance")
+                        if not xr: raise ValueError("Missing exit chain within time tolerance")
                         ec,xc=chain(er),chain(xr)
                         spots=[float(r["underlying"]) for r in er if r.get("underlying") and float(r["underlying"])>0]
                         if not spots: raise ValueError("Missing entry underlying")
@@ -84,7 +85,8 @@ def replay(config):
                             k,r=max(candidates,key=lambda x:(x[1]["oi"],-abs(x[0]-spot)))
                             prev=pc.get((typ,k),{}).get("oi")
                             return {"strike":k,"oi":r["oi"],"oi_change":r["oi"]-prev if prev is not None else None}
-                        put,call=wall("put"),wall("call")
+                        put=wall("put") if strategy!="CS" else None
+                        call=wall("call") if strategy!="PS" else None
                         row.update(spot=spot,put_wall=put,call_wall=call,prior_snapshot=prior_stamp)
                         chosen=strategy
                         if chosen=="AUTO":
@@ -114,12 +116,26 @@ def replay(config):
         d=[r for r in rows if r["status"]=="completed"]
         return {"count":len(d),"skipped":len(rows)-len(d),"pnl":round(sum(r["pnl"] for r in d),2),"win_rate":round(100*sum(r["pnl"]>0 for r in d)/len(d),2) if d else None,"average_ror":round(sum(r["ror"] for r in d)/len(d),2) if d else None}
     summary=stats(results)
+    from collections import Counter
+    summary["skip_reasons"]=dict(Counter(r.get("reason","Unknown") for r in results if r["status"]=="skipped"))
     summary["by_symbol"]={symbol:stats([r for r in results if r["symbol"]==symbol]) for symbol in symbols}
     return {"config":config,"summary":summary,"results":results,"method":"OI-wall replay; AUTO is a simple OI-change rule, not the full live Weekly Plan model. Historical bid/ask, one contract per leg, no synthetic fills."}
 
 def register(app):
     from flask import request,jsonify
     from ..db import save_saved_scanner_run,list_saved_scanner_runs
+    @app.get("/weekly-backtest/coverage")
+    def weekly_backtest_coverage():
+        from ..db import _connect
+        con=_connect()
+        try:
+            out=[]
+            for table in ("options","weekly_option_history"):
+                if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():continue
+                for r in con.execute(f"SELECT symbol,MIN(fetch_ts) first_snapshot,MAX(fetch_ts) last_snapshot,COUNT(DISTINCT date) days,COUNT(DISTINCT fetch_ts) snapshots,SUM(CASE WHEN bid>0 AND ask>=bid THEN 1 ELSE 0 END) executable_rows,COUNT(*) total_rows FROM {table} WHERE symbol IN ('SPY','QQQ','IWM') GROUP BY symbol"):
+                    out.append({"table":table,**dict(r)})
+            return jsonify(out)
+        finally:con.close()
     @app.post("/weekly-backtest/run")
     def weekly_backtest_run():
         try:
