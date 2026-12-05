@@ -2838,7 +2838,7 @@
           <label>Exit week <select name="exit_week"><option value="0">Entry week</option><option value="1">Next week</option><option value="2">+2 weeks</option><option value="3">+3 weeks</option><option value="4">+4 weeks</option></select></label>
           <label>Exit day <select name="exit_day"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2" selected>Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option></select></label>
           <label>Exit ET <input name="exit_time" type="time" value="15:45" required></label>
-          <label>Strategy <select name="strategy"><option value="IC">Iron condor</option><option value="PS">Put credit spread</option><option value="CS">Call credit spread</option><option value="AUTO">Auto OI-change rule</option></select></label>
+          <input type="hidden" name="strategy" value="AUTO"><label>Trade selection <select name="preference"><option value="POP">Best estimated POP</option><option value="RR">Best reward/risk</option></select></label>
           <label>Width ($) <input name="width" type="number" min="0.5" max="100" step="0.5" value="5" required></label>
           <label>Fee per leg per side ($) <input name="fee" type="number" min="0" max="20" step="0.01" value="0.65" required></label>
           <label>Max quote age (min) <input name="tolerance" type="number" min="0" max="120" value="30" required></label>
@@ -2848,7 +2848,7 @@
           <label><input type="checkbox" name="symbols" value="IWM" checked> IWM</label>
           <button class="btn btn-primary" type="submit">Run Backtest</button>
         </form>
-        <p style="color:var(--muted)">Confirm the timezone used by the machine that collected historical options. AUTO is a simple OI-change rule, not a replay of the full live Weekly Plan model.</p>
+        <p style="color:var(--muted)">Confirm the timezone used by the machine that collected historical options. Strategy and strikes are selected from entry OI and quotes only; POP is an expiry model estimate.</p>
         <div class="wk-toolbar"><input id="wk-bt-name" placeholder="Name this run" maxlength="100"><button id="wk-bt-save" type="button" class="btn btn-primary" disabled onclick="weeklySave()">Save Results</button><button type="button" class="btn" onclick="weeklyBacktestSaved()">Refresh saved runs</button>
         <select id="wk-bt-saved" onchange="weeklyBacktestLoad(this.value)"><option value="">Select saved run</option></select>
         <button type="button" class="btn" onclick="weeklyBacktestExport()">Export JSON</button>
@@ -3611,7 +3611,7 @@
 </script>
 <script src="/static/market_structure.js"></script>
 <script src="/static/app.js?v=20260925-oi-bubbles-strike-window"></script>
-<script src="/static/weekly_intelligence.js?v=weekly-performance-3"></script>
+<script src="/static/weekly_intelligence.js?v=weekly-auto-4"></script>
 <script src="/static/watchlist_ui.js"></script>
 <script src="/static/trade_analyzer_ui.js"></script>
 <script src="/static/schwab_ui.js"></script>

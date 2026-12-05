@@ -10,7 +10,8 @@ async function api(url, opts = {}) {
   return d;
 }
 
-let jobs = [];
+let jobs = [];let weeklyDirty=false;
+document.addEventListener("input",e=>{if(e.target.id?.startsWith("weekly-hub-"))weeklyDirty=true;});
 
 function fmtRelative(iso) {
   if (!iso) return 'never run';
@@ -37,6 +38,14 @@ function scheduleText(job) {
 }
 
 function jobEditorHtml(job) {
+  if(job.key==='weekly_plan_capture'){
+    const s=job.schedule;
+    return `<div class="sh-schedule-row"><label>Day <select class="sh-input" id="weekly-hub-day">${['Monday','Tuesday','Wednesday','Thursday','Friday'].map((d,i)=>`<option value="${i}" ${i===(s.weekdays||[0])[0]?'selected':''}>${d}</option>`).join('')}</select></label>
+    <label>Time (ET) <input class="sh-input" type="time" id="weekly-hub-time" value="${esc((s.times||['10:00'])[0])}"></label>
+    <label>Expiry week <select class="sh-input" id="weekly-hub-week">${['Current week','Next week','+2 weeks','+3 weeks','+4 weeks'].map((d,i)=>`<option value="${i}" ${i===(s.expiry_week||0)?'selected':''}>${d}</option>`).join('')}</select></label>
+    <label>Symbols <input class="sh-input" id="weekly-hub-symbols" style="width:240px" value="${esc((s.symbols||['SPY','QQQ','IWM']).join(', '))}"></label>
+    <button class="sh-btn" data-action="save-weekly" data-key="${job.key}">Save</button><span class="sh-sub">Plans saved automatically. Global pause must be off.</span></div>`;
+  }
   if (!job.editable) {
     return `<div class="sh-readonly-note">⚠ Schedule is managed elsewhere for this job — this switch and "Run now" still work here.</div>`;
   }
@@ -104,7 +113,7 @@ function render() {
 async function refresh() {
   const d = await api('/scheduler-hub/api/jobs');
   jobs = d.jobs || [];
-  render();
+  if(!weeklyDirty)render();
 }
 
 function bindEvents() {
@@ -114,7 +123,9 @@ function bindEvents() {
     const key = btn.dataset.key;
     const action = btn.dataset.action;
 
-    if (action === 'run-now') {
+    if(action==='save-weekly'){
+      try{await api('/scheduler-hub/api/jobs/'+key+'/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'time',times:[$('weekly-hub-time').value],weekdays:[Number($('weekly-hub-day').value)],expiry_week:Number($('weekly-hub-week').value),symbols:$('weekly-hub-symbols').value})});weeklyDirty=false;await refresh();}catch(err){alert(err.message);}
+    } else if (action === 'run-now') {
       btn.disabled = true;
       const prev = btn.textContent;
       btn.textContent = '⏳';
