@@ -27,7 +27,9 @@ def replay(config, progress=None):
     width = float(config.get("width",5))
     fee = float(config.get("fee",0.65))
     if not 0 <= tolerance <= 120 or not 0 < width <= 100 or not 0 <= fee <= 20: raise ValueError("Invalid tolerance, width or fee")
-    strategy = config.get("strategy","IC")
+    strategy = config.get("strategy","AUTO")
+    preference=config.get("preference","POP")
+    if preference not in ("POP","RR"):raise ValueError("Invalid selection preference")
     if strategy not in ("IC","PS","CS","AUTO"): raise ValueError("Invalid strategy")
     symbols = config.get("symbols",list(SYMBOLS))
     if not symbols or any(s not in SYMBOLS for s in symbols): raise ValueError("Invalid symbols")
@@ -104,10 +106,7 @@ def replay(config, progress=None):
                         es,er=snapshot(symbol,str(expiry),en,tolerance)
                         row["entry_snapshot"]=es
                         if not er: raise ValueError("Missing entry chain within time tolerance")
-                        xs,xr=snapshot(symbol,str(expiry),ex,tolerance)
-                        row["exit_snapshot"]=xs
-                        if not xr: raise ValueError("Missing exit chain within time tolerance")
-                        ec,xc=chain(er),chain(xr)
+                        ec=chain(er)
                         spots=[float(r["underlying"]) for r in er if r.get("underlying") and float(r["underlying"])>0]
                         if not spots: raise ValueError("Missing entry underlying")
                         spot=spots[0]
@@ -122,23 +121,21 @@ def replay(config, progress=None):
                         put=wall("put") if strategy!="CS" else None
                         call=wall("call") if strategy!="PS" else None
                         row.update(spot=spot,put_wall=put,call_wall=call,prior_snapshot=prior_stamp)
-                        chosen=strategy
-                        if chosen=="AUTO":
-                            a,b=put["oi_change"],call["oi_change"]
-                            if a is None or b is None: raise ValueError("AUTO needs prior OI")
-                            chosen="PS" if a>0 and a>2*max(b,0) else "CS" if b>0 and b>2*max(a,0) else "IC"
-                        row["strategy"]=chosen
-                        legs=[]
-                        for typ,w in (("put",put),("call",call)):
-                            if (chosen=="PS" and typ=="call") or (chosen=="CS" and typ=="put"): continue
-                            short=w["strike"]; long=short-width if typ=="put" else short+width
-                            for side,k in (("sell",short),("buy",long)):
-                                if (typ,k) not in ec or (typ,k) not in xc: raise ValueError("Missing exact strike at entry or exit")
-                                a,b=ec[(typ,k)],xc[(typ,k)]
-                                ep=quote(a,side); xp=quote(b,"buy" if side=="sell" else "sell")
-                                legs.append({"type":typ,"side":side,"strike":k,"entry":ep,"exit":xp,"entry_oi":a.get("oi"),"entry_iv":a.get("iv"),"exit_oi":b.get("oi"),"exit_iv":b.get("iv")})
-                        credit=sum(l["entry"]*(1 if l["side"]=="sell" else -1) for l in legs)
-                        if not 0<credit<width: raise ValueError("Invalid entry credit")
+                        from .weekly_selection import select_trade
+                        selected=select_trade(ec,pc,spot,width,fee,max((dt.datetime.combine(expiry,dt.time(16),ET)-en).total_seconds()/31557600,1/365/24),preference,strategy,quote)
+                        chosen=selected["strategy"]
+                        legs=selected["legs"]
+                        credit=selected["credit"]
+                        row.update(strategy=chosen,estimated_pop=selected["pop"],reward_risk=selected["rr"],selection_reason=selected["reason"],candidate_count=selected["count"],legs=legs)
+                        xs,xr=snapshot(symbol,str(expiry),ex,tolerance)
+                        row["exit_snapshot"]=xs
+                        if not xr:raise ValueError("Missing exit chain within time tolerance")
+                        xc=chain(xr)
+                        for leg in legs:
+                            key=(leg["type"],leg["strike"])
+                            if key not in xc:raise ValueError("Selected strike missing at exit")
+                            q=xc[key]
+                            leg.update(exit=quote(q,"buy" if leg["side"]=="sell" else "sell"),exit_oi=q.get("oi"),exit_iv=q.get("iv"))
                         pnl=100*sum((l["entry"]-l["exit"])*(1 if l["side"]=="sell" else -1) for l in legs)-2*fee*len(legs)
                         risk=100*(width-credit)+2*fee*len(legs)
                         row.update(status="completed",legs=legs,credit=round(credit,2),pnl=round(pnl,2),risk=round(risk,2),ror=round(100*pnl/risk,2))
@@ -154,7 +151,7 @@ def replay(config, progress=None):
     from collections import Counter
     summary["skip_reasons"]=dict(Counter(r.get("reason","Unknown") for r in results if r["status"]=="skipped"))
     summary["by_symbol"]={symbol:stats([r for r in results if r["symbol"]==symbol]) for symbol in symbols}
-    return {"config":config,"summary":summary,"results":results,"method":"OI-wall replay; AUTO is a simple OI-change rule, not the full live Weekly Plan model. Historical bid/ask, one contract per leg, no synthetic fills."}
+    return {"config":config,"summary":summary,"results":results,"method":"Entry-only OI-wall candidate selection ranked by estimated expiry POP or net reward/risk; not full live Weekly Plan replay. Historical bid/ask, one contract per leg, no synthetic fills."}
 
 def register(app):
     from flask import request,jsonify
