@@ -658,6 +658,45 @@ def create_app():
     def index():
         return render_template("index.html")
 
+    # Database-independent request diagnostics; no payloads or query strings.
+    import time as perf_time
+    import threading as perf_threading
+    from collections import deque
+    from flask import g
+    perf_lock = perf_threading.Lock()
+    inflight = {}
+    recent = deque(maxlen=200)
+
+    @app.before_request
+    def track_request():
+        g.perf_start = perf_time.monotonic()
+        g.perf_id = id(g._get_current_object())
+        with perf_lock:
+            inflight[g.perf_id] = (request.method, request.path, g.perf_start)
+
+    @app.teardown_request
+    def finish_request(error):
+        ident = getattr(g, "perf_id", None)
+        with perf_lock:
+            item = inflight.pop(ident, None)
+            if item:
+                elapsed = round(perf_time.monotonic()-item[2],3)
+                recent.append({"method":item[0],"path":item[1],"seconds":elapsed})
+        if item and elapsed >= 2:
+            app.logger.warning("Slow HTTP request %s %s %.3fs",item[0],item[1],elapsed)
+
+    @app.get("/healthz/fast")
+    def fast_health():
+        return jsonify(ok=True)
+
+    @app.get("/healthz/performance")
+    def performance_health():
+        with perf_lock:
+            active = [{"method":m,"path":p,"seconds":round(perf_time.monotonic()-t,3)} for m,p,t in inflight.values()]
+            slow = sorted(recent,key=lambda x:x["seconds"],reverse=True)[:20]
+        from .services.task_executor import pool_health
+        return jsonify(active=active,slow_requests=slow,pools=pool_health())
+
     @app.route("/healthz")
     def healthz():
         """Lightweight liveness/status endpoint for running this app as an

@@ -39,7 +39,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Optional
 
-_MAX_WORKERS = 4
+_MAX_WORKERS = 2
 _TICK_SECONDS = 2
 
 _lock = threading.RLock()
@@ -152,8 +152,9 @@ def _due_interval_seconds(key: str, job: Dict[str, Any]) -> int:
 def _run_job(key: str, job: Dict[str, Any]) -> None:
     from .job_registry import mark_start, mark_finished, mark_run, log_run_start, log_run_finish
     mark_start(key)
-    run_id = log_run_start(key)
+    run_id = None
     try:
+        run_id = log_run_start(key)
         result = job["fn"]()
         mark_run(key, True, f"{result}" if result is not None else "ok")
         log_run_finish(run_id, True, f"{result}" if result is not None else "ok")
@@ -236,14 +237,18 @@ def _dispatcher_loop() -> None:
                     interval = _due_interval_seconds(key, job)
                     if now - job["last_run"] >= interval:
                         due_keys.append(key)
+                available = max(0, _MAX_WORKERS - sum(bool(j["running"]) for j in _jobs.values()))
+                due_keys.sort(key=lambda k: (_jobs[k]["low_priority"], _jobs[k]["last_run"]))
                 for key in due_keys:
+                    if available <= 0:break
                     try:
                         if not is_enabled(key):
                             _jobs[key]["last_run"] = now  # don't hot-loop re-checking a disabled job
                             continue
                     except Exception:
-                        pass
+                        continue  # fail closed if scheduler state is unavailable
                     _jobs[key]["running"] = True
+                    available -= 1
                     _get_executor().submit(_run_job, key, _jobs[key])
         except Exception as e:  # noqa: BLE001
             print(f"[unified_scheduler] dispatcher tick error: {e}")
