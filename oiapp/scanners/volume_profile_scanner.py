@@ -1409,7 +1409,7 @@ def _conn():
     # journal semantics where a writer blocks everyone else outright.
     con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
+    # WAL is configured once by oiapp.config.
     con.execute("PRAGMA busy_timeout=30000")
     return con
 
