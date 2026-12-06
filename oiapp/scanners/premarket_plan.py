@@ -119,7 +119,7 @@ def _latest_price_snapshot(symbol, target_date, con):
     latest = rows[0] if rows else {}
     prior = rows[1] if len(rows) > 1 else {}
     # For today's plan, use the existing live spot service when available.
-    if target_date == date.today().isoformat():
+    if target_date == _new_york_today().isoformat():
         try:
             from ..services.market import get_spot_snapshot
             live = get_spot_snapshot(symbol) or {}
@@ -527,7 +527,7 @@ def _normalise_payload(body):
             continue
         events.append({"time": str(e.get("time") or ""), "name": str(e.get("name") or ""), "impact": str(e.get("impact") or "")})
     instruments = []
-    auto = {} if all(t in {str(x.get("ticker","")).upper() for x in body.get("instruments",[]) if isinstance(x,dict)} for t in TICKERS) else _context(d)
+    auto = {} if body.get("context_loaded") and all(t in {str(x.get("ticker","")).upper() for x in body.get("instruments",[]) if isinstance(x,dict)} for t in TICKERS) else _context(d)
     supplied = {str(x.get("ticker") or "").upper(): x for x in body.get("instruments") or [] if isinstance(x, dict)}
     for ticker in TICKERS:
         item = dict(auto.get(ticker) or {"ticker": ticker})
@@ -706,16 +706,16 @@ body{max-width:1500px;margin:0 auto;padding:20px}.top{display:flex;justify-conte
 <div class="card"><div class="section-title">Plan preview</div><div id="preview" class="output">Load context to begin.</div></div>
 <script>
 const T=['SPY','QQQ','IWM'], $=id=>document.getElementById(id);
-let instruments={}, events=[];
+let instruments={}, events=[],loaded=false;
 function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function val(v){return v==null?'':v;}
 function renderEvents(){ $('events').innerHTML=events.map((e,i)=>'<div class="event"><input data-e="'+i+'" data-k="time" value="'+esc(e.time)+'" placeholder="09:30"><input data-e="'+i+'" data-k="name" value="'+esc(e.name)+'" placeholder="Event name"><select data-e="'+i+'" data-k="impact"><option '+(e.impact==='high'?'selected':'')+'>high</option><option '+(e.impact==='medium'?'selected':'')+'>medium</option><option '+(e.impact==='low'?'selected':'')+'>low</option></select><button class="btn btn-ghost danger" data-remove="'+i+'">Remove</button></div>').join('')||'<span class="muted">No events entered.</span>'; document.querySelectorAll('[data-e]').forEach(x=>x.oninput=()=>events[+x.dataset.e][x.dataset.k]=x.value); document.querySelectorAll('[data-remove]').forEach(x=>x.onclick=()=>{events.splice(+x.dataset.remove,1);renderEvents();});}
 function fields(x){return [['spot','Spot price'],['prior_close','Prior session close'],['atm_straddle','ATM straddle'],['levels.prior_day_high','Prior day high'],['levels.prior_day_low','Prior day low'],['levels.prior_day_close','Prior day close'],['levels.overnight_high','Overnight high'],['levels.overnight_low','Overnight low'],['levels.prior_week_high','Prior week high'],['levels.prior_week_low','Prior week low'],['levels.largest_call_oi_strike','Largest call OI strike'],['levels.largest_put_oi_strike','Largest put OI strike'],['levels.gex_flip','GEX flip'],['gex_today','Net GEX today'],['gex_prior','Net GEX prior'],['skew_25d','25Δ put-call skew'],['volatility.level','Volatility index level'],['volatility.prior','Volatility prior close']].map(p=>{let o=x,k=p[0].split('.');for(const z of k)o=o&&o[z];return '<label>'+p[1]+'<input type="number" step="0.0001" data-t="'+x.ticker+'" data-path="'+p[0]+'" value="'+val(o)+'"></label>';}).join('');}
 function renderCards(){ $('cards').innerHTML=T.map(t=>{let x=instruments[t]||(instruments[t]={ticker:t,volatility:{}});return '<div class="card"><div class="section-title">'+t+' <span class="badge">'+esc(x.expiry||'expiry not provided')+'</span></div><div class="field-grid">'+fields(x)+'</div><p class="muted small">'+esc(x.source_note||'Stored tables only; missing fields are not provided.')+'</p></div>';}).join(''); document.querySelectorAll('[data-path]').forEach(el=>el.oninput=()=>{let x=instruments[el.dataset.t],o=x,parts=el.dataset.path.split('.');for(let i=0;i<parts.length-1;i++)o=o[parts[i]]||(o[parts[i]]={});o[parts.at(-1)]=el.value===''?null:Number(el.value);});}
 function setStatus(s){$('status').textContent=s;}
-async function loadContext(){let d=await fetch('/premarket-plan/api/context?date='+encodeURIComponent($('planDate').value)).then(r=>r.json());if(!d.ok){setStatus(d.error||'Could not load context');return;}instruments={};(d.instruments||[]).forEach(x=>instruments[x.ticker]=x);renderCards();setStatus('Loaded stored context. Review and complete missing fields; no values are estimated.');}
+async function loadContext(){ $('load').disabled=true;setStatus('Loading stored context…');try{let d=await fetch('/premarket-plan/api/context?date='+encodeURIComponent($('planDate').value)).then(r=>r.json());if(!d.ok){setStatus(d.error||'Could not load context');return;}instruments={};loaded=true;(d.instruments||[]).forEach(x=>instruments[x.ticker]=x);renderCards();setStatus('Loaded stored context. Review and complete missing fields; no values are estimated.');}catch(e){setStatus('Context load failed: '+e.message);}finally{$('load').disabled=false;}}
 $('addEvent').onclick=()=>{events.push({time:'',name:'',impact:'medium'});renderEvents();};
 $('load').onclick=loadContext;
-$('save').onclick=async()=>{setStatus('Writing plan and CSV log…');let d=await fetch('/premarket-plan/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date:$('planDate').value,events,instruments:Object.values(instruments)})}).then(r=>r.json());if(!d.ok){setStatus(d.error||'Save failed');return;}$('preview').textContent=d.markdown||'';setStatus('Saved '+d.path+'; '+(d.telegram&&d.telegram.status||'Telegram not sent'));};
+$('save').onclick=async()=>{setStatus('Writing plan and CSV log…');let d=await fetch('/premarket-plan/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date:$('planDate').value,events,instruments:Object.values(instruments),context_loaded:loaded})}).then(r=>r.json());if(!d.ok){setStatus(d.error||'Save failed');return;}$('preview').textContent=d.markdown||'';setStatus('Saved '+d.path+'; '+(d.telegram&&d.telegram.status||'Telegram not sent'));};
 $('planDate').value=new Date().toISOString().slice(0,10);renderEvents();renderCards();setStatus('Click Load stored inputs to retrieve context.');
 </script></body></html>"""
