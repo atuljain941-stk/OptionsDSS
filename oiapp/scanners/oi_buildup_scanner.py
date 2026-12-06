@@ -51,7 +51,7 @@ def _connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
     try:
-        con.execute("PRAGMA journal_mode=WAL")
+        # Persistent WAL is configured once in oiapp.config.
         con.execute("PRAGMA synchronous=NORMAL")
         con.execute("PRAGMA busy_timeout=30000")
     except Exception:
@@ -591,7 +591,7 @@ def _load_market_bars_rows(symbols: Sequence[str], cutoff: str) -> List[Dict[str
                 FROM market_bars
                 WHERE symbol IN ({ph})
                   AND interval IN ('1d','D','daily')
-                  AND substr(bar_time,1,10) >= ?
+                  AND bar_time >= ?
                   AND close IS NOT NULL AND close>0
                 ORDER BY symbol, substr(bar_time,1,10) ASC
                 """,
@@ -649,7 +649,7 @@ def _load_option_underlying_bars(con: sqlite3.Connection, symbols: Sequence[str]
                    COUNT(NULLIF(underlying,0)) AS samples
             FROM options
             WHERE symbol IN ({ph})
-              AND substr(date,1,10) >= ?
+              AND date >= ?
               AND underlying IS NOT NULL AND underlying>0
             GROUP BY symbol, substr(date,1,10)
             ORDER BY symbol, substr(date,1,10)
@@ -787,7 +787,7 @@ def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str
                    iv, oi, {('underlying' if has_underlying else 'NULL AS underlying')}
             FROM options
             WHERE symbol IN ({ph})
-              AND substr(date,1,10) >= ?
+              AND date >= ?
               AND iv IS NOT NULL AND iv>0
             ORDER BY symbol, substr(date,1,10), strike
             """,
@@ -1428,8 +1428,12 @@ def _load_context_enrichments(con: sqlite3.Connection, symbols: Sequence[str], s
     etfs = sorted({str((sector_map.get(s) or {}).get("sector_etf") or "").upper() for s in syms if str((sector_map.get(s) or {}).get("sector_etf") or "").strip()})
     all_price_syms = sorted(set(syms + etfs))
     hist_cutoff = (date.today() - timedelta(days=420)).isoformat()
+    phase = time.perf_counter()
     bars_by_sym = _load_price_bars(con, all_price_syms, hist_cutoff)
+    logging.getLogger(__name__).info("OI context price bars %.3fs", time.perf_counter() - phase)
+    phase = time.perf_counter()
     option_iv_by_sym = _load_option_iv_rank_contexts(con, syms, hist_cutoff)
+    logging.getLogger(__name__).info("OI context IV history %.3fs", time.perf_counter() - phase)
     stock_ctx: Dict[str, Dict[str, Any]] = {}
     sector_ctx: Dict[str, Dict[str, Any]] = {}
     uae_fallback: Dict[str, Dict[str, Any]] = {}
