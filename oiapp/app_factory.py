@@ -52,9 +52,8 @@ def create_app():
     # alerts use their own lean loops below; every other job remains visible
     # in Scheduler Hub and requires an explicit enable/unpause action.
     try:
-        from .services.job_registry import set_global_pause
-        set_global_pause(True)
-        print("[app] Lean mode: nonessential Scheduler Hub jobs paused")
+        from .services.job_registry import is_globally_paused
+        print(f"[app] Scheduler Hub saved global pause: {is_globally_paused()}")
     except Exception as e:
         print(f"[app] WARNING: could not apply lean scheduler pause — {e}")
 

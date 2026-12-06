@@ -316,13 +316,21 @@ def api_options():
     spot = get_spot(t)
 
     # Get OI from DB — auto-fetch from yfinance if missing
-    oi_map, oi_day = get_oi_map_fromDB(t, exp)
-    rows = get_oi_fromdb(t, exp)
+    def _load_snapshot():
+        snapshot = get_oi_fromdb(t, exp)
+        mapping = {}
+        for row in snapshot:
+            try:
+                mapping[(row["type"], float(row["strike"]))] = int(row.get("oi") or 0)
+            except Exception:
+                pass
+        return mapping, snapshot[0].get("date") if snapshot else None, snapshot
+
+    oi_map, oi_day, rows = _load_snapshot()
     if not oi_map:
         try:
             fetch_store_for(t, expirations=[exp], per_side=per_side)
-            oi_map, oi_day = get_oi_map_fromDB(t, exp)
-            rows = get_oi_fromdb(t, exp)
+            oi_map, oi_day, rows = _load_snapshot()
         except Exception as e:
             print("[options] auto-fetch error:", e)
 
@@ -1319,14 +1327,28 @@ def oi_buildup_settings():
     ])
     return jsonify({"ok": ok, "settings": {"st_days": st, "mt_days": mt, "lt_days": lt}})
 
+_OIB_HTTP_LOCK = _futures_threading.Lock()
+
 @api_bp.route("/oi_buildup_screener")
 def oi_buildup_screener():
     """Seller-side OI buildup screener — ST/MT/LT OI + PCR changes. No yfinance; all from DB."""
+    if not _OIB_HTTP_LOCK.acquire(blocking=False):
+        return jsonify({"ok": False, "error": "OI buildup scan already running", "results": [], "count": 0}), 409
+    try:
+        return _oi_buildup_screener_impl()
+    finally:
+        _OIB_HTTP_LOCK.release()
+
+
+def _oi_buildup_screener_impl():
     # Keep dashboard and AI Hub on the same scanner primitive.  The legacy
     # implementation below remains as fallback if the reusable scanner cannot
     # be imported for any reason.
     try:
         from ..scanners.oi_buildup_scanner import run_oi_buildup_screener as _run_oib
+    except ImportError:
+        _run_oib = None
+    if _run_oib is not None:
         saved_days = _oib_saved_days()
         st_days = request.args.get("st", saved_days["st_days"], type=int) or saved_days["st_days"]
         mt_days = request.args.get("mt", saved_days["mt_days"], type=int) or saved_days["mt_days"]
@@ -1335,8 +1357,6 @@ def oi_buildup_screener():
         max_symbols = request.args.get("max_symbols", None, type=int)
         result = _run_oib(st_days=st_days, mt_days=mt_days, lt_days=lt_days, watchlist_id=watchlist_id, max_symbols=max_symbols, save_cache=True)
         return jsonify(result), 200 if result.get("ok", True) else 500
-    except Exception:
-        pass
     import traceback as _tb, datetime as _dt, json as _json
     try:
         from ..db import _connect

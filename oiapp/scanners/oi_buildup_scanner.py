@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import math
+import logging
+import time
 import os
 import sqlite3
 from collections import defaultdict
@@ -116,6 +118,13 @@ def _table_columns(con: sqlite3.Connection, table: str) -> set[str]:
 
 
 def _ensure_options_table(con: sqlite3.Connection) -> None:
+    # Normal scans are read-heavy. Avoid DDL when startup has already
+    # installed the required columns and indexes.
+    required = {"bid", "ask", "last", "iv", "underlying", "fetch_ts"}
+    if required.issubset(_table_columns(con, "options")):
+        indexes = {r[1] for r in con.execute("PRAGMA index_list(options)")}
+        if {"idx_options_symbol_exp_date", "idx_options_exp"}.issubset(indexes):
+            return
     con.execute(
         """
         CREATE TABLE IF NOT EXISTS options (
@@ -294,6 +303,22 @@ def _compute_max_pain(rows: Sequence[Any]) -> Optional[float]:
     strikes = sorted(by_strike.keys())
     if not strikes:
         return None
+    # Sweep the convex payout curve using its slope between strikes.
+    # Keep the original implementation for fractional/negative OI or
+    # unusual strikes, where floating-point tie behaviour may differ.
+    if all(k >= 0 and k * 4 == round(k * 4) and
+           all(v >= 0 and float(v).is_integer() for v in vals.values())
+           for k, vals in by_strike.items()):
+        cents = [round(k * 100) for k in strikes]
+        slope = -sum(int(v["put"]) for v in by_strike.values())
+        pain = best_pain = 0
+        best_k = strikes[0]
+        for i, k in enumerate(strikes[:-1]):
+            slope += int(by_strike[k]["call"]) + int(by_strike[k]["put"])
+            pain += slope * (cents[i + 1] - cents[i])
+            if pain < best_pain:
+                best_pain, best_k = pain, strikes[i + 1]
+        return round(float(best_k), 2)
     best_k = None
     best_pain = None
     for s in strikes:
@@ -1574,14 +1599,15 @@ def _latest_close_date_from_cache(price_cache: Dict[Tuple[str, str], float], sym
 
 
 
-def _load_flow_snapshots(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str) -> Dict[str, List[Dict[str, Any]]]:
+def _load_flow_snapshots(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str, price_cache: Optional[Dict[Tuple[str, str], float]] = None, deadline: Optional[float] = None) -> Dict[str, List[Dict[str, Any]]]:
     if not symbols:
         return {}
     ph = ",".join(["?"] * len(symbols))
     cols = _table_columns(con, "options")
     iv_expr = "AVG(NULLIF(o.iv,0)) AS iv" if "iv" in cols else "NULL AS iv"
     underlying_expr = "MAX(NULLIF(o.underlying,0)) AS underlying" if "underlying" in cols else "NULL AS underlying"
-    price_cache = _load_price_cache(con, symbols, cutoff)
+    if price_cache is None:
+        price_cache = _load_price_cache(con, symbols, cutoff)
     try:
         rows = con.execute(
             f"""
@@ -1613,6 +1639,8 @@ def _load_flow_snapshots(con: sqlite3.Connection, symbols: Sequence[str], cutoff
 
     out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for (sym, dt), rs in grouped.items():
+        if deadline is not None and time.perf_counter() >= deadline:
+            raise TimeoutError("OI buildup historical flow exceeded execution budget")
         snap = _compute_skew_snapshot(rs, sym, dt, price_cache)
         if snap:
             out[sym].append(snap)
@@ -1632,7 +1660,8 @@ def _load_latest_wall_contexts(con: sqlite3.Connection, symbols: Sequence[str], 
     """
     if not symbols:
         return {}
-    price_cache = price_cache or _load_price_cache(con, symbols, cutoff)
+    if price_cache is None:
+        price_cache = _load_price_cache(con, symbols, cutoff)
     ph = ",".join(["?"] * len(symbols))
     cols = _table_columns(con, "options")
     iv_expr = "AVG(NULLIF(o.iv,0)) AS iv" if "iv" in cols else "NULL AS iv"
@@ -2706,7 +2735,22 @@ def run_oi_buildup_screener(
     completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     errors: List[Any] = []
 
+    started = phase_started = time.perf_counter()
+    deadline = started + 180.0
+    timings = {}
+
+    def mark(name):
+        nonlocal phase_started
+        now = time.perf_counter()
+        timings[name] = round(now - phase_started, 3)
+        phase_started = now
+        if name != "cache_and_cleanup":
+            logging.getLogger(__name__).info("OI buildup phase %s %.3fs", name, timings[name])
+            if now >= deadline:
+                raise TimeoutError("OI buildup scan exceeded 180-second budget")
+
     con = _connect()
+    con.set_progress_handler(lambda: int(time.perf_counter() >= deadline), 10000)
     try:
         _ensure_options_table(con)
         watchlist_syms = _watchlist_symbols(con, watchlist_id)
@@ -2755,6 +2799,7 @@ def run_oi_buildup_screener(
                 "errors": [], "error_count": 0,
             }
 
+        mark("universe")
         cutoff = (date.today() - timedelta(days=max_rows + 4)).isoformat()
         placeholders = ",".join(["?"] * len(all_syms))
         oi_rows = con.execute(
@@ -2787,6 +2832,7 @@ def run_oi_buildup_screener(
                 )
             )
 
+        mark("oi_aggregation")
         # Actual underlying price history.  Do not use OI-weighted strike as a
         # price proxy; that caused SPY to display wall/magnet levels as spot.
         sector_map_by_sym = _load_sector_map(con, all_syms)
@@ -2795,16 +2841,21 @@ def run_oi_buildup_screener(
         price_cache = _load_price_cache(con, price_symbols, cutoff)
         spot_by_sym = _load_price_points(con, price_symbols, cutoff)
 
+        mark("price_history")
         stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym)
 
-        flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff)
+        mark("context_enrichment")
+        flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff, price_cache, deadline=deadline)
+        mark("historical_flow")
         latest_context_by_sym = _load_latest_wall_contexts(con, all_syms, cutoff, price_cache)
+        mark("latest_walls")
         earnings_map = _load_earnings_map(con, all_syms)
         # UAE v5 context is display/action guidance only.  It reuses Scanner Builder
         # primitives against local cached bars when available, then falls back to a
         # local price-cache UAE-lite calculation so rows do not show blank context.
         uae_context_by_sym = _load_uae_contexts(all_syms)
 
+        mark("uae_and_earnings")
         rows_out: List[Dict[str, Any]] = []
         for sym in all_syms:
             try:
@@ -3033,6 +3084,7 @@ def run_oi_buildup_screener(
             reverse=True,
         )
 
+        mark("result_calculation")
         if save_cache:
             try:
                 con.execute("CREATE TABLE IF NOT EXISTS app_cache (key TEXT PRIMARY KEY, value TEXT, updated TEXT)")
@@ -3089,6 +3141,8 @@ def run_oi_buildup_screener(
         }
     finally:
         con.close()
+        mark("cache_and_cleanup")
+        logging.getLogger(__name__).info("OI buildup scan %.3fs phases=%s", time.perf_counter() - started, timings)
 
 
 
