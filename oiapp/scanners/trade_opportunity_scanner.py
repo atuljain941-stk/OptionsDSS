@@ -57,6 +57,7 @@ def _with_timeout(fn, *args, timeout: float = _NETWORK_CALL_TIMEOUT_SEC, default
         # symbol just doesn't get data this round. The orphaned call (if it
         # was a real timeout, not an error) keeps running in the background
         # thread pool and is discarded when it eventually finishes.
+        fut.cancel()  # cancel queued calls; running network calls cannot be killed
         return default
 
 
@@ -233,12 +234,14 @@ def _batch_fetch_histories(symbols: List[str], period: str = "1y") -> Dict[str, 
     except Exception:
         return out
 
+    # SPX is an index alias, not a Yahoo equity ticker. Keep internal keys.
+    yahoo_symbol = lambda sym: "^GSPC" if sym == "SPX" else sym
     CHUNK = 50  # keep each batched request a reasonable size
     chunks = [symbols[i:i + CHUNK] for i in range(0, len(symbols), CHUNK)]
     for chunk in chunks:
         def _dl(syms=chunk):
             return yf.download(
-                tickers=" ".join(syms), period=period, group_by="ticker",
+                tickers=" ".join(yahoo_symbol(sym) for sym in syms), period=period, group_by="ticker",
                 threads=True, progress=False, auto_adjust=False,
             )
         data = _with_timeout(_dl, timeout=60, default=None)
@@ -246,13 +249,16 @@ def _batch_fetch_histories(symbols: List[str], period: str = "1y") -> Dict[str, 
             continue
         for sym in chunk:
             try:
-                if len(chunk) == 1 or sym not in getattr(data.columns, "levels", [[]])[0]:
+                ticker = yahoo_symbol(sym)
+                if ticker in getattr(data.columns, "levels", [[]])[0]:
+                    df = data[ticker]
+                elif len(chunk) == 1:
                     # yf.download with a single ticker (or a chunk that
                     # collapsed to one column set) doesn't build a
                     # MultiIndex — treat the whole frame as that symbol's.
                     df = data if len(chunk) == 1 else None
                 else:
-                    df = data[sym]
+                    df = None
                 if df is not None and not df.empty:
                     cleaned = df.dropna(how="all")
                     if not cleaned.empty:
@@ -282,7 +288,7 @@ def _get_ta(symbol: str, prefetched_df=None):
             df = prefetched_df
         else:
             import yfinance as yf
-            df = _with_timeout(lambda: yf.Ticker(symbol).history(period="1y"), default=None)
+            df = _with_timeout(lambda: yf.Ticker("^GSPC" if symbol.upper() == "SPX" else symbol).history(period="1y"), default=None)
         if df is None or df.empty or len(df) < 35:
             return None
         C = [float(c) for c in df["Close"].tolist() if c and _m.isfinite(c)]
@@ -482,7 +488,7 @@ def _get_rs_vs_spy(symbol: str, prefetched_df=None) -> Optional[float]:
         if prefetched_df is not None and not prefetched_df.empty:
             sym_df = prefetched_df.tail(63)  # ~3 trading months out of the already-fetched 1y history
         else:
-            sym_df = _with_timeout(lambda: yf.Ticker(symbol).history(period="3mo"), default=None)
+            sym_df = _with_timeout(lambda: yf.Ticker("^GSPC" if symbol.upper() == "SPX" else symbol).history(period="3mo"), default=None)
         spy_df = _get_spy_history_cached()
         if sym_df is None or spy_df is None or sym_df.empty or spy_df.empty or len(sym_df) < 20:
             return None
@@ -1762,7 +1768,7 @@ def api_scan():
         # own context-manager exit (or a bare .shutdown()) defaults to
         # wait=True and would block right back here until every submitted
         # future finishes -- silently undoing the timeout above.
-        ex.shutdown(wait=False)
+        ex.shutdown(wait=False, cancel_futures=True)
 
     # Sort by entry score descending
     opportunities.sort(key=lambda x: x.get("score", 0), reverse=True)
@@ -1797,6 +1803,8 @@ def api_scan():
         "avg_score": avg_score, "grade_distribution": grade_dist,
         "market_regime": _get_market_regime(),
         "scanned_count": len(symbols) if "symbols" in dir() else 0,
+        "timed_out_count": sum(e.get("error") == "timed out" for e in errors),
+        "partial": bool(errors),
     }
 
     # Persist to cache
