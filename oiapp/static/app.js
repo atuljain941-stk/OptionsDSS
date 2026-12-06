@@ -5175,33 +5175,20 @@ async function jrnAddTrade() {
 document.querySelectorAll('[data-tab="journal"]').forEach(btn =>
   btn.addEventListener('click', () => setTimeout(() => jrnTab('open'), 100)));
 
-// Realtime Dashboard iframe is lazy-loaded -- it starts a tastytrade
-// websocket connection and background polling as soon as it loads, so it
-// must not load until the tab is actually clicked, not just when the main
-// page loads (an eager `src` would start streaming tastytrade data in the
-// background even if this tab is never visited).
-document.querySelectorAll('[data-tab="realtime"]').forEach(btn =>
-  btn.addEventListener('click', () => {
-    const iframe = document.querySelector('#tab-realtime iframe[data-src]');
-    if (iframe) {
-      iframe.src = iframe.dataset.src;
-      iframe.removeAttribute('data-src');
-    }
-  }));
-
-// Same lazy-load pattern for the other embedded full-page tools -- each
-// of these fires its own fetch calls / background work as soon as it
-// loads, so none of them should load until their tab is actually clicked.
-['connections', 'scoring-params', 'live-chain', 'swing-positioning', 'iron-condor-scanner', 'gex-predictive-analysis', 'greeks-strategy-scanner', 'option-sale-framework', 'scanner-primitives-guide'].forEach(tabName => {
-  document.querySelectorAll(`[data-tab="${tabName}"]`).forEach(btn =>
-    btn.addEventListener('click', () => {
-      const iframe = document.querySelector(`#tab-${tabName} iframe[data-src]`);
-      if (iframe) {
-        iframe.src = iframe.dataset.src;
-        iframe.removeAttribute('data-src');
-      }
-    }));
-});
+// Mount embedded tools only while their section is active.
+const embeddedSections = document.querySelectorAll('#content .section');
+function syncEmbeddedTools() {
+  embeddedSections.forEach(section => {
+    section.querySelectorAll('iframe[data-src]').forEach(frame => {
+      const visible = section.classList.contains('active');
+      if (visible && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
+      else if (!visible && frame.hasAttribute('src')) frame.removeAttribute('src');
+    });
+  });
+}
+const embeddedObserver = new MutationObserver(syncEmbeddedTools);
+embeddedSections.forEach(section => embeddedObserver.observe(section,{attributes:true,attributeFilter:['class']}));
+syncEmbeddedTools();
 
 document.addEventListener('change', function(e) {
   if (!e || !e.target) return;

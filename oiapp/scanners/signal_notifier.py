@@ -1386,7 +1386,7 @@ def _watcher_loop(app):
                 # legacy/default trade-scanner sweep (backward compatible),
                 # now honoring schedule_kind ('interval' or 'time' -- see
                 # _default_pass_due()) instead of always being interval-only.
-                if _default_pass_due(cfg, legacy_last_run, now):
+                if False:  # Legacy implicit sweep disabled; use explicitly enabled sources.
                     with app.app_context():
                         from ..services.job_registry import mark_run as _mark_run, log_run_start as _log_start, log_run_finish as _log_finish
                         _run_id = _log_start("signal_notifier")
