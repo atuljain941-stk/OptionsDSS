@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import math
+import logging
+import time
 import os
 import sqlite3
 from collections import defaultdict
@@ -294,6 +296,22 @@ def _compute_max_pain(rows: Sequence[Any]) -> Optional[float]:
     strikes = sorted(by_strike.keys())
     if not strikes:
         return None
+    # Sweep the convex payout curve using its slope between strikes.
+    # Keep the original implementation for fractional/negative OI or
+    # unusual strikes, where floating-point tie behaviour may differ.
+    if all(k >= 0 and k * 4 == round(k * 4) and
+           all(v >= 0 and float(v).is_integer() for v in vals.values())
+           for k, vals in by_strike.items()):
+        cents = [round(k * 100) for k in strikes]
+        slope = -sum(int(v["put"]) for v in by_strike.values())
+        pain = best_pain = 0
+        best_k = strikes[0]
+        for i, k in enumerate(strikes[:-1]):
+            slope += int(by_strike[k]["call"]) + int(by_strike[k]["put"])
+            pain += slope * (cents[i + 1] - cents[i])
+            if pain < best_pain:
+                best_pain, best_k = pain, strikes[i + 1]
+        return round(float(best_k), 2)
     best_k = None
     best_pain = None
     for s in strikes:
@@ -2708,6 +2726,15 @@ def run_oi_buildup_screener(
     completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     errors: List[Any] = []
 
+    started = phase_started = time.perf_counter()
+    timings = {}
+
+    def mark(name):
+        nonlocal phase_started
+        now = time.perf_counter()
+        timings[name] = round(now - phase_started, 3)
+        phase_started = now
+
     con = _connect()
     try:
         _ensure_options_table(con)
@@ -2757,6 +2784,7 @@ def run_oi_buildup_screener(
                 "errors": [], "error_count": 0,
             }
 
+        mark("universe")
         cutoff = (date.today() - timedelta(days=max_rows + 4)).isoformat()
         placeholders = ",".join(["?"] * len(all_syms))
         oi_rows = con.execute(
@@ -2789,6 +2817,7 @@ def run_oi_buildup_screener(
                 )
             )
 
+        mark("oi_aggregation")
         # Actual underlying price history.  Do not use OI-weighted strike as a
         # price proxy; that caused SPY to display wall/magnet levels as spot.
         sector_map_by_sym = _load_sector_map(con, all_syms)
@@ -2797,16 +2826,21 @@ def run_oi_buildup_screener(
         price_cache = _load_price_cache(con, price_symbols, cutoff)
         spot_by_sym = _load_price_points(con, price_symbols, cutoff)
 
+        mark("price_history")
         stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym)
 
+        mark("context_enrichment")
         flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff, price_cache)
+        mark("historical_flow")
         latest_context_by_sym = _load_latest_wall_contexts(con, all_syms, cutoff, price_cache)
+        mark("latest_walls")
         earnings_map = _load_earnings_map(con, all_syms)
         # UAE v5 context is display/action guidance only.  It reuses Scanner Builder
         # primitives against local cached bars when available, then falls back to a
         # local price-cache UAE-lite calculation so rows do not show blank context.
         uae_context_by_sym = _load_uae_contexts(all_syms)
 
+        mark("uae_and_earnings")
         rows_out: List[Dict[str, Any]] = []
         for sym in all_syms:
             try:
@@ -3035,6 +3069,7 @@ def run_oi_buildup_screener(
             reverse=True,
         )
 
+        mark("result_calculation")
         if save_cache:
             try:
                 con.execute("CREATE TABLE IF NOT EXISTS app_cache (key TEXT PRIMARY KEY, value TEXT, updated TEXT)")
@@ -3091,6 +3126,8 @@ def run_oi_buildup_screener(
         }
     finally:
         con.close()
+        mark("cache_and_cleanup")
+        logging.getLogger(__name__).info("OI buildup scan %.3fs phases=%s", time.perf_counter() - started, timings)
 
 
 
