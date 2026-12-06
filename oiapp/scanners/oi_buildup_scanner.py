@@ -1599,7 +1599,7 @@ def _latest_close_date_from_cache(price_cache: Dict[Tuple[str, str], float], sym
 
 
 
-def _load_flow_snapshots(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str, price_cache: Optional[Dict[Tuple[str, str], float]] = None) -> Dict[str, List[Dict[str, Any]]]:
+def _load_flow_snapshots(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str, price_cache: Optional[Dict[Tuple[str, str], float]] = None, deadline: Optional[float] = None) -> Dict[str, List[Dict[str, Any]]]:
     if not symbols:
         return {}
     ph = ",".join(["?"] * len(symbols))
@@ -1639,6 +1639,8 @@ def _load_flow_snapshots(con: sqlite3.Connection, symbols: Sequence[str], cutoff
 
     out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for (sym, dt), rs in grouped.items():
+        if deadline is not None and time.perf_counter() >= deadline:
+            raise TimeoutError("OI buildup historical flow exceeded execution budget")
         snap = _compute_skew_snapshot(rs, sym, dt, price_cache)
         if snap:
             out[sym].append(snap)
@@ -2843,7 +2845,7 @@ def run_oi_buildup_screener(
         stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym)
 
         mark("context_enrichment")
-        flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff, price_cache)
+        flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff, price_cache, deadline=deadline)
         mark("historical_flow")
         latest_context_by_sym = _load_latest_wall_contexts(con, all_syms, cutoff, price_cache)
         mark("latest_walls")
