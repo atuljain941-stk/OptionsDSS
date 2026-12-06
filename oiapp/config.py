@@ -104,7 +104,7 @@ def _is_write_statement(sql: str) -> bool:
     if token in _WRITE_PREFIXES:
         return True
     if token == "PRAGMA":
-        return "JOURNAL_MODE" in statement.upper()
+        return "JOURNAL_MODE" in statement.upper() and ("=" in statement or "(" in statement)
     # CTE writes begin with WITH rather than INSERT/UPDATE.
     if token == "WITH":
         upper = statement.upper()
@@ -131,15 +131,27 @@ class _SerializedSQLiteConnection(sqlite3.Connection):
 
     def execute(self, sql, parameters=()):
         self._lock_for_write(sql)
-        return super().execute(sql, parameters)
+        try:
+            return super().execute(sql, parameters)
+        finally:
+            if not self.in_transaction:
+                self._unlock_writer()
 
     def executemany(self, sql, parameters):
         self._lock_for_write(sql)
-        return super().executemany(sql, parameters)
+        try:
+            return super().executemany(sql, parameters)
+        finally:
+            if not self.in_transaction:
+                self._unlock_writer()
 
     def executescript(self, sql_script):
         self._lock_for_write(sql_script)
-        return super().executescript(sql_script)
+        try:
+            return super().executescript(sql_script)
+        finally:
+            if not self.in_transaction:
+                self._unlock_writer()
 
     def commit(self):
         try:
