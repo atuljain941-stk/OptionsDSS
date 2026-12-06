@@ -279,7 +279,7 @@ def _scheduler_loop(app) -> None:
             next_epoch = None
             next_key = None
             for key, label, desc, fn, default_sched, _wd in job_defs:
-                if not is_enabled(key):
+                if key == 'oib_snapshot' or not is_enabled(key):
                     continue
                 live_sched = get_schedule(key)
                 times = live_sched.get("times") or default_sched.get("times") or []
@@ -394,6 +394,10 @@ def _process_watchlist_schedule_row(row: tuple, today: str, hh_mm: str) -> None:
     """
     (wl_id, wl_name, t_price, t_earn, t_ind, t_events, t_vp, t_intraday,
      d_price, d_earn, d_ind, d_events, d_vp, d_intraday) = row
+
+    # Automatic price/OI refresh is a weekday workload; manual fetch is unaffected.
+    if _dt.date.fromisoformat(today).weekday() >= 5:
+        return
 
     price_ran_today = (d_price == today)
 
