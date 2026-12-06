@@ -147,3 +147,36 @@ def replace_pool(which: str = "interactive") -> dict:
           f"{old_alive} thread(s) from the old pool are now orphaned and will run until they "
           f"finish or the process exits, but new work no longer waits behind them")
     return {"ok": True, "orphaned_threads": old_alive, "replaced_count": count, "which": which}
+
+
+def rolling_as_completed(executor, fn, items, timeout, on_timeout=None, window=8):
+    """Submit at most window tasks per producer; cancel pending work on exit."""
+    from concurrent.futures import wait, FIRST_COMPLETED
+    from collections import deque
+    from time import monotonic
+
+    remaining = deque(items)
+    pending = {}
+    deadline = monotonic() + timeout
+    try:
+        while remaining or pending:
+            while remaining and len(pending) < window and monotonic() < deadline:
+                item = remaining.popleft()
+                pending[executor.submit(fn, item)] = item
+            left = deadline - monotonic()
+            if left <= 0:
+                break
+            if not pending:
+                break
+            done, _ = wait(pending, timeout=left, return_when=FIRST_COMPLETED)
+            if not done:
+                break
+            for future in done:
+                item = pending.pop(future)
+                yield future, item
+        if pending or remaining:
+            if on_timeout:
+                on_timeout(list(pending.values()) + list(remaining))
+    finally:
+        for future in pending:
+            future.cancel()

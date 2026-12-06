@@ -103,9 +103,14 @@ def _connect(*args, **kwargs):
     con = _ORIG_SQLITE_CONNECT(*(args or (DB_PATH,)), **kwargs)
     con.row_factory = sqlite3.Row
     try:
-        con.execute("PRAGMA journal_mode=WAL")
+        # WAL persists in the database file. Avoid requesting a mode change
+        # on every connection when the database is already in WAL mode.
+        mode = con.execute("PRAGMA journal_mode").fetchone()
+        if mode and str(mode[0]).lower() != "wal":
+            con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
-        con.execute("PRAGMA busy_timeout=60000")
+        # sqlite3.connect already installs the requested busy timeout.
+        # Preserve explicit caller timeouts instead of overriding them.
     except Exception:
         pass
     return con
@@ -119,9 +124,14 @@ if READ_ONLY_MODE:
         con = _ORIG_SQLITE_CONNECT(*args, **kwargs)
         con.row_factory = sqlite3.Row
         try:
-            con.execute("PRAGMA journal_mode=WAL")
+            # WAL persists in the database file. Avoid requesting a mode change
+            # on every connection when the database is already in WAL mode.
+            mode = con.execute("PRAGMA journal_mode").fetchone()
+            if mode and str(mode[0]).lower() != "wal":
+                con.execute("PRAGMA journal_mode=WAL")
             con.execute("PRAGMA synchronous=NORMAL")
-            con.execute("PRAGMA busy_timeout=60000")
+            # sqlite3.connect already installs the requested busy timeout.
+            # Preserve explicit caller timeouts instead of overriding them.
         except Exception:
             pass
         return con
@@ -490,11 +500,23 @@ def init_db():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_smart_money_symbol_mode ON smart_money_scan_history(symbol, mode)")
     con.commit()
 
-    # Refresh query planner statistics for options immediately, so the new
-    # indexes above actually get used right away rather than waiting on
-    # SQLite's own internal heuristics on a table that may already be large.
+    # Maintain planner statistics without scanning the full options history
+    # on every application restart.
     try:
-        cur.execute("ANALYZE options")
+        # Full ANALYZE on a large options table can dominate every restart.
+        # Bootstrap statistics once; subsequent runs use bounded optimization.
+        stats_exists = cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'"
+        ).fetchone()
+        has_stats = stats_exists and cur.execute(
+            "SELECT 1 FROM sqlite_stat1 WHERE tbl='options' LIMIT 1"
+        ).fetchone()
+        if not has_stats:
+            cur.execute("PRAGMA analysis_limit=1000")
+            cur.execute("ANALYZE options")
+        else:
+            cur.execute("PRAGMA analysis_limit=1000")
+            cur.execute("PRAGMA optimize")
         con.commit()
     except Exception:
         pass
