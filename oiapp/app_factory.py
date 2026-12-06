@@ -399,7 +399,6 @@ def create_app():
         # journal-risk, and health sweep from starting at boot. Those can be
         # re-enabled intentionally from Signal Notifier/Scheduler Hub.
         _set_signal_notifier_config(
-            enabled=False,
             journal_pnl_alerts_enabled=False,
             journal_deep_loss_alerts_enabled=False,
             journal_health_alerts_enabled=False,
