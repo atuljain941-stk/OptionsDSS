@@ -1318,7 +1318,7 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                 log_alert_notification(
                     "WATCHLIST_FETCH", f"'{wl_name}': tastytrade OI fetch completed",
                     f"{_oi_stats['fetched']}/{len(syms)} fetched, {_oi_stats['errored']} errored, "
-                    f"{_oi_stats.get('timed_out', 0)} still finishing in background",
+                    f"{_oi_stats.get('timed_out', 0)} unfinished or not submitted before deadline",
                     source="scheduler" if source == "scheduler" else "manual",
                     severity="error" if _oi_stats["errored"] > 0 else "info",
                 )
@@ -1363,7 +1363,7 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                 # this is the app-wide SHARED executor -- never call
                 # shutdown() on it.
                 ex = get_background_executor()
-                futs = {ex.submit(_fetch_oi_one, sym): sym for sym in syms}
+                from ..services.task_executor import rolling_as_completed
                 from ..services.bounded_wait import bounded_as_completed
                 # Was a flat 180s regardless of watchlist size -- with only
                 # 8 concurrent workers on the shared background pool (see
@@ -1390,7 +1390,7 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                     # with genuine failures or silently dropping the count.
                     _oi_stats["timed_out"] = len(ks)
                     print(f"[watchlist_manager] OI fetch: {len(ks)} symbol(s) didn't finish in time: {ks[:20]}")
-                for fut, sym in bounded_as_completed(futs, timeout=fetch_timeout, on_timeout=_on_timeout):
+                for fut, sym in rolling_as_completed(ex, _fetch_oi_one, syms, timeout=fetch_timeout, on_timeout=_on_timeout):
                     pass  # _fetch_oi_one writes its own results; nothing to collect here
                 print(f"[watchlist_manager] OI fetch for '{wl_name}' done: "
                       f"{_oi_stats['fetched']} fetched, {_oi_stats['no_options']} had no options chain, "
@@ -1484,9 +1484,9 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
             # and .map() with no timeout is exactly the unbounded-wait
             # pattern fixed everywhere else in this app.
             ex = get_background_executor()
-            futs = {ex.submit(_fetch_one, sym): sym for sym in syms}
+            from ..services.task_executor import rolling_as_completed
             from ..services.bounded_wait import bounded_as_completed
-            for fut, sym in bounded_as_completed(futs, timeout=120,
+            for fut, sym in rolling_as_completed(ex, _fetch_one, syms, timeout=120,
                     on_timeout=lambda ks: print(f"[watchlist_manager] price fetch: {len(ks)} symbol(s) "
                                                  f"didn't finish in time: {ks[:20]}")):
                 pass
