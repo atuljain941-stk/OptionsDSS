@@ -792,17 +792,19 @@ def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str
             ORDER BY symbol, substr(date,1,10), strike
             """,
             list(syms) + [cutoff],
-        ).fetchall()
+        )
     except Exception:
         return {}
-    grouped: Dict[Tuple[str, str], List[Any]] = defaultdict(list)
-    for r in rows:
-        sym = str(r["symbol"] or "").upper()
-        dt = str(r["date"] or "")[:10]
-        if sym and dt:
-            grouped[(sym, dt)].append(r)
+    # Process one ordered symbol/day at a time instead of retaining the
+    # entire 420-day option history in Python memory.
+    from itertools import groupby
     series_by_sym: Dict[str, List[Tuple[str, float]]] = defaultdict(list)
-    for (sym, dt), rs in grouped.items():
+    for (raw_sym, raw_dt), group in groupby(rows, key=lambda r: (r["symbol"], r["date"])):
+        sym = str(raw_sym or "").upper()
+        dt = str(raw_dt or "")[:10]
+        if not sym or not dt:
+            continue
+        rs = list(group)
         pts: List[Tuple[float, float, float]] = []  # distance, iv_pct, weight
         spots = [_safe_float(_row_get(r, "underlying"), None) for r in rs]
         spots = [x for x in spots if x is not None and x > 0]
