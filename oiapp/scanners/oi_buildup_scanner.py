@@ -118,6 +118,13 @@ def _table_columns(con: sqlite3.Connection, table: str) -> set[str]:
 
 
 def _ensure_options_table(con: sqlite3.Connection) -> None:
+    # Normal scans are read-heavy. Avoid DDL when startup has already
+    # installed the required columns and indexes.
+    required = {"bid", "ask", "last", "iv", "underlying", "fetch_ts"}
+    if required.issubset(_table_columns(con, "options")):
+        indexes = {r[1] for r in con.execute("PRAGMA index_list(options)")}
+        if {"idx_options_symbol_exp_date", "idx_options_exp"}.issubset(indexes):
+            return
     con.execute(
         """
         CREATE TABLE IF NOT EXISTS options (
@@ -2727,6 +2734,7 @@ def run_oi_buildup_screener(
     errors: List[Any] = []
 
     started = phase_started = time.perf_counter()
+    deadline = started + 180.0
     timings = {}
 
     def mark(name):
@@ -2734,8 +2742,13 @@ def run_oi_buildup_screener(
         now = time.perf_counter()
         timings[name] = round(now - phase_started, 3)
         phase_started = now
+        if name != "cache_and_cleanup":
+            logging.getLogger(__name__).info("OI buildup phase %s %.3fs", name, timings[name])
+            if now >= deadline:
+                raise TimeoutError("OI buildup scan exceeded 180-second budget")
 
     con = _connect()
+    con.set_progress_handler(lambda: int(time.perf_counter() >= deadline), 10000)
     try:
         _ensure_options_table(con)
         watchlist_syms = _watchlist_symbols(con, watchlist_id)
