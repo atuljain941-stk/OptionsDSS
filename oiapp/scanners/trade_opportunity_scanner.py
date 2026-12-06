@@ -89,7 +89,7 @@ def _get_spy_history_cached():
 def _conn():
     c = sqlite3.connect(DB_PATH, timeout=20)
     c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL")
+    # WAL is configured once by oiapp.config.
     return c
 
 
