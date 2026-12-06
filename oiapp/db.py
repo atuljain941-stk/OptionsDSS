@@ -103,9 +103,14 @@ def _connect(*args, **kwargs):
     con = _ORIG_SQLITE_CONNECT(*(args or (DB_PATH,)), **kwargs)
     con.row_factory = sqlite3.Row
     try:
-        con.execute("PRAGMA journal_mode=WAL")
+        # WAL persists in the database file. Avoid requesting a mode change
+        # on every connection when the database is already in WAL mode.
+        mode = con.execute("PRAGMA journal_mode").fetchone()
+        if mode and str(mode[0]).lower() != "wal":
+            con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
-        con.execute("PRAGMA busy_timeout=60000")
+        # sqlite3.connect already installs the requested busy timeout.
+        # Preserve explicit caller timeouts instead of overriding them.
     except Exception:
         pass
     return con
@@ -119,9 +124,14 @@ if READ_ONLY_MODE:
         con = _ORIG_SQLITE_CONNECT(*args, **kwargs)
         con.row_factory = sqlite3.Row
         try:
-            con.execute("PRAGMA journal_mode=WAL")
+            # WAL persists in the database file. Avoid requesting a mode change
+            # on every connection when the database is already in WAL mode.
+            mode = con.execute("PRAGMA journal_mode").fetchone()
+            if mode and str(mode[0]).lower() != "wal":
+                con.execute("PRAGMA journal_mode=WAL")
             con.execute("PRAGMA synchronous=NORMAL")
-            con.execute("PRAGMA busy_timeout=60000")
+            # sqlite3.connect already installs the requested busy timeout.
+            # Preserve explicit caller timeouts instead of overriding them.
         except Exception:
             pass
         return con
