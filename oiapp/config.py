@@ -165,6 +165,13 @@ class _SerializedSQLiteConnection(sqlite3.Connection):
         finally:
             self._unlock_writer()
 
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            if not self.in_transaction:
+                self._unlock_writer()
+
     def close(self):
         try:
             return super().close()
