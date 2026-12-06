@@ -316,13 +316,21 @@ def api_options():
     spot = get_spot(t)
 
     # Get OI from DB — auto-fetch from yfinance if missing
-    oi_map, oi_day = get_oi_map_fromDB(t, exp)
-    rows = get_oi_fromdb(t, exp)
+    def _load_snapshot():
+        snapshot = get_oi_fromdb(t, exp)
+        mapping = {}
+        for row in snapshot:
+            try:
+                mapping[(row["type"], float(row["strike"]))] = int(row.get("oi") or 0)
+            except Exception:
+                pass
+        return mapping, snapshot[0].get("date") if snapshot else None, snapshot
+
+    oi_map, oi_day, rows = _load_snapshot()
     if not oi_map:
         try:
             fetch_store_for(t, expirations=[exp], per_side=per_side)
-            oi_map, oi_day = get_oi_map_fromDB(t, exp)
-            rows = get_oi_fromdb(t, exp)
+            oi_map, oi_day, rows = _load_snapshot()
         except Exception as e:
             print("[options] auto-fetch error:", e)
 
