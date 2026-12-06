@@ -107,8 +107,8 @@ def _price_rows(con, symbol, end_date):
             select.append(col)
     rows = con.execute(
         f"SELECT {','.join(select)} FROM price_cache "
-        "WHERE UPPER(symbol)=? AND substr(date,1,10)<=? "
-        "ORDER BY substr(date,1,10) DESC",
+        "WHERE symbol=? AND date<=? "
+        "ORDER BY date DESC LIMIT 15",
         (symbol, end_date),
     ).fetchall()
     return [dict(r) for r in rows]
@@ -173,8 +173,8 @@ def _price_levels(rows, target_date):
 
 def _option_expiry(con, symbol, target_date):
     row = con.execute(
-        "SELECT MIN(substr(expiration,1,10)) AS expiry FROM options "
-        "WHERE UPPER(symbol)=? AND substr(expiration,1,10)>=?",
+        "SELECT MIN(expiration) AS expiry FROM options "
+        "WHERE symbol=? AND expiration>=?",
         (symbol, target_date),
     ).fetchone()
     return str(row["expiry"]) if row and row["expiry"] else None
@@ -184,9 +184,9 @@ def _option_snapshot(con, symbol, expiry, target_date):
     if not expiry:
         return []
     row = con.execute(
-        "SELECT MAX(substr(date,1,10)) AS snapshot_date FROM options "
-        "WHERE UPPER(symbol)=? AND substr(expiration,1,10)=? "
-        "AND substr(date,1,10)<=?",
+        "SELECT MAX(date) AS snapshot_date FROM options "
+        "WHERE symbol=? AND expiration=? "
+        "AND date<=?",
         (symbol, expiry, target_date),
     ).fetchone()
     snap_date = row["snapshot_date"] if row else None
@@ -197,8 +197,8 @@ def _option_snapshot(con, symbol, expiry, target_date):
     params = [symbol, expiry, snap_date]
     if "fetch_ts" in cols:
         stamp = con.execute(
-            "SELECT MAX(fetch_ts) AS stamp FROM options WHERE UPPER(symbol)=? "
-            "AND substr(expiration,1,10)=? AND substr(date,1,10)=?",
+            "SELECT MAX(fetch_ts) AS stamp FROM options WHERE symbol=? "
+            "AND expiration=? AND date=?",
             params,
         ).fetchone()
         if stamp and stamp["stamp"]:
@@ -210,8 +210,8 @@ def _option_snapshot(con, symbol, expiry, target_date):
             select.append(col)
     rows = con.execute(
         f"SELECT {','.join(select)} FROM options "
-        "WHERE UPPER(symbol)=? AND substr(expiration,1,10)=? "
-        "AND substr(date,1,10)=?" + fetch_clause,
+        "WHERE symbol=? AND expiration=? "
+        "AND date=?" + fetch_clause,
         params,
     ).fetchall()
     return [dict(r) for r in rows]
@@ -527,7 +527,7 @@ def _normalise_payload(body):
             continue
         events.append({"time": str(e.get("time") or ""), "name": str(e.get("name") or ""), "impact": str(e.get("impact") or "")})
     instruments = []
-    auto = _context(d)
+    auto = {} if all(t in {str(x.get("ticker","")).upper() for x in body.get("instruments",[]) if isinstance(x,dict)} for t in TICKERS) else _context(d)
     supplied = {str(x.get("ticker") or "").upper(): x for x in body.get("instruments") or [] if isinstance(x, dict)}
     for ticker in TICKERS:
         item = dict(auto.get(ticker) or {"ticker": ticker})
@@ -544,10 +544,10 @@ def _save_payload(payload):
     path = PLAN_DIR / f"premarket-plan-{payload['date']}.md"
     path.write_text(markdown, encoding="utf-8")
     _write_csv_log(payload)
+    telegram = _telegram(markdown)
     con = _connect()
     try:
         _ensure_plan_tables(con)
-        telegram = _telegram(markdown)
         con.execute(
             "INSERT INTO premarket_plans(plan_date,payload_json,markdown,telegram_status,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?) ON CONFLICT(plan_date) DO UPDATE SET payload_json=excluded.payload_json, "
@@ -569,7 +569,11 @@ def _save_payload(payload):
 
 
 def _context(target_date):
-    con = _connect()
+    import time
+    con = sqlite3.connect(Path(DB_PATH).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)
+    con.row_factory=sqlite3.Row
+    deadline=time.monotonic()+15
+    con.set_progress_handler(lambda: int(time.monotonic()>deadline),10000)
     try:
         out = {}
         for ticker in TICKERS:
@@ -614,7 +618,10 @@ def page():
 @premarket_plan_bp.route("/api/context")
 def api_context():
     target = _date(request.args.get("date") or date.today().isoformat())
-    return jsonify({"ok": True, "date": target, "instruments": _context(target)})
+    try:
+        return jsonify({"ok": True, "date": target, "instruments": list(_context(target).values())})
+    except sqlite3.OperationalError as exc:
+        return jsonify({"ok":False,"error":"Context database read failed: "+str(exc)}),503
 
 
 @premarket_plan_bp.route("/api/save", methods=["POST"])
@@ -704,11 +711,11 @@ function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;',
 function val(v){return v==null?'':v;}
 function renderEvents(){ $('events').innerHTML=events.map((e,i)=>'<div class="event"><input data-e="'+i+'" data-k="time" value="'+esc(e.time)+'" placeholder="09:30"><input data-e="'+i+'" data-k="name" value="'+esc(e.name)+'" placeholder="Event name"><select data-e="'+i+'" data-k="impact"><option '+(e.impact==='high'?'selected':'')+'>high</option><option '+(e.impact==='medium'?'selected':'')+'>medium</option><option '+(e.impact==='low'?'selected':'')+'>low</option></select><button class="btn btn-ghost danger" data-remove="'+i+'">Remove</button></div>').join('')||'<span class="muted">No events entered.</span>'; document.querySelectorAll('[data-e]').forEach(x=>x.oninput=()=>events[+x.dataset.e][x.dataset.k]=x.value); document.querySelectorAll('[data-remove]').forEach(x=>x.onclick=()=>{events.splice(+x.dataset.remove,1);renderEvents();});}
 function fields(x){return [['spot','Spot price'],['prior_close','Prior session close'],['atm_straddle','ATM straddle'],['levels.prior_day_high','Prior day high'],['levels.prior_day_low','Prior day low'],['levels.prior_day_close','Prior day close'],['levels.overnight_high','Overnight high'],['levels.overnight_low','Overnight low'],['levels.prior_week_high','Prior week high'],['levels.prior_week_low','Prior week low'],['levels.largest_call_oi_strike','Largest call OI strike'],['levels.largest_put_oi_strike','Largest put OI strike'],['levels.gex_flip','GEX flip'],['gex_today','Net GEX today'],['gex_prior','Net GEX prior'],['skew_25d','25Δ put-call skew'],['volatility.level','Volatility index level'],['volatility.prior','Volatility prior close']].map(p=>{let o=x,k=p[0].split('.');for(const z of k)o=o&&o[z];return '<label>'+p[1]+'<input type="number" step="0.0001" data-t="'+x.ticker+'" data-path="'+p[0]+'" value="'+val(o)+'"></label>';}).join('');}
-function renderCards(){ $('cards').innerHTML=T.map(t=>{let x=instruments[t]||{ticker:t,volatility:{}};return '<div class="card"><div class="section-title">'+t+' <span class="badge">'+esc(x.expiry||'expiry not provided')+'</span></div><div class="field-grid">'+fields(x)+'</div><p class="muted small">'+esc(x.source_note||'Stored tables only; missing fields are not provided.')+'</p></div>';}).join(''); document.querySelectorAll('[data-path]').forEach(el=>el.oninput=()=>{let x=instruments[el.dataset.t],o=x,parts=el.dataset.path.split('.');for(let i=0;i<parts.length-1;i++)o=o[parts[i]]||(o[parts[i]]={});o[parts.at(-1)]=el.value===''?null:Number(el.value);});}
+function renderCards(){ $('cards').innerHTML=T.map(t=>{let x=instruments[t]||(instruments[t]={ticker:t,volatility:{}});return '<div class="card"><div class="section-title">'+t+' <span class="badge">'+esc(x.expiry||'expiry not provided')+'</span></div><div class="field-grid">'+fields(x)+'</div><p class="muted small">'+esc(x.source_note||'Stored tables only; missing fields are not provided.')+'</p></div>';}).join(''); document.querySelectorAll('[data-path]').forEach(el=>el.oninput=()=>{let x=instruments[el.dataset.t],o=x,parts=el.dataset.path.split('.');for(let i=0;i<parts.length-1;i++)o=o[parts[i]]||(o[parts[i]]={});o[parts.at(-1)]=el.value===''?null:Number(el.value);});}
 function setStatus(s){$('status').textContent=s;}
 async function loadContext(){let d=await fetch('/premarket-plan/api/context?date='+encodeURIComponent($('planDate').value)).then(r=>r.json());if(!d.ok){setStatus(d.error||'Could not load context');return;}instruments={};(d.instruments||[]).forEach(x=>instruments[x.ticker]=x);renderCards();setStatus('Loaded stored context. Review and complete missing fields; no values are estimated.');}
 $('addEvent').onclick=()=>{events.push({time:'',name:'',impact:'medium'});renderEvents();};
 $('load').onclick=loadContext;
 $('save').onclick=async()=>{setStatus('Writing plan and CSV log…');let d=await fetch('/premarket-plan/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date:$('planDate').value,events,instruments:Object.values(instruments)})}).then(r=>r.json());if(!d.ok){setStatus(d.error||'Save failed');return;}$('preview').textContent=d.markdown||'';setStatus('Saved '+d.path+'; '+(d.telegram&&d.telegram.status||'Telegram not sent'));};
-$('planDate').value=new Date().toISOString().slice(0,10);renderEvents();loadContext();
+$('planDate').value=new Date().toISOString().slice(0,10);renderEvents();renderCards();setStatus('Click Load stored inputs to retrieve context.');
 </script></body></html>"""
