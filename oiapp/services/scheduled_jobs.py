@@ -24,6 +24,23 @@ def _sleep_until(target: _dt.datetime) -> None:
     delay = max(0.5, (target - _dt.datetime.now()).total_seconds())
     time.sleep(delay)
 
+
+def _next_run_epoch(hour: int, minute: int, weekdays=None, timezone_name=None):
+    """Return the next run as an epoch, evaluating the clock in its timezone."""
+    now = _dt.datetime.now()
+    if timezone_name:
+        try:
+            from zoneinfo import ZoneInfo
+            now = _dt.datetime.now(ZoneInfo(str(timezone_name)))
+        except Exception:
+            pass
+    run_at = _next_run(now, hour, minute, weekdays=weekdays)
+    return run_at.timestamp(), run_at
+
+
+def _sleep_until_epoch(target_epoch: float) -> None:
+    time.sleep(max(0.5, target_epoch - time.time()))
+
 def _run_watchlist_sweep(app) -> None:
     from .scheduler import run_all_watchlists_once
     with app.app_context():
@@ -218,6 +235,13 @@ def _run_weekly_plan_grading(app) -> None:
         print(f"[scheduled_jobs] weekly_plan_grading: {result}")
 
 
+def _run_premarket_context_plan(app) -> None:
+    from ..scanners.premarket_plan import run_scheduled_premarket_plan
+    with app.app_context():
+        result = run_scheduled_premarket_plan()
+        print(f"[scheduled_jobs] premarket_context_plan: {result}")
+
+
 def _scheduler_loop(app) -> None:
     from .job_registry import register_job, is_enabled, get_schedule, mark_run, mark_start, mark_finished, log_run_start, log_run_finish
 
@@ -234,6 +258,9 @@ def _scheduler_loop(app) -> None:
         ('gex_snapshot_pre', 'GEX plan (premarket)',
          'Saves retained 8:45 AM GEX-plan snapshots for SPY, QQQ, and IWM.',
          lambda: _run_gex_premarket_snapshots(app), {"times": ["08:45"], "weekdays": [0, 1, 2, 3, 4]}, (0, 1, 2, 3, 4)),
+        ('premarket_context_plan', 'Pre-market context plan',
+         'Writes the SPY/QQQ/IWM pre-market context plan and daily CSV log at 09:25 America/New_York on trading weekdays.',
+         lambda: _run_premarket_context_plan(app), {"times": ["09:25"], "weekdays": [0, 1, 2, 3, 4], "timezone": "America/New_York"}, (0, 1, 2, 3, 4)),
         ('weekly_plan_grading', 'Weekly plan grading (backtest)',
          'Grades prior Monday weekly-plan snapshots whose Friday expiry has passed against the realized close -- '
          'builds the real (non-approximated) track record. Fridays after close.',
@@ -247,9 +274,9 @@ def _scheduler_loop(app) -> None:
 
     while True:
         try:
-            now = _dt.datetime.now()
             next_item = None
             next_time = None
+            next_epoch = None
             next_key = None
             for key, label, desc, fn, default_sched, _wd in job_defs:
                 if not is_enabled(key):
@@ -257,20 +284,22 @@ def _scheduler_loop(app) -> None:
                 live_sched = get_schedule(key)
                 times = live_sched.get("times") or default_sched.get("times") or []
                 weekdays = live_sched.get("weekdays", default_sched.get("weekdays"))
+                timezone_name = live_sched.get("timezone", default_sched.get("timezone"))
                 for t_str in times:
                     try:
                         hh, mm = [int(x) for x in str(t_str).split(":")[:2]]
                     except Exception:
                         continue
-                    run_at = _next_run(now, hh, mm, weekdays=weekdays)
-                    if next_time is None or run_at < next_time:
+                    run_epoch, run_at = _next_run_epoch(hh, mm, weekdays=weekdays, timezone_name=timezone_name)
+                    if next_epoch is None or run_epoch < next_epoch:
+                        next_epoch = run_epoch
                         next_time = run_at
                         next_item = fn
                         next_key = key
-            if next_time is None or next_item is None:
+            if next_epoch is None or next_item is None:
                 time.sleep(60)
                 continue
-            _sleep_until(next_time)
+            _sleep_until_epoch(next_epoch)
             # Re-check enabled state right before running — it may have been
             # toggled off while we were sleeping until the scheduled time.
             if not is_enabled(next_key):

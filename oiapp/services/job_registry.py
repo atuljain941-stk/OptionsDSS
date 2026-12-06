@@ -289,7 +289,9 @@ def _signal_notifier_enabled_display() -> bool:
 
 
 def is_enabled(job_key: str) -> bool:
-    if is_globally_paused():
+    # The pre-market context plan is an explicit user-requested daily output.
+    # It remains schedulable in lean mode while retaining its own toggle.
+    if is_globally_paused() and job_key != "premarket_context_plan":
         return False
     if job_key == "signal_notifier":
         # Signal Notifier runs its own dedicated thread (not dispatched
