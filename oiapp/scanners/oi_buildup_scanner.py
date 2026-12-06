@@ -1574,14 +1574,15 @@ def _latest_close_date_from_cache(price_cache: Dict[Tuple[str, str], float], sym
 
 
 
-def _load_flow_snapshots(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str) -> Dict[str, List[Dict[str, Any]]]:
+def _load_flow_snapshots(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str, price_cache: Optional[Dict[Tuple[str, str], float]] = None) -> Dict[str, List[Dict[str, Any]]]:
     if not symbols:
         return {}
     ph = ",".join(["?"] * len(symbols))
     cols = _table_columns(con, "options")
     iv_expr = "AVG(NULLIF(o.iv,0)) AS iv" if "iv" in cols else "NULL AS iv"
     underlying_expr = "MAX(NULLIF(o.underlying,0)) AS underlying" if "underlying" in cols else "NULL AS underlying"
-    price_cache = _load_price_cache(con, symbols, cutoff)
+    if price_cache is None:
+        price_cache = _load_price_cache(con, symbols, cutoff)
     try:
         rows = con.execute(
             f"""
@@ -1632,7 +1633,8 @@ def _load_latest_wall_contexts(con: sqlite3.Connection, symbols: Sequence[str], 
     """
     if not symbols:
         return {}
-    price_cache = price_cache or _load_price_cache(con, symbols, cutoff)
+    if price_cache is None:
+        price_cache = _load_price_cache(con, symbols, cutoff)
     ph = ",".join(["?"] * len(symbols))
     cols = _table_columns(con, "options")
     iv_expr = "AVG(NULLIF(o.iv,0)) AS iv" if "iv" in cols else "NULL AS iv"
@@ -2797,7 +2799,7 @@ def run_oi_buildup_screener(
 
         stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym)
 
-        flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff)
+        flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff, price_cache)
         latest_context_by_sym = _load_latest_wall_contexts(con, all_syms, cutoff, price_cache)
         earnings_map = _load_earnings_map(con, all_syms)
         # UAE v5 context is display/action guidance only.  It reuses Scanner Builder
