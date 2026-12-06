@@ -34,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 _MAX_WORKERS = 12
-_BG_MAX_WORKERS = 8
+_BG_MAX_WORKERS = 4
 _lock = threading.Lock()
 _executor: Optional[ThreadPoolExecutor] = None
 _bg_executor: Optional[ThreadPoolExecutor] = None
@@ -137,6 +137,7 @@ def replace_pool(which: str = "interactive") -> dict:
             count = _replaced_count
     old_alive = 0
     if old is not None:
+        old.shutdown(wait=False, cancel_futures=True)
         try:
             with old._shutdown_lock:  # noqa: SLF001
                 old_alive = len(old._threads)
