@@ -51,7 +51,7 @@ def _connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
     try:
-        con.execute("PRAGMA journal_mode=WAL")
+        # Persistent WAL is configured once in oiapp.config.
         con.execute("PRAGMA synchronous=NORMAL")
         con.execute("PRAGMA busy_timeout=30000")
     except Exception:
@@ -591,7 +591,7 @@ def _load_market_bars_rows(symbols: Sequence[str], cutoff: str) -> List[Dict[str
                 FROM market_bars
                 WHERE symbol IN ({ph})
                   AND interval IN ('1d','D','daily')
-                  AND substr(bar_time,1,10) >= ?
+                  AND bar_time >= ?
                   AND close IS NOT NULL AND close>0
                 ORDER BY symbol, substr(bar_time,1,10) ASC
                 """,
@@ -649,7 +649,7 @@ def _load_option_underlying_bars(con: sqlite3.Connection, symbols: Sequence[str]
                    COUNT(NULLIF(underlying,0)) AS samples
             FROM options
             WHERE symbol IN ({ph})
-              AND substr(date,1,10) >= ?
+              AND date >= ?
               AND underlying IS NOT NULL AND underlying>0
             GROUP BY symbol, substr(date,1,10)
             ORDER BY symbol, substr(date,1,10)
@@ -787,22 +787,24 @@ def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str
                    iv, oi, {('underlying' if has_underlying else 'NULL AS underlying')}
             FROM options
             WHERE symbol IN ({ph})
-              AND substr(date,1,10) >= ?
+              AND date >= ?
               AND iv IS NOT NULL AND iv>0
             ORDER BY symbol, substr(date,1,10), strike
             """,
             list(syms) + [cutoff],
-        ).fetchall()
+        )
     except Exception:
         return {}
-    grouped: Dict[Tuple[str, str], List[Any]] = defaultdict(list)
-    for r in rows:
-        sym = str(r["symbol"] or "").upper()
-        dt = str(r["date"] or "")[:10]
-        if sym and dt:
-            grouped[(sym, dt)].append(r)
+    # Process one ordered symbol/day at a time instead of retaining the
+    # entire 420-day option history in Python memory.
+    from itertools import groupby
     series_by_sym: Dict[str, List[Tuple[str, float]]] = defaultdict(list)
-    for (sym, dt), rs in grouped.items():
+    for (raw_sym, raw_dt), group in groupby(rows, key=lambda r: (r["symbol"], r["date"])):
+        sym = str(raw_sym or "").upper()
+        dt = str(raw_dt or "")[:10]
+        if not sym or not dt:
+            continue
+        rs = list(group)
         pts: List[Tuple[float, float, float]] = []  # distance, iv_pct, weight
         spots = [_safe_float(_row_get(r, "underlying"), None) for r in rs]
         spots = [x for x in spots if x is not None and x > 0]
@@ -1428,8 +1430,12 @@ def _load_context_enrichments(con: sqlite3.Connection, symbols: Sequence[str], s
     etfs = sorted({str((sector_map.get(s) or {}).get("sector_etf") or "").upper() for s in syms if str((sector_map.get(s) or {}).get("sector_etf") or "").strip()})
     all_price_syms = sorted(set(syms + etfs))
     hist_cutoff = (date.today() - timedelta(days=420)).isoformat()
+    phase = time.perf_counter()
     bars_by_sym = _load_price_bars(con, all_price_syms, hist_cutoff)
+    logging.getLogger(__name__).info("OI context price bars %.3fs", time.perf_counter() - phase)
+    phase = time.perf_counter()
     option_iv_by_sym = _load_option_iv_rank_contexts(con, syms, hist_cutoff)
+    logging.getLogger(__name__).info("OI context IV history %.3fs", time.perf_counter() - phase)
     stock_ctx: Dict[str, Dict[str, Any]] = {}
     sector_ctx: Dict[str, Dict[str, Any]] = {}
     uae_fallback: Dict[str, Dict[str, Any]] = {}
