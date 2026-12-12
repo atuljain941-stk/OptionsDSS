@@ -337,6 +337,9 @@ def delta_flow_api():
                 flow.stop()
             else:
                 raise ValueError("Unknown action")
-        return jsonify(flow.snapshot(symbol, interval))
+        day = request.args.get('day')
+        if day:
+            day = date.fromisoformat(day).isoformat()
+        return jsonify(flow.snapshot(symbol, interval, day))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
