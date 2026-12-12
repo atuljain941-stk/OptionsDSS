@@ -6,6 +6,7 @@ from flask import Blueprint,jsonify,request,render_template
 from ..config import DB_PATH
 from ..services.delta_flow import ET,number
 from ..services.mrt_engine import technical,positioning,verticals
+from ..services.mrt_quality import earnings_gate,confluence
 
 mrt_bp=Blueprint("mrt",__name__,url_prefix="/mrt-scanner")
 LOCK=threading.Lock()
@@ -45,6 +46,8 @@ def scan():
         pop=float(body.get("pop",65))/100; rr=float(body.get("rr",1))
         if not (0<threshold<=100 and 0<stretch<=20 and 0<=gap<=20 and 0<pop<1 and 0<rr<=10):
             raise ValueError("Invalid thresholds")
+        earnings_days=int(body.get("earnings_days",30))
+        if not 0<=earnings_days<=90: raise ValueError("Invalid earnings buffer")
         with connection() as con:
             symbols=[r[0] for r in con.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(int(body["watchlist"]),))]
             if len(symbols)>250: raise ValueError("Watchlist limit is 250 symbols")
@@ -59,10 +62,11 @@ def scan():
             results=[]
             for t in candidates[:15]:
                 try:
-                    analyze(con,t,expiry.isoformat(),dte,entry_tf,pop,rr,today)
+                    analyze(con,t,expiry.isoformat(),dte,entry_tf,pop,rr,today,earnings_days)
                 except Exception as exc:
                     t.update(status="Analysis unavailable",reason=type(exc).__name__)
                 results.append(t)
+        results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
         return jsonify(results=results,skipped=skipped,scanned=len(symbols),shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated MRT probability.")
     except (ValueError,KeyError,TypeError) as exc:
@@ -73,6 +77,9 @@ def scan():
 def analyze(con,t,expiry,dte,entry_tf,pop,rr,today):
     symbol=t["symbol"]; bias=t["bias"]; spot=t["spot"]; atr=t["atr"]
     t.update(expiry=expiry,status="Watch only",trades=[],flow="Unconfirmed")
+    t["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings_days)
+    if not t["earnings"]["pass"]:
+        t["reason"]=t["earnings"]["status"];return
     p=positioning(con,symbol,expiry,spot)
     if not p:
         t["reason"]="Exact expiry missing from saved options";return
@@ -91,6 +98,7 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today):
     confirmed=bool(last.Close>trigger if bullish else last.Close<trigger)
     t.update(entry=trigger,stop=stop,tp1=target,tp2=t["ema50"],entry_confirmed=confirmed,
              underlying_rr=reward/risk if risk else None,wall_distance_atr=abs(spot-wall)/atr)
+    t["confluence"]=confluence(t,p)
     if reward<=0 or risk<=0 or reward/risk<rr:
         t["reason"]="Insufficient underlying reward/risk";return
     if abs(spot-wall)>2*atr:
@@ -118,6 +126,7 @@ const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
 statusEl.textContent=d.scanned+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable';
 for(const x of d.results){const a=node('article','',root);node('h2',x.symbol+' · '+x.bias+' · '+x.status,a);node('p',x.reason||'',a);
 node('p',['spot','rsidiff90','stretch','ema_gap','ema13','ema50','bar','expiry','entry','stop','tp1','tp2','underlying_rr','entry_confirmed','flow'].map(k=>k+': '+fmt(x[k])).join(' | '),a);
+if(x.earnings)node('p','Earnings: '+x.earnings.status+' '+(x.earnings.date||''),a);if(x.confluence)node('p','Confluence '+x.confluence.score+'/100 · '+JSON.stringify(x.confluence.components),a);
 if(x.positioning)node('p',Object.entries(x.positioning).map(([k,v])=>k+': '+fmt(v)).join(' | '),a);
 if(x.trades?.length){const t=node('table','',a),keys=['strategy','short','long','credit','pop','rr','max_profit','max_loss','breakeven','quote_date'];const h=node('tr','',t);keys.forEach(k=>node('th',k,h));x.trades.forEach(v=>{const tr=node('tr','',t);keys.forEach(k=>node('td',k==='pop'?fmt(v[k]*100)+'%':fmt(v[k]),tr));});}
 }
