@@ -102,3 +102,26 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today):
     t["trades"]=verticals(universe,bias,spot,stop,dte/365,min_pop=pop,min_rr=rr)
     t["reason"]="Live flow, quote freshness, earnings and completed-bar alignment require confirmation"
     if t["trades"]: t["status"]="Conditional spread candidates"
+
+
+@mrt_bp.route("/ui.js")
+def ui():
+    from flask import Response
+    return Response(r"""
+const form=document.getElementById('scan'),statusEl=document.getElementById('status'),root=document.getElementById('results');
+function node(tag,text,parent){const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;}
+function fmt(v){return v==null?'—':typeof v==='number'?Number(v.toFixed(3)).toLocaleString():String(v);}
+fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w=>{const o=node('option',w.name,form.elements.watchlist);o.value=w.id;})).catch(e=>statusEl.textContent=e.message);
+form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
+const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
+statusEl.textContent=d.scanned+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable';
+for(const x of d.results){const a=node('article','',root);node('h2',x.symbol+' · '+x.bias+' · '+x.status,a);node('p',x.reason||'',a);
+node('p',['spot','rsidiff90','stretch','ema_gap','ema13','ema50','bar','expiry','entry','stop','tp1','tp2','underlying_rr','entry_confirmed','flow'].map(k=>k+': '+fmt(x[k])).join(' | '),a);
+if(x.positioning)node('p',Object.entries(x.positioning).map(([k,v])=>k+': '+fmt(v)).join(' | '),a);
+if(x.trades?.length){const t=node('table','',a),keys=['strategy','short','long','credit','pop','rr','max_profit','max_loss','breakeven','quote_date'];const h=node('tr','',t);keys.forEach(k=>node('th',k,h));x.trades.forEach(v=>{const tr=node('tr','',t);keys.forEach(k=>node('td',k==='pop'?fmt(v[k]*100)+'%':fmt(v[k]),tr));});}
+}
+if(d.skipped.length){const details=node('details','',root);node('summary','Unavailable symbols',details);node('pre',JSON.stringify(d.skipped,null,2),details);}
+if(!d.results.length)node('p','No candidates passed technical filters.',root);
+}catch(e){statusEl.textContent=e.message;}finally{btn.disabled=false;}};
+""",mimetype="application/javascript")
