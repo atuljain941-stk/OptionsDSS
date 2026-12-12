@@ -324,6 +324,10 @@ def delta_flow_api():
     if symbol not in flow.SYMBOLS:
         return jsonify({"error": "Unsupported 0DTE symbol"}), 400
     try:
+        mode = request.args.get("flow_mode", "today")
+        window = int(request.args.get("window", 900))
+        if mode not in ("today","next") or window not in (840,870,900,930):
+            raise ValueError("Invalid flow mode or window")
         interval = int(request.args.get("interval", 2))
         width = int(request.args.get("width", 10))
         if interval not in (1, 2, 5, 15, 30) or not 1 <= width <= 20:
@@ -331,12 +335,12 @@ def delta_flow_api():
         if request.method == "POST":
             action = (request.get_json(silent=True) or {}).get("action")
             if action == "start":
-                if not flow.start(symbol, width):
+                if not flow.start(symbol, width, mode, window):
                     return jsonify({"error": "A collector is already active; stop it first"}), 409
             elif action == "stop":
                 flow.stop()
             else:
                 raise ValueError("Unknown action")
-        return jsonify(flow.snapshot(symbol, interval))
+        return jsonify(flow.snapshot(symbol, interval, mode))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
