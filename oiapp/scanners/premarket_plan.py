@@ -331,7 +331,10 @@ def _instrument_context(con, symbol, target_date):
         "largest_put_oi_strike": _largest_oi(rows, "put"),
         "gex_flip": gex_today.get("flip"),
     })
+    from ..services.forward_flow_archive import prior as prior_forward
+    forward = prior_forward(con,symbol,target_date)
     return {
+        "forward_flow": forward,
         "ticker": symbol,
         "spot": _round(spot),
         "prior_close": _round(prev_close),
@@ -435,6 +438,12 @@ def _plan_markdown(payload):
         net, prior_net = _num(x.get("gex_today")), _num(x.get("gex_prior"))
         regime = "positive" if net is not None and net > 0 else "negative" if net is not None else "not provided"
         lines.append(f"- **{x.get('ticker')}**: net GEX {_fmt(net)} ({regime}); trend {_trend(net, prior_net)}; 25Δ put-call skew {_fmt(x.get('skew_25d'))}. Context only.")
+    lines.append("")
+    lines.append("## 6a. Prior forward flow (observed, not dealer inventory)")
+    for x in items:
+        f=x.get("forward_flow") or {}
+        q=f.get("summary") or {}
+        lines.append(f"- **{x.get('ticker')}**: {q.get('read','not collected')}; net delta {_fmt(q.get('net_delta'))}; classified volume coverage {_fmt(q.get('coverage'))} (fraction); source session {f.get('day','not provided')}.")
     lines.append("")
     lines.append("## 7. Scenarios")
     for i in range(1, 4):
