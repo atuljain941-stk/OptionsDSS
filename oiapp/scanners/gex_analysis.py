@@ -315,3 +315,28 @@ def data_api():
             "put_wall": put_wall,
         },
     })
+
+
+@gex_analysis_bp.route("/api/delta-flow", methods=["GET", "POST"])
+def delta_flow_api():
+    from ..services import delta_flow_live as flow
+    symbol = (request.args.get("symbol") or "SPY").upper()
+    if symbol not in flow.SYMBOLS:
+        return jsonify({"error": "Unsupported 0DTE symbol"}), 400
+    try:
+        interval = int(request.args.get("interval", 2))
+        width = int(request.args.get("width", 10))
+        if interval not in (1, 2, 5, 15, 30) or not 1 <= width <= 20:
+            raise ValueError("Invalid interval or strike coverage")
+        if request.method == "POST":
+            action = (request.get_json(silent=True) or {}).get("action")
+            if action == "start":
+                if not flow.start(symbol, width):
+                    return jsonify({"error": "A collector is already active; stop it first"}), 409
+            elif action == "stop":
+                flow.stop()
+            else:
+                raise ValueError("Unknown action")
+        return jsonify(flow.snapshot(symbol, interval))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
