@@ -11,7 +11,9 @@ def completed(frame,tf,now=None):
     idx=pd.DatetimeIndex(df.index)
     if tf in ("1h","2h","4h"):
         if idx.tz is None:
-            return None
+            # scanner_builder stores yfinance exchange-local wall time via strftime.
+            idx=idx.tz_localize("America/New_York",ambiguous="NaT",nonexistent="NaT")
+            if idx.isna().any():return None
         df.index=idx.tz_convert("America/New_York")
     schedule=mcal.get_calendar("NYSE").schedule(start_date=idx[0].date(),end_date=now.date())
     rows=[]; stamps=[]
