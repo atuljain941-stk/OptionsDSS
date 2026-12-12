@@ -8,8 +8,6 @@ def technical(df, tf, threshold=20, stretch=2, gap=1.5):
     from ..scanners.scanner_builder import _prepare_snapshot, _atr_series
     if df is None or len(df)<515:
         return None
-    # Conservatively omit last bar, whose completion is not guaranteed.
-    df=df.iloc[:-1]
     s=_prepare_snapshot(df,None,tf)["series"]
     p,e,f,r=[number(s[k].iloc[-1]) for k in ("close","ema13","ema50","rsi_diff_90")]
     a=number(_atr_series(s["high"],s["low"],s["close"],14).iloc[-1])
