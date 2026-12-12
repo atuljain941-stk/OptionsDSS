@@ -1,0 +1,166 @@
+"""TCT beta: read-only watchlist scan, conditional plans, no execution."""
+import sqlite3
+import threading
+from datetime import datetime,date
+from flask import Blueprint,jsonify,request,render_template
+from ..config import DB_PATH
+from ..services.delta_flow import ET,number
+from ..services.mrt_engine import positioning,verticals
+from ..services.tct_engine import technical,targets
+from ..services.mrt_quality import earnings_gate
+
+tct_bp=Blueprint("tct",__name__,url_prefix="/tct-scanner")
+LOCK=threading.Lock()
+
+def connection():
+    from pathlib import Path
+    return sqlite3.connect(Path(DB_PATH).resolve().as_uri()+"?mode=ro",uri=True,timeout=2)
+
+def history(symbol,tf):
+    from .scanner_builder import _history_from_local_daily,_history_from_local_intraday
+    from ..services.mrt_bars import completed
+    raw=_history_from_local_daily(symbol,"1d") if tf in ("1d","1w") else _history_from_local_intraday(symbol,"1h")
+    return completed(raw,tf)
+
+@tct_bp.route("/")
+def page():
+    return render_template("tct_scanner.html")
+
+@tct_bp.route("/api/watchlists")
+def watchlists():
+    with connection() as con:
+        return jsonify([dict(id=r[0],name=r[1]) for r in con.execute("SELECT id,name FROM watchlists ORDER BY name")])
+
+@tct_bp.route("/api/scan",methods=["POST"])
+def scan():
+    if not LOCK.acquire(blocking=False):
+        return jsonify(error="TCT scan already running"),409
+    try:
+        body=request.get_json(silent=True) or {}
+        tf=body.get("tf","2h")
+        entry_tf=body.get("entry_tf","1h")
+        if tf not in ("1h","2h","4h","1d","1w") or entry_tf not in ("1h","2h","4h","1d"):
+            raise ValueError("Unsupported cached timeframe")
+        expiry=date.fromisoformat(body["expiry"])
+        today=datetime.now(ET).date()
+        dte=(expiry-today).days
+        if not 1<=dte<=45: raise ValueError("Select exact expiration 1–45 calendar days ahead")
+        cfg={k:float(body.get(k,v)) for k,v in dict(gap_min=.75,gap_max=3,stretch_max=1,rsi_min=5,rsi_max=20,tolerance=.3,bounce=.5,respect=75,room=1.5).items()}
+        cfg["respect"]/=100
+        cfg.update(lookback=int(body.get("lookback",20)),touches=int(body.get("touches",3)),use_rsi=body.get("use_rsi") is True)
+        pop=float(body.get("pop",65))/100;rr=float(body.get("rr",1))
+        if not (0<cfg["gap_min"]<=cfg["gap_max"]<=20 and 0<cfg["stretch_max"]<=10 and 0<=cfg["rsi_min"]<=cfg["rsi_max"]<=100 and 0<cfg["tolerance"]<=2 and 0<cfg["bounce"]<=5 and 0<cfg["respect"]<=1 and 10<=cfg["lookback"]<=100 and 1<=cfg["touches"]<=20 and 0<cfg["room"]<=20 and 0<pop<1 and 0<rr<=10):
+            raise ValueError("Invalid trend thresholds")
+        earnings_days=int(body.get("earnings_days",30))
+        if not 0<=earnings_days<=90: raise ValueError("Invalid earnings buffer")
+        with connection() as con:
+            symbols=[r[0] for r in con.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(int(body["watchlist"]),))]
+            if len(symbols)>250: raise ValueError("Watchlist limit is 250 symbols")
+            candidates=[]; skipped=[]
+            for symbol in symbols:
+                try:
+                    t=technical(history(symbol,tf),tf,cfg)
+                    if not t: skipped.append(dict(symbol=symbol,reason="Insufficient cached indicator history"));continue
+                    if t["bias"]: candidates.append(dict(symbol=symbol,**t))
+                except Exception as exc: skipped.append(dict(symbol=symbol,reason=type(exc).__name__))
+            candidates.sort(key=lambda r:(r["respect"],r["tests"]),reverse=True)
+            results=[]
+            for t in candidates[:15]:
+                try:
+                    analyze(con,t,expiry.isoformat(),dte,entry_tf,pop,rr,today,earnings_days,cfg)
+                except Exception as exc:
+                    t.update(status="Analysis unavailable",reason=type(exc).__name__)
+                results.append(t)
+        if body.get("validate_live") is True:
+            from ..services.mrt_live import validate
+            requests=[(r["symbol"],r["expiry"],{k for trade in r["trades"] for k in (trade["short"],trade["long"])}) for r in results if r.get("trades")][:5]
+            try:
+                evidence=validate(requests) if requests else {}
+                for r in results:
+                    live=evidence.get(r["symbol"])
+                    if not live:continue
+                    r["live_validation"]=live
+                    r["flow"]="Observed burst; not session confirmation" if live.get("qualified") else "Unconfirmed"
+                    for trade in r["trades"]:
+                        kind="put" if r["bias"]=="bullish" else "call"
+                        q=live["quotes"].get(f"{kind}:{float(trade['short'])}")
+                        w=live["quotes"].get(f"{kind}:{float(trade['long'])}")
+                        trade["live_credit"]=q["bid"]-w["ask"] if q and w else None
+            except Exception as exc:
+                for r in results:r["live_error"]=type(exc).__name__
+        results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
+        return jsonify(results=results,skipped=skipped,scanned=len(symbols),shortlisted=len(candidates),analyzed=len(results),
+                       note="Saved-data beta; no live execution or calibrated TCT probability.")
+    except (ValueError,KeyError,TypeError) as exc:
+        return jsonify(error=str(exc)),400
+    finally:
+        LOCK.release()
+
+def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,cfg):
+    symbol=t["symbol"]; bias=t["bias"]; spot=t["spot"]; atr=t["atr"]
+    t.update(expiry=expiry,status="Watch only",trades=[],flow="Unconfirmed")
+    t["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings_days)
+    if not t["earnings"]["pass"]:
+        t["reason"]=t["earnings"]["status"];return
+    p=positioning(con,symbol,expiry,spot)
+    if not p:
+        t["reason"]="Exact expiry missing from saved options";return
+    t["positioning"]={k:v for k,v in p.items() if k!="rows"}
+    wall=p["put_wall" if bias=="bullish" else "call_wall"]
+    df=history(symbol,entry_tf)
+    if df is None or len(df)<12 or wall is None:
+        t["reason"]="Entry history or wall unavailable";return
+    recent=df.iloc[-5:-1]; last=df.iloc[-1]
+    bullish=bias=="bullish"
+    trigger=float(recent.High.max() if bullish else recent.Low.min())
+    stop=min(float(recent.Low.min()),wall)-.25*atr if bullish else max(float(recent.High.max()),wall)+.25*atr
+    goal=targets(p["rows"],spot,atr,bias,cfg["room"])
+    if not goal or not goal["passes"]:
+        t["reason"]="No sufficiently distant next concentration";return
+    t["target_wall"]=goal
+    direction=1 if bullish else -1
+    target=goal["wall"]-direction*.1*atr
+    risk=direction*(trigger-stop)
+    reward=(target-trigger)*(1 if bullish else -1)
+    confirmed=bool(last.Close>trigger if bullish else last.Close<trigger)
+    t.update(entry=trigger,stop=stop,tp1=target,tp2=goal["next_wall"],entry_confirmed=confirmed,
+             underlying_rr=reward/risk if risk else None,wall_distance_atr=abs(spot-wall)/atr)
+    parts={"trend":15,"respect":20*t["respect"],"momentum":10 if cfg["use_rsi"] else 0,"target":15,"oi_development":5 if any(r["strike"]==goal["wall"] and (r.get("oi_change") or 0)>0 for r in p["rows"]) else 0,"entry":10 if confirmed else 0}
+    t["confluence"]={"score":sum(parts.values()),"components":parts,"note":"Heuristic; unvalidated flow and regime receive no points"}
+    if reward<=0 or risk<=0 or reward/risk<rr:
+        t["reason"]="Insufficient underlying reward/risk";return
+    if abs(spot-wall)>2*atr:
+        t["reason"]="OI wall distant from technical setup";return
+    from .greeks_strategy_scanner import _strike_universe
+    universe=_strike_universe(symbol,expiry)
+    if not universe.get("date"):
+        t["reason"]="No option quotes";return
+    t["trades"]=verticals(universe,bias,spot,stop,dte/365,min_pop=pop,min_rr=rr)
+    t["reason"]="Live flow, quote freshness, earnings and completed-bar alignment require confirmation"
+    if t["trades"]: t["status"]="Conditional spread candidates"
+
+
+@tct_bp.route("/ui.js")
+def ui():
+    from flask import Response
+    return Response(r"""
+const form=document.getElementById('scan'),statusEl=document.getElementById('status'),root=document.getElementById('results');
+function node(tag,text,parent){const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;}
+function fmt(v){return v==null?'—':typeof v==='number'?Number(v.toFixed(3)).toLocaleString():String(v);}
+fetch('/tct-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w=>{const o=node('option',w.name,form.elements.watchlist);o.value=w.id;})).catch(e=>statusEl.textContent=e.message);
+form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
+const r=await fetch('/tct-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),use_rsi:form.elements.use_rsi.checked,validate_live:form.elements.validate_live.checked})});
+const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
+statusEl.textContent=d.scanned+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable';
+for(const x of d.results){const a=node('article','',root);node('h2',x.symbol+' · '+x.bias+' · '+x.status,a);node('p',x.reason||'',a);
+node('p',['spot','rsidiff90','stretch','ema_gap','ema13','ema50','bar','expiry','entry','stop','tp1','tp2','underlying_rr','entry_confirmed','flow'].map(k=>k+': '+fmt(x[k])).join(' | '),a);
+if(x.live_validation||x.live_error)node('pre',JSON.stringify(x.live_validation||x.live_error,null,2),a);
+node('p','EMA13 respect: '+fmt(x.respect*100)+'% · '+x.wins+'/'+x.tests+' tests · '+JSON.stringify(x.target_wall||{}),a);
+if(x.earnings)node('p','Earnings: '+x.earnings.status+' '+(x.earnings.date||''),a);if(x.confluence)node('p','Confluence '+x.confluence.score+'/100 · '+JSON.stringify(x.confluence.components),a);
+if(x.positioning)node('p',Object.entries(x.positioning).map(([k,v])=>k+': '+fmt(v)).join(' | '),a);
+if(x.trades?.length){const t=node('table','',a),keys=['strategy','short','long','credit','pop','rr','max_profit','max_loss','breakeven','quote_date','live_credit'];const h=node('tr','',t);keys.forEach(k=>node('th',k,h));x.trades.forEach(v=>{const tr=node('tr','',t);keys.forEach(k=>node('td',k==='pop'?fmt(v[k]*100)+'%':fmt(v[k]),tr));});}
+}
+if(d.skipped.length){const details=node('details','',root);node('summary','Unavailable symbols',details);node('pre',JSON.stringify(d.skipped,null,2),details);}
+if(!d.results.length)node('p','No candidates passed technical filters.',root);
+}catch(e){statusEl.textContent=e.message;}finally{btn.disabled=false;}};
+""",mimetype="application/javascript")
