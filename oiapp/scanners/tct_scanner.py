@@ -59,8 +59,11 @@ def scan():
             candidates=[]; skipped=[]
             for symbol in symbols:
                 try:
-                    t=technical(history(symbol,tf),tf,cfg)
-                    if not t: skipped.append(dict(symbol=symbol,reason="Insufficient cached indicator history"));continue
+                    frame=history(symbol,tf)
+                    t=technical(frame,tf,cfg)
+                    if not t:
+                        skipped.append(dict(symbol=symbol,reason="Missing or insufficient completed indicator history",bars=0 if frame is None else len(frame),latest=None if frame is None or frame.empty else str(frame.index[-1])))
+                        continue
                     if t["bias"]: candidates.append(dict(symbol=symbol,**t))
                 except Exception as exc: skipped.append(dict(symbol=symbol,reason=type(exc).__name__))
             candidates.sort(key=lambda r:(r["respect"],r["tests"]),reverse=True)
@@ -160,7 +163,7 @@ if(x.earnings)node('p','Earnings: '+x.earnings.status+' '+(x.earnings.date||''),
 if(x.positioning)node('p',Object.entries(x.positioning).map(([k,v])=>k+': '+fmt(v)).join(' | '),a);
 if(x.trades?.length){const t=node('table','',a),keys=['strategy','short','long','credit','pop','rr','max_profit','max_loss','breakeven','quote_date','live_credit'];const h=node('tr','',t);keys.forEach(k=>node('th',k,h));x.trades.forEach(v=>{const tr=node('tr','',t);keys.forEach(k=>node('td',k==='pop'?fmt(v[k]*100)+'%':fmt(v[k]),tr));});}
 }
-if(d.skipped.length){const details=node('details','',root);node('summary','Unavailable symbols',details);node('pre',JSON.stringify(d.skipped,null,2),details);}
-if(!d.results.length)node('p','No candidates passed technical filters.',root);
+if(d.skipped.length){const details=node('details','',root);node('summary','Unavailable symbols',details);const t=node('table','',details);const h=node('tr','',t);['Symbol','Reason','Completed bars','Latest bar'].forEach(k=>node('th',k,h));d.skipped.forEach(x=>{const tr=node('tr','',t);['symbol','reason','bars','latest'].forEach(k=>node('td',fmt(x[k]),tr));});}
+if(!d.results.length)node('p',d.skipped.length===d.scanned?'No symbols could be evaluated. Check cached candle diagnostics.':'No evaluated candidates passed technical filters.',root);
 }catch(e){statusEl.textContent=e.message;}finally{btn.disabled=false;}};
 """,mimetype="application/javascript")
