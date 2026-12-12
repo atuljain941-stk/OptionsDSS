@@ -17,7 +17,9 @@ def connection():
 
 def history(symbol,tf):
     from .scanner_builder import _history_from_local_daily,_history_from_local_intraday
-    return (_history_from_local_daily if tf in ("1d","1w") else _history_from_local_intraday)(symbol,tf)
+    from ..services.mrt_bars import completed
+    raw=_history_from_local_daily(symbol,"1d") if tf in ("1d","1w") else _history_from_local_intraday(symbol,"1h")
+    return completed(raw,tf)
 
 @mrt_bp.route("/")
 def page():
@@ -66,6 +68,23 @@ def scan():
                 except Exception as exc:
                     t.update(status="Analysis unavailable",reason=type(exc).__name__)
                 results.append(t)
+        if body.get("validate_live") is True:
+            from ..services.mrt_live import validate
+            requests=[(r["symbol"],r["expiry"],{k for trade in r["trades"] for k in (trade["short"],trade["long"])}) for r in results if r.get("trades")][:5]
+            try:
+                evidence=validate(requests) if requests else {}
+                for r in results:
+                    live=evidence.get(r["symbol"])
+                    if not live:continue
+                    r["live_validation"]=live
+                    r["flow"]="Observed burst; not session confirmation" if live.get("qualified") else "Unconfirmed"
+                    for trade in r["trades"]:
+                        kind="put" if r["bias"]=="bullish" else "call"
+                        q=live["quotes"].get(f"{kind}:{float(trade['short'])}")
+                        w=live["quotes"].get(f"{kind}:{float(trade['long'])}")
+                        trade["live_credit"]=q["bid"]-w["ask"] if q and w else None
+            except Exception as exc:
+                for r in results:r["live_error"]=type(exc).__name__
         results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
         return jsonify(results=results,skipped=skipped,scanned=len(symbols),shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated MRT probability.")
@@ -74,7 +93,7 @@ def scan():
     finally:
         LOCK.release()
 
-def analyze(con,t,expiry,dte,entry_tf,pop,rr,today):
+def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days):
     symbol=t["symbol"]; bias=t["bias"]; spot=t["spot"]; atr=t["atr"]
     t.update(expiry=expiry,status="Watch only",trades=[],flow="Unconfirmed")
     t["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings_days)
@@ -88,7 +107,6 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today):
     df=history(symbol,entry_tf)
     if df is None or len(df)<12 or wall is None:
         t["reason"]="Entry history or wall unavailable";return
-    df=df.iloc[:-1]
     recent=df.iloc[-5:-1]; last=df.iloc[-1]
     bullish=bias=="bullish"
     trigger=float(recent.High.max() if bullish else recent.Low.min())
@@ -121,14 +139,15 @@ function node(tag,text,parent){const n=document.createElement(tag);n.textContent
 function fmt(v){return v==null?'—':typeof v==='number'?Number(v.toFixed(3)).toLocaleString():String(v);}
 fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w=>{const o=node('option',w.name,form.elements.watchlist);o.value=w.id;})).catch(e=>statusEl.textContent=e.message);
 form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
-const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
 statusEl.textContent=d.scanned+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable';
 for(const x of d.results){const a=node('article','',root);node('h2',x.symbol+' · '+x.bias+' · '+x.status,a);node('p',x.reason||'',a);
 node('p',['spot','rsidiff90','stretch','ema_gap','ema13','ema50','bar','expiry','entry','stop','tp1','tp2','underlying_rr','entry_confirmed','flow'].map(k=>k+': '+fmt(x[k])).join(' | '),a);
+if(x.live_validation||x.live_error)node('pre',JSON.stringify(x.live_validation||x.live_error,null,2),a);
 if(x.earnings)node('p','Earnings: '+x.earnings.status+' '+(x.earnings.date||''),a);if(x.confluence)node('p','Confluence '+x.confluence.score+'/100 · '+JSON.stringify(x.confluence.components),a);
 if(x.positioning)node('p',Object.entries(x.positioning).map(([k,v])=>k+': '+fmt(v)).join(' | '),a);
-if(x.trades?.length){const t=node('table','',a),keys=['strategy','short','long','credit','pop','rr','max_profit','max_loss','breakeven','quote_date'];const h=node('tr','',t);keys.forEach(k=>node('th',k,h));x.trades.forEach(v=>{const tr=node('tr','',t);keys.forEach(k=>node('td',k==='pop'?fmt(v[k]*100)+'%':fmt(v[k]),tr));});}
+if(x.trades?.length){const t=node('table','',a),keys=['strategy','short','long','credit','pop','rr','max_profit','max_loss','breakeven','quote_date','live_credit'];const h=node('tr','',t);keys.forEach(k=>node('th',k,h));x.trades.forEach(v=>{const tr=node('tr','',t);keys.forEach(k=>node('td',k==='pop'?fmt(v[k]*100)+'%':fmt(v[k]),tr));});}
 }
 if(d.skipped.length){const details=node('details','',root);node('summary','Unavailable symbols',details);node('pre',JSON.stringify(d.skipped,null,2),details);}
 if(!d.results.length)node('p','No candidates passed technical filters.',root);
