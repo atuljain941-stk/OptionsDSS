@@ -9,6 +9,8 @@ from datetime import datetime
 from collections import defaultdict
 from .delta_flow import ET, number, classify, signed_delta, ema
 from .tastytrade_feed import feed
+from .delta_flow_history import save, load, analytics
+from ..config import DB_PATH
 
 LOCK = threading.RLock()
 STATE = {}
@@ -36,6 +38,16 @@ def start(symbol, width):
         feed._ensure_loop()
         ACTIVE = asyncio.run_coroutine_threadsafe(collect(symbol, width, state), feed._loop)
         return True
+
+
+async def persist(symbol, state):
+    with LOCK:
+        copy = {**state, 'bars': {k:list(v) for k,v in state['bars'].items()}}
+    try:
+        await asyncio.to_thread(save, DB_PATH, symbol, copy)
+    except Exception:
+        with LOCK:
+            state['archive_error'] = 'Archive write failed; retry at next checkpoint'
 
 
 async def collect(symbol, width, state):
@@ -137,11 +149,15 @@ async def collect(symbol, width, state):
                             bar = state["bars"].setdefault(int(t//60)*60, [None,0.,0.])
                             bar[1 if kind == "call" else 2] += value
             tasks = [asyncio.create_task(greek_loop()), asyncio.create_task(tape_loop())]
+            last_save = time.monotonic()
             try:
                 while True:
                     done, _ = await asyncio.wait(tasks, timeout=2, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
                         task.result()
+                    if time.monotonic()-last_save >= 60:
+                        await persist(symbol, state)
+                        last_save = time.monotonic()
                     now = datetime.now(ET)
                     if now.date().isoformat() != state["day"] or now.hour*60+now.minute >= 960:
                         break
@@ -157,6 +173,7 @@ async def collect(symbol, width, state):
     finally:
         with LOCK:
             state["status"] = "error" if state["error"] else "stopped"
+        await persist(symbol, state)
 
 
 def stop():
@@ -165,9 +182,14 @@ def stop():
             ACTIVE.cancel()
 
 
-def snapshot(symbol, interval):
+def snapshot(symbol, interval, day=None):
     with LOCK:
         s = STATE.get(symbol)
+        if day and (not s or s['day'] != day):
+            s = None
+    if day and s is None:
+        s = load(DB_PATH, symbol, day)
+    with LOCK:
         if not s:
             return {"status":"not_started", "rows":[], "coverage":"No collection"}
         result = {k:v for k,v in s.items() if k != "bars"}
@@ -189,4 +211,10 @@ def snapshot(symbol, interval):
         row.update(ema13=e13,ema50=e50)
     result.update(rows=rows,coverage="Selected ATM strikes; observed since activation only",
                   stale=not result["last"] or time.time()-result["last"]>15)
+    minute_rows, mc, mp = [], 0., 0.
+    for t,(p,dc,dp) in bars:
+        mc += dc
+        mp += dp
+        minute_rows.append({'time':datetime.fromtimestamp(t, ET).isoformat(), 'price':p, 'call':mc if result['classified'] else None, 'put':mp if result['classified'] else None})
+    result.update(analytics(minute_rows, result['classified']/max(1,result['seen']), (result['stale'] and result['status'] != 'historical') or bool(result['corrections'])))
     return result
