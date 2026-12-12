@@ -10,7 +10,7 @@ from collections import defaultdict
 from .delta_flow import ET, number, classify, signed_delta, ema
 from .tastytrade_feed import feed
 from .delta_flow_history import analytics
-from .next_session_flow import next_session, gamma_notional, strike_update, summarize
+from .next_session_flow import resolve_expiry, gamma_notional, strike_update, summarize
 
 LOCK = threading.RLock()
 STATE = {}
@@ -23,7 +23,7 @@ def stamp(event):
     return t / 1000 if t and t > 1e12 else t
 
 
-def start(symbol, width, mode='today', window=900):
+def start(symbol, width, mode='today', window=900, selection='next'):
     global ACTIVE
     with LOCK:
         if ACTIVE is not None and not ACTIVE.done():
@@ -33,16 +33,16 @@ def start(symbol, width, mode='today', window=900):
             raise ValueError("Collection is restricted to regular session hours ET.")
         if mode == "next" and now.hour*60+now.minute < window:
             raise ValueError("Selected afternoon window has not started")
-        expiry = next_session(now.date()) if mode == "next" else now.date().isoformat()
-        state = {"expiry":expiry, "mode":mode, "window":window, "strike_rows":{}, "status": "connecting", "started": time.time(), "day": now.date().isoformat(),
+        expiry = resolve_expiry(now.date(), selection) if mode == "next" else now.date().isoformat()
+        state = {"expiry":expiry, "mode":mode, "window":window, "strike_rows":{}, "gamma_bars":{}, "status": "connecting", "started": time.time(), "day": now.date().isoformat(),
                  "contracts": 0, "seen": 0, "classified": 0, "missing": 0,
                  "corrections": 0, "last": None, "bars": {}, "error": None}
-        previous = STATE.get((symbol,mode))
-        if previous and previous["day"] == state["day"] and previous.get("width") == width and previous.get("window") == window:
+        previous = STATE.get((symbol,mode,selection if mode=="next" else "today"))
+        if previous and previous["day"] == state["day"] and previous["expiry"] == expiry and previous.get("width") == width and previous.get("window") == window:
             state = {**previous, "status":"connecting", "error":None, "gap":True}
         state["width"] = width
         state["activation"] = time.time()
-        STATE[(symbol,mode)] = state
+        STATE[(symbol,mode,selection if mode=="next" else "today")] = state
         feed._ensure_loop()
         ACTIVE = asyncio.run_coroutine_threadsafe(collect(symbol, width, state), feed._loop)
         return True
@@ -152,6 +152,9 @@ async def collect(symbol, width, state):
                             state["classified"] += 1
                             bar = state["bars"].setdefault(int(t//60)*60, [None,0.,0.])
                             bar[1 if kind == "call" else 2] += value
+                            if gamma is not None:
+                                gb = state["gamma_bars"].setdefault(int(t//60)*60,[0.,0.])
+                                gb[0 if kind=="call" else 1] += gamma
             tasks = [asyncio.create_task(greek_loop()), asyncio.create_task(tape_loop())]
             try:
                 while True:
@@ -181,13 +184,14 @@ def stop():
             ACTIVE.cancel()
 
 
-def snapshot(symbol, interval, mode="today"):
+def snapshot(symbol, interval, mode="today", selection="next"):
     with LOCK:
         s = STATE.get((symbol,mode))
         if not s:
             return {"status":"not_started", "rows":[], "coverage":"No collection"}
-        result = {k:v for k,v in s.items() if k not in ("bars","strike_rows")}
+        result = {k:v for k,v in s.items() if k not in ("bars","strike_rows","gamma_bars")}
         result["strikes"] = summarize(s["strike_rows"]) if mode=="next" else []
+        gamma_bars = {t:list(v) for t,v in s["gamma_bars"].items()}
         bars = sorted((t, list(v)) for t,v in s["bars"].items())
     grouped = {}
     for t, (p,c,u) in bars:
@@ -202,6 +206,15 @@ def snapshot(symbol, interval, mode="today"):
         u += du
         rows.append({"time":datetime.fromtimestamp(t, ET).isoformat(), "price":p,
                      "call":c if result["classified"] else None, "put":u if result["classified"] else None})
+    gc,gp=0.,0.
+    grouped_gamma={}
+    for t,(a,b) in gamma_bars.items():
+        key=t//(interval*60)*(interval*60)
+        g=grouped_gamma.setdefault(key,[0.,0.]);g[0]+=a;g[1]+=b
+    for row in rows:
+        key=int(datetime.fromisoformat(row["time"]).timestamp())
+        a,b=grouped_gamma.get(key,(0.,0.));gc+=a;gp+=b
+        row.update(call_gamma=gc if gamma_bars else None,put_gamma=gp if gamma_bars else None)
     from .delta_flow_candles import overlay
     overlay(symbol, interval, rows, result)
     result.update(rows=rows,coverage="Selected ATM strikes; observed since activation only",
