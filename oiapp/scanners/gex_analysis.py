@@ -326,8 +326,14 @@ def delta_flow_api():
     try:
         mode = request.args.get("flow_mode", "today")
         window = int(request.args.get("window", 900))
-        if mode not in ("today","next") or window not in (840,870,900,930):
+        if mode not in ("today","next") or window not in (570,840,870,900,930):
             raise ValueError("Invalid flow mode or window")
+        selection = request.args.get("forward_expiry", "next")
+        if mode == "next":
+            from ..services.next_session_flow import resolve_expiry
+            from ..services.delta_flow import ET
+            from datetime import datetime
+            resolve_expiry(datetime.now(ET).date(), selection)
         interval = int(request.args.get("interval", 2))
         width = int(request.args.get("width", 10))
         if interval not in (1, 2, 5, 15, 30) or not 1 <= width <= 20:
@@ -335,12 +341,16 @@ def delta_flow_api():
         if request.method == "POST":
             action = (request.get_json(silent=True) or {}).get("action")
             if action == "start":
-                if not flow.start(symbol, width, mode, window):
+                if not flow.start(symbol, width, mode, window, selection):
                     return jsonify({"error": "A collector is already active; stop it first"}), 409
             elif action == "stop":
                 flow.stop()
             else:
                 raise ValueError("Unknown action")
-        return jsonify(flow.snapshot(symbol, interval, mode))
+        result = flow.snapshot(symbol, interval, mode, selection)
+        if mode == "next" and result.get("strikes") and request.args.get("include_oi") == "1":
+            from ..services.next_session_flow import enrich_oi
+            result["oi_evidence"] = enrich_oi(DB_PATH, symbol, result["expiry"], result["day"], result["strikes"])
+        return jsonify(result)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
