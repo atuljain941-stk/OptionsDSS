@@ -10,6 +10,9 @@ from collections import defaultdict
 from .delta_flow import ET, number, classify, signed_delta, ema
 from .tastytrade_feed import feed
 from .delta_flow_history import analytics
+from .forward_flow_archive import save, summary
+from ..config import DB_PATH
+from .next_session_flow import resolve_expiry, gamma_notional, strike_update, summarize
 
 LOCK = threading.RLock()
 STATE = {}
@@ -22,7 +25,7 @@ def stamp(event):
     return t / 1000 if t and t > 1e12 else t
 
 
-def start(symbol, width):
+def start(symbol, width, mode='today', window=900, selection='next'):
     global ACTIVE
     with LOCK:
         if ACTIVE is not None and not ACTIVE.done():
@@ -30,15 +33,18 @@ def start(symbol, width):
         now = datetime.now(ET)
         if now.weekday() >= 5 or not (570 <= now.hour*60+now.minute < 960):
             raise ValueError("Collection is restricted to regular session hours ET.")
-        state = {"status": "connecting", "started": time.time(), "day": now.date().isoformat(),
+        if mode == "next" and now.hour*60+now.minute < window:
+            raise ValueError("Selected afternoon window has not started")
+        expiry = resolve_expiry(now.date(), selection) if mode == "next" else now.date().isoformat()
+        state = {"expiry":expiry, "mode":mode, "window":window, "strike_rows":{}, "gamma_bars":{}, "status": "connecting", "started": time.time(), "day": now.date().isoformat(),
                  "contracts": 0, "seen": 0, "classified": 0, "missing": 0,
-                 "corrections": 0, "last": None, "bars": {}, "error": None}
-        previous = STATE.get(symbol)
-        if previous and previous["day"] == state["day"] and previous.get("width") == width:
+                 "diagnostics":{}, "corrections": 0, "last": None, "bars": {}, "error": None}
+        previous = STATE.get((symbol,mode,selection if mode=="next" else "today"))
+        if previous and previous["day"] == state["day"] and previous["expiry"] == expiry and previous.get("width") == width and previous.get("window") == window:
             state = {**previous, "status":"connecting", "error":None, "gap":True}
         state["width"] = width
         state["activation"] = time.time()
-        STATE[symbol] = state
+        STATE[(symbol,mode,selection if mode=="next" else "today")] = state
         feed._ensure_loop()
         ACTIVE = asyncio.run_coroutine_threadsafe(collect(symbol, width, state), feed._loop)
         return True
@@ -55,7 +61,7 @@ async def collect(symbol, width, state):
         if not spot or spot <= 0:
             raise ValueError("Underlying spot unavailable")
         chain = await get_option_chain(session, symbol)
-        options = [o for k, rows in chain.items() if str(k)[:10] == state["day"] for o in rows]
+        options = [o for k, rows in chain.items() if str(k)[:10] == state["expiry"] for o in rows]
         # SPX AM-settled contracts must not be treated as live PM 0DTE.
         if symbol == "SPX":
             options = [o for o in options if str(o.streamer_symbol).startswith(".SPXW")]
@@ -68,9 +74,9 @@ async def collect(symbol, width, state):
             multiplier = number(getattr(o, "shares_per_contract", None))
             kind = str(getattr(o.option_type, "value", o.option_type)).upper()
             if multiplier and kind in ("C", "P", "CALL", "PUT"):
-                meta[o.streamer_symbol] = ("call" if kind in ("C", "CALL") else "put", multiplier)
+                meta[o.streamer_symbol] = ("call" if kind in ("C", "CALL") else "put", multiplier, float(o.strike_price))
         if not meta:
-            raise ValueError("No eligible same-day contracts with verified multiplier")
+            raise ValueError("No eligible target-expiry contracts with verified multiplier")
         with LOCK:
             state["contracts"] = len(meta)
         greeks, underlying, seen = {}, None, set()
@@ -82,21 +88,31 @@ async def collect(symbol, width, state):
             async def greek_loop():
                 while True:
                     g = await stream.get_event(Greeks)
+                    with LOCK:
+                        state["diagnostics"]["greeks"] = state["diagnostics"].get("greeks",0)+1
+                        state["diagnostics"]["greek_fields"] = sorted(getattr(type(g),"model_fields",{}))
                     t = stamp(g)
                     if t and g.event_symbol in meta:
                         old = greeks.get(g.event_symbol)
                         if old is None or t >= old[0]:
-                            greeks[g.event_symbol] = (t, number(g.delta))
+                            greeks[g.event_symbol] = (t, number(g.delta), number(g.gamma))
             async def tape_loop():
                 nonlocal underlying
                 while True:
                     e = await stream.get_event(TimeAndSale)
+                    with LOCK:
+                        state["diagnostics"]["tape"] = state["diagnostics"].get("tape",0)+1
+                        state["diagnostics"]["tape_fields"] = sorted(getattr(type(e),"model_fields",{}))
                     t = stamp(e)
                     name = e.event_symbol
-                    if not t or datetime.fromtimestamp(t, ET).date().isoformat() != state["day"] or t < state["activation"]:
+                    if not t:
+                        with LOCK:
+                            state["diagnostics"]["missing_timestamp"] = state["diagnostics"].get("missing_timestamp",0)+1
+                        continue
+                    if datetime.fromtimestamp(t, ET).date().isoformat() != state["day"] or t < state["activation"]:
                         continue
                     dt = datetime.fromtimestamp(t, ET)
-                    if not 570 <= dt.hour*60+dt.minute < 960:
+                    if not (state["window"] if state["mode"]=="next" else 570) <= dt.hour*60+dt.minute < 960:
                         continue
                     if getattr(e, "valid_tick", None) is not True:
                         continue
@@ -109,6 +125,8 @@ async def collect(symbol, width, state):
                     if name == symbol:
                         if p and (underlying is None or t >= underlying[0]):
                             underlying = (t, p)
+                            with LOCK:
+                                state["diagnostics"]["underlying_ticks"] = state["diagnostics"].get("underlying_ticks",0)+1
                             with LOCK:
                                 state["bars"].setdefault(int(t//60)*60, [None,0.,0.])[0] = p
                         continue
@@ -126,22 +144,31 @@ async def collect(symbol, width, state):
                     with LOCK:
                         state["seen"] += 1
                         state["last"] = time.time()
+                    kind, multiplier, strike = meta[name]
                     if getattr(e, "spread_leg", None) is not False:
+                        with LOCK:
+                            strike_update(state["strike_rows"], name, strike, kind, e.size)
                         continue
                     g = greeks.get(name)
                     if not g or not underlying or not 0 <= t-g[0] <= 10 or not 0 <= t-underlying[0] <= 10:
                         with LOCK:
                             state["missing"] += 1
+                            strike_update(state["strike_rows"], name, strike, kind, e.size)
                         continue
                     side, method = classify(getattr(e, "aggressor_side", None), p,
                                             getattr(e, "bid_price", None), getattr(e, "ask_price", None))
-                    kind, multiplier = meta[name]
                     value = signed_delta(side, e.size, multiplier, g[1], underlying[1], kind)
+                    gamma = gamma_notional(side, e.size, multiplier, g[2], underlying[1])
+                    with LOCK:
+                        strike_update(state["strike_rows"], name, strike, kind, e.size, side, value, gamma)
                     if value is not None:
                         with LOCK:
                             state["classified"] += 1
                             bar = state["bars"].setdefault(int(t//60)*60, [None,0.,0.])
                             bar[1 if kind == "call" else 2] += value
+                            if gamma is not None:
+                                gb = state["gamma_bars"].setdefault(int(t//60)*60,[0.,0.])
+                                gb[0 if kind=="call" else 1] += gamma
             tasks = [asyncio.create_task(greek_loop()), asyncio.create_task(tape_loop())]
             try:
                 while True:
@@ -163,6 +190,13 @@ async def collect(symbol, width, state):
     finally:
         with LOCK:
             state["status"] = "error" if state["error"] else "stopped"
+            archived = summarize(state["strike_rows"])
+        if state["mode"]=="next" and archived:
+            try:
+                await asyncio.to_thread(save, DB_PATH, symbol, state, archived)
+            except Exception:
+                with LOCK:
+                    state["archive_error"]="Forward snapshot write failed"
 
 
 def stop():
@@ -171,12 +205,17 @@ def stop():
             ACTIVE.cancel()
 
 
-def snapshot(symbol, interval):
+def snapshot(symbol, interval, mode="today", selection="next"):
     with LOCK:
-        s = STATE.get(symbol)
+        s = STATE.get((symbol,mode))
         if not s:
             return {"status":"not_started", "rows":[], "coverage":"No collection"}
-        result = {k:v for k,v in s.items() if k != "bars"}
+        result = {k:v for k,v in s.items() if k not in ("bars","strike_rows","gamma_bars")}
+        result["strikes"] = summarize(s["strike_rows"]) if mode=="next" else []
+        if mode=="next":
+            result["positioning"] = summary(result["strikes"],s)
+            result["matrix"] = [{"expiry":v["expiry"],"day":v["day"],"window":v["window"],"status":v["status"],**summary(summarize(v["strike_rows"]),v)} for k,v in STATE.items() if k[0]==symbol and k[1]=="next" and v["day"]==s["day"]]
+        gamma_bars = {t:list(v) for t,v in s["gamma_bars"].items()}
         bars = sorted((t, list(v)) for t,v in s["bars"].items())
     grouped = {}
     for t, (p,c,u) in bars:
@@ -191,6 +230,15 @@ def snapshot(symbol, interval):
         u += du
         rows.append({"time":datetime.fromtimestamp(t, ET).isoformat(), "price":p,
                      "call":c if result["classified"] else None, "put":u if result["classified"] else None})
+    gc,gp=0.,0.
+    grouped_gamma={}
+    for t,(a,b) in gamma_bars.items():
+        key=t//(interval*60)*(interval*60)
+        g=grouped_gamma.setdefault(key,[0.,0.]);g[0]+=a;g[1]+=b
+    for row in rows:
+        key=int(datetime.fromisoformat(row["time"]).timestamp())
+        a,b=grouped_gamma.get(key,(0.,0.));gc+=a;gp+=b
+        row.update(call_gamma=gc if gamma_bars else None,put_gamma=gp if gamma_bars else None)
     from .delta_flow_candles import overlay
     overlay(symbol, interval, rows, result)
     result.update(rows=rows,coverage="Selected ATM strikes; observed since activation only",
