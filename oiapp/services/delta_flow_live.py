@@ -9,8 +9,7 @@ from datetime import datetime
 from collections import defaultdict
 from .delta_flow import ET, number, classify, signed_delta, ema
 from .tastytrade_feed import feed
-from .delta_flow_history import save, load, analytics
-from ..config import DB_PATH
+from .delta_flow_history import analytics
 
 LOCK = threading.RLock()
 STATE = {}
@@ -34,20 +33,15 @@ def start(symbol, width):
         state = {"status": "connecting", "started": time.time(), "day": now.date().isoformat(),
                  "contracts": 0, "seen": 0, "classified": 0, "missing": 0,
                  "corrections": 0, "last": None, "bars": {}, "error": None}
+        previous = STATE.get(symbol)
+        if previous and previous["day"] == state["day"] and previous.get("width") == width:
+            state = {**previous, "status":"connecting", "error":None, "gap":True}
+        state["width"] = width
+        state["activation"] = time.time()
         STATE[symbol] = state
         feed._ensure_loop()
         ACTIVE = asyncio.run_coroutine_threadsafe(collect(symbol, width, state), feed._loop)
         return True
-
-
-async def persist(symbol, state):
-    with LOCK:
-        copy = {**state, 'bars': {k:list(v) for k,v in state['bars'].items()}}
-    try:
-        await asyncio.to_thread(save, DB_PATH, symbol, copy)
-    except Exception:
-        with LOCK:
-            state['archive_error'] = 'Archive write failed; retry at next checkpoint'
 
 
 async def collect(symbol, width, state):
@@ -99,7 +93,7 @@ async def collect(symbol, width, state):
                     e = await stream.get_event(TimeAndSale)
                     t = stamp(e)
                     name = e.event_symbol
-                    if not t or datetime.fromtimestamp(t, ET).date().isoformat() != state["day"] or t < state["started"]:
+                    if not t or datetime.fromtimestamp(t, ET).date().isoformat() != state["day"] or t < state["activation"]:
                         continue
                     dt = datetime.fromtimestamp(t, ET)
                     if not 570 <= dt.hour*60+dt.minute < 960:
@@ -149,15 +143,11 @@ async def collect(symbol, width, state):
                             bar = state["bars"].setdefault(int(t//60)*60, [None,0.,0.])
                             bar[1 if kind == "call" else 2] += value
             tasks = [asyncio.create_task(greek_loop()), asyncio.create_task(tape_loop())]
-            last_save = time.monotonic()
             try:
                 while True:
                     done, _ = await asyncio.wait(tasks, timeout=2, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
                         task.result()
-                    if time.monotonic()-last_save >= 60:
-                        await persist(symbol, state)
-                        last_save = time.monotonic()
                     now = datetime.now(ET)
                     if now.date().isoformat() != state["day"] or now.hour*60+now.minute >= 960:
                         break
@@ -173,7 +163,6 @@ async def collect(symbol, width, state):
     finally:
         with LOCK:
             state["status"] = "error" if state["error"] else "stopped"
-        await persist(symbol, state)
 
 
 def stop():
@@ -182,14 +171,9 @@ def stop():
             ACTIVE.cancel()
 
 
-def snapshot(symbol, interval, day=None):
+def snapshot(symbol, interval):
     with LOCK:
         s = STATE.get(symbol)
-        if day and (not s or s['day'] != day):
-            s = None
-    if day and s is None:
-        s = load(DB_PATH, symbol, day)
-    with LOCK:
         if not s:
             return {"status":"not_started", "rows":[], "coverage":"No collection"}
         result = {k:v for k,v in s.items() if k != "bars"}
@@ -207,8 +191,8 @@ def snapshot(symbol, interval, day=None):
         u += du
         rows.append({"time":datetime.fromtimestamp(t, ET).isoformat(), "price":p,
                      "call":c if result["classified"] else None, "put":u if result["classified"] else None})
-    for row,e13,e50 in zip(rows,ema([r["price"] for r in rows],13),ema([r["price"] for r in rows],50)):
-        row.update(ema13=e13,ema50=e50)
+    from .delta_flow_candles import overlay
+    overlay(symbol, interval, rows, result)
     result.update(rows=rows,coverage="Selected ATM strikes; observed since activation only",
                   stale=not result["last"] or time.time()-result["last"]>15)
     minute_rows, mc, mp = [], 0., 0.
@@ -216,5 +200,5 @@ def snapshot(symbol, interval, day=None):
         mc += dc
         mp += dp
         minute_rows.append({'time':datetime.fromtimestamp(t, ET).isoformat(), 'price':p, 'call':mc if result['classified'] else None, 'put':mp if result['classified'] else None})
-    result.update(analytics(minute_rows, result['classified']/max(1,result['seen']), (result['stale'] and result['status'] != 'historical') or bool(result['corrections'])))
+    result.update(analytics(minute_rows, result['classified']/max(1,result['seen']), result['stale'] or bool(result['corrections']) or bool(result.get('gap'))))
     return result
