@@ -4,18 +4,31 @@ from math import isfinite
 from .delta_flow import ET, number
 
 
-def technical(df, tf, threshold=20, stretch=2, gap=1.5):
+def match_stretch(r,x,y,threshold,stretch,gap,filters=("rsi","close","gap"),logic="all"):
+    values={"rsi":(r,threshold),"close":(x,stretch),"gap":(y,gap)}
+    if not filters or any(k not in values for k in filters) or logic not in ("all","any"):
+        raise ValueError("Invalid stretch filters")
+    evidence={k:("bullish" if v is not None and v<=-limit else "bearish" if v is not None and v>=limit else None) for k,(v,limit) in values.items()}
+    if any(values[k][0] is None for k in filters):
+        return None,evidence
+    hits=[evidence[k] for k in filters]
+    directions={v for v in hits if v}
+    bias=next(iter(directions)) if len(directions)==1 and (logic=="any" or all(hits)) else None
+    return bias,evidence
+
+
+def technical(df, tf, threshold=20, stretch=2, gap=1.5, filters=("rsi","close","gap"),logic="all"):
     from ..scanners.scanner_builder import _prepare_snapshot, _atr_series
-    if df is None or len(df)<515:
+    if df is None or len(df)<(515 if 'rsi' in filters else 250):
         return None
     s=_prepare_snapshot(df,None,tf)["series"]
     p,e,f,r=[number(s[k].iloc[-1]) for k in ("close","ema13","ema50","rsi_diff_90")]
     a=number(_atr_series(s["high"],s["low"],s["close"],14).iloc[-1])
-    if None in (p,e,f,r,a) or a<=0:
+    if None in (p,e,f,a) or a<=0:
         return None
     x,y=(p-e)/a,(e-f)/a
-    bias="bullish" if r<=-threshold and x<=-stretch and y<=-gap else "bearish" if r>=threshold and x>=stretch and y>=gap else None
-    return dict(bias=bias,spot=p,ema13=e,ema50=f,rsidiff90=r,atr=a,stretch=x,ema_gap=y,bar=str(df.index[-1]))
+    bias,evidence=match_stretch(r,x,y,threshold,stretch,gap,filters,logic)
+    return dict(stretch_evidence=evidence,active_filters=list(filters),filter_logic=logic,bias=bias,spot=p,ema13=e,ema50=f,rsidiff90=r,atr=a,stretch=x,ema_gap=y,bar=str(df.index[-1]))
 
 
 def positioning(con,symbol,expiry,spot,lookback=5):
