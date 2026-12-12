@@ -21,7 +21,7 @@
 </head>
 <body><main class="shell">
   <section class="title"><div><h1>⚡ GEX Analysis</h1><div class="sub">GEX by strike from saved open interest. Intraday mode recalculates gamma using live spot and option IV, and uses live option volume.</div></div><div id="status" class="note">Loading symbols…</div></section>
-  <section class="card"><div class="toolbar">
+  <div class="views" style="margin-top:12px"><button id="gex-tab" class="view active">Gamma / OI</button><button id="flow-tab" class="view">Delta Flow · 0DTE</button></div><div id="gex-panel"><section class="card"><div class="toolbar">
     <label class="field">Symbol<select id="symbol"></select></label>
     <label class="field">Expiration<select id="expiration"><option value="all">All expirations</option></select></label>
     <label class="field"><span id="strikes-label">Strikes per side of spot</span><input id="strikes" type="number" value="10" min="1" max="60"></label>
@@ -43,7 +43,7 @@
     <div><h3>Absolute Gamma</h3><p>Call plus put gamma. This shows where the total hedging sensitivity is concentrated, regardless of direction. The largest strike is a useful pin/reference level, especially close to expiration.</p></div>
     <div><h3>OI Change</h3><p>Change versus the previous saved snapshot. It is not a live OI feed: published open interest is typically updated once per session. Positive change is blue; negative change is red.</p></div>
   </section>
-</main>
+</div><section id="flow-panel" class="card hidden"><h2>Delta Flow &amp; Estimated Hedging Pressure</h2><div class="toolbar"><label class="field">Symbol<select id="df-symbol"><option>SPY</option><option>QQQ</option><option>IWM</option><option>SPX</option></select></label><label class="field">Interval<select id="df-interval"><option>1</option><option selected>2</option><option>5</option><option>15</option><option>30</option></select></label><label class="field">Strikes per side<input id="df-width" type="number" min="1" max="20" value="10"></label><button id="df-start">Start collection</button><button id="df-stop">Stop collection</button></div><p class="note" id="df-status">Collection disabled until explicitly started.</p><div id="df-chart" style="height:520px"></div><p class="note">Partial ATM coverage from activation; not actual dealer inventory. EMA warmup begins at activation. Corrections are not reconciled; prototype only.</p></section></main>
 <script>
 (function(){
   var state={view:'net',data:null,timer:null};
@@ -76,5 +76,27 @@
   $('symbol').addEventListener('change',function(){loadExpirations().catch(function(e){status(e.message,'error');});});
   $('load').addEventListener('click',run);$('mode').addEventListener('change',function(){if($('mode').value==='intraday'&&$('expiration').value==='all'&&$('expiration').options.length>1)$('expiration').selectedIndex=1;syncTimer();run();});$('refresh-minutes').addEventListener('change',syncTimer);
   document.querySelectorAll('[data-view]').forEach(function(b){b.addEventListener('click',function(){state.view=b.dataset.view;document.querySelectorAll('[data-view]').forEach(function(x){x.classList.toggle('active',x===b);});render();});});setOiDefaults();loadSymbols();
+})();
+</script><script>
+(function(){
+ const $=id=>document.getElementById(id);let timer=null,busy=false;
+ async function refresh(action){
+ if(busy)return;busy=true;
+ try{
+ const symbol=$('df-symbol').value,interval=$('df-interval').value;
+ const url='/gex-analysis/api/delta-flow?symbol='+encodeURIComponent(symbol)+'&interval='+interval+'&width='+$('df-width').value;
+ const res=await fetch(url,action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}:{});
+ const d=await res.json();if(!res.ok)throw Error(d.error||res.status);
+ if(symbol!==$('df-symbol').value||interval!==$('df-interval').value)return;
+ $('df-status').textContent=[d.status,d.coverage,d.contracts==null?'':d.contracts+' contracts',d.seen?Math.round(100*d.classified/d.seen)+'% classified':'No classified coverage yet',d.stale?'Stale / awaiting prints':'',d.corrections?'Corrections observed; totals provisional':'',d.error||''].filter(Boolean).join(' · ');
+ const rows=d.rows||[],x=rows.map(r=>r.time.slice(11,19));
+ const traces=[['price','Price','#e5e7eb'],['ema13','EMA13','#eab308'],['ema50','EMA50','#a78bfa'],['call','Call delta','#22c55e'],['put','Put delta','#38bdf8']].map(([key,name,color])=>({x,y:rows.map(r=>r[key]),name,type:'scatter',mode:'lines',connectgaps:false,yaxis:['call','put'].includes(key)?'y2':'y',line:{color,width:2}}));
+ Plotly.react('df-chart',traces,{paper_bgcolor:'transparent',plot_bgcolor:'transparent',font:{color:'#cbd5e1'},margin:{l:65,r:75,t:25,b:60},xaxis:{title:'Time ET',type:'category'},yaxis:{title:'Price'},yaxis2:{title:'Signed delta notional ($)',overlaying:'y',side:'right',tickformat:'~s',zeroline:true},legend:{orientation:'h'},uirevision:symbol+interval},{responsive:true});
+ }catch(e){$('df-status').textContent=e.message;}finally{busy=false;}
+ }
+ function tab(flow){$('gex-panel').classList.toggle('hidden',flow);$('flow-panel').classList.toggle('hidden',!flow);$('gex-tab').classList.toggle('active',!flow);$('flow-tab').classList.toggle('active',flow);clearInterval(timer);if(flow){refresh();timer=setInterval(()=>refresh(),2000);}}
+ $('gex-tab').onclick=()=>tab(false);$('flow-tab').onclick=()=>tab(true);
+ $('df-start').onclick=()=>refresh('start');$('df-stop').onclick=()=>refresh('stop');
+ $('df-symbol').onchange=()=>refresh();$('df-interval').onchange=()=>refresh();
 })();
 </script></body></html>
