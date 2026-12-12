@@ -388,6 +388,8 @@ def create_app():
         app.register_blueprint(trade_opp_bp)
         from .scanners.mrt_scanner import mrt_bp
         app.register_blueprint(mrt_bp)
+        from .scanners.tct_scanner import tct_bp
+        app.register_blueprint(tct_bp)
         print("[app] Trade Opportunity Scanner registered at /trade-scanner")
     except Exception as e:
         print(f"[app] WARNING: trade_opportunity_scanner not loaded — {e}")
