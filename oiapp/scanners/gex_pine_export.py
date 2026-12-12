@@ -637,6 +637,8 @@ def _market_overview_row(symbol):
 @gex_pine_bp.route("/market-overview/")
 def gex_market_overview():
     """In-app SPY/QQQ/IWM overview. All work is performed at request time."""
+    if request.args.get("format") != "json":
+        return render_template_string(_MARKET_OVERVIEW_TEMPLATE)
     results, errors = [], []
     for symbol in _MARKET_OVERVIEW_SYMBOLS:
         try:
@@ -678,6 +680,48 @@ _MARKET_OVERVIEW_TEMPLATE = """<!doctype html>
 <style>
 body{background:#0b1120;color:#e5e7eb;font:14px system-ui;margin:24px}.top{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.controls{display:flex;gap:6px}.controls button{background:#1f2937}.controls button.active{background:#2563eb}.grid{display:grid;grid-template-columns:repeat(3,minmax(320px,1fr));gap:16px;margin-top:18px}.card{background:#111827;border:1px solid #263349;border-radius:10px;padding:16px}.good{color:#60a5fa}.bad{color:#f87171}.muted{color:#9ca3af}.metric{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid #1f2937}button{background:#2563eb;color:white;border:0;border-radius:6px;padding:9px 14px;cursor:pointer}.gamma{position:relative;width:100%;height:260px;margin-top:14px;background:#0b1018;border-radius:7px;overflow:hidden}.gamma-bar{position:absolute;min-height:1px;border-radius:2px 2px 0 0}.gamma-zero{position:absolute;left:4%;right:4%;height:1px;background:#334155}.gamma-spotline{position:absolute;top:24px;bottom:22px;width:2px;background:repeating-linear-gradient(to bottom,#60a5fa 0,#60a5fa 5px,transparent 5px,transparent 9px)}.gamma-title{position:absolute;top:7px;left:12px;font-size:12px}.gamma-label{position:absolute;bottom:7px;color:#94a3b8}.gamma-label.left{left:12px}.gamma-label.right{right:12px}.gamma-label.spot{top:28px;right:12px;bottom:auto;color:#60a5fa}.axis{stroke:#334155;stroke-width:1}.spot{stroke:#60a5fa;stroke-width:2;stroke-dasharray:4 3}.label{fill:#94a3b8;font-size:10px}.chart-title{fill:#e5e7eb;font-size:12px;font-weight:600}.clock{margin-top:12px;padding:10px;border-left:3px solid #60a5fa;background:#101a2b;border-radius:5px}.clock p{margin:6px 0}.trade-commentary{margin-top:10px;padding:9px;border-left:3px solid #fbbf24;background:#1f1a0c;border-radius:4px}.trade-commentary p{margin:5px 0}.flow{margin-top:12px;padding:10px;border-left:3px solid #a78bfa;background:#121827;border-radius:5px}.flow p{margin:6px 0}
 </style>
-<div class=top><h2>GEX Market Overview</h2><button id=refresh>Refresh live view</button><a id=apiDebug target=_blank href="/gex/market-overview?format=json" class=muted>Open API debug</a><label class=muted>Auto refresh <select id=interval><option value=0>Off</option><option value=60>1 minute</option><option value=300>5 minutes</option><option value=900>15 minutes</option></select></label><div class=controls><button data-mode=net class=active>Net gamma</button><button data-mode=absolute>Absolute gamma</button><button data-mode=split>Put / call gamma</button></div><span class=muted id=status>Live 0DTE GEX + tomorrow-expiry flow</span></div><p id=diagnostic class=muted>Diagnostics v20260930.4: page loaded; waiting for browser script.</p><div id=grid class=grid><p class=muted>Loading GEX cards…</p></div>
-<script src="/gex/market-overview.js?v=20260930.5"></script>"""
+<style>.hidden{display:none!important}.toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap}.field{display:flex;flex-direction:column;gap:4px}.note{color:#9ca3af;font-size:12px}select,input{background:#111827;color:#e5e7eb;border:1px solid #334155;padding:7px;border-radius:5px}</style>
+<div class=controls><button id=gex-tab class=active>Market Overview</button><button id=flow-tab>Delta Flow · 0DTE</button></div><div id=gex-panel><div class=top><h2>GEX Market Overview</h2><button id=refresh>Refresh live view</button><a id=apiDebug target=_blank href="/gex/market-overview?format=json" class=muted>Open API debug</a><label class=muted>Auto refresh <select id=interval><option value=0>Off</option><option value=60>1 minute</option><option value=300>5 minutes</option><option value=900>15 minutes</option></select></label><div class=controls><button data-mode=net class=active>Net gamma</button><button data-mode=absolute>Absolute gamma</button><button data-mode=split>Put / call gamma</button></div><span class=muted id=status>Live 0DTE GEX + tomorrow-expiry flow</span></div><p id=diagnostic class=muted>Diagnostics v20260930.4: page loaded; waiting for browser script.</p><div id=grid class=grid><p class=muted>Loading GEX cards…</p></div>
+</div><section id="flow-panel" class="card hidden"><h2>Delta Flow &amp; Estimated Hedging Pressure</h2><div class="toolbar"><label class="field">Symbol<select id="df-symbol"><option>SPY</option><option>QQQ</option><option>IWM</option><option>SPX</option></select></label><label class="field">Interval<select id="df-interval"><option>1</option><option selected>2</option><option>5</option><option>15</option><option>30</option></select></label><label class="field">Strikes per side<input id="df-width" type="number" min="1" max="20" value="10"></label><label class="field">Refresh every<select id="df-refresh"><option value="0">Off</option><option value="2">2 sec</option><option value="5">5 sec</option><option value="10">10 sec</option><option value="15">15 sec</option><option value="30">30 sec</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label><button id="df-manual">Refresh now</button></div><p class="note" id="df-status">Collection disabled until explicitly started.</p><div id="df-analytics" class="note"></div><div id="df-chart" style="height:520px"></div><p class="note">Partial ATM coverage from activation; not actual dealer inventory. EMAs require 500 native completed candles. Corrections are not reconciled; prototype only.</p></section>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script><script src="/gex/market-overview.js?v=20261211.1"></script><script src="/gex/delta-flow.js?v=20261211.1"></script>"""
 
+
+
+@gex_pine_bp.route("/delta-flow.js")
+def delta_flow_script():
+    return Response(_DELTA_FLOW_SCRIPT, mimetype="application/javascript", headers={"Cache-Control": "no-store"})
+
+
+_DELTA_FLOW_SCRIPT = r"""
+(function(){
+ const $=id=>document.getElementById(id);let timer=null,busy=false,active=false,chain=Promise.resolve();
+ async function refresh(action){
+ if(busy&&!action)return;while(busy)await new Promise(r=>setTimeout(r,50));busy=true;
+ try{
+ const symbol=$('df-symbol').value,interval=$('df-interval').value;
+ const url='/gex-analysis/api/delta-flow?symbol='+encodeURIComponent(symbol)+'&interval='+interval+'&width='+$('df-width').value;
+ const res=await fetch(url,action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}:{});
+ const d=await res.json();if(!res.ok)throw Error(d.error||res.status);if(action==='start')active=true;if(action==='stop')active=false;
+ if(symbol!==$('df-symbol').value||interval!==$('df-interval').value)return;
+ $('df-status').textContent=[d.status,d.coverage,d.contracts==null?'':d.contracts+' contracts',d.seen?Math.round(100*d.classified/d.seen)+'% classified':'No classified coverage yet',d.stale?'Stale / awaiting prints':'',d.corrections?'Corrections observed; totals provisional':'',d.ema_status||'',d.gap?'Collection gap; flow incomplete':'',d.error||''].filter(Boolean).join(' · ');
+ $('df-analytics').textContent=[d.regime||'',...(d.momentum||[]).map(m=>m.minutes+'m net: '+(m.net==null?'—':Math.round(m.net).toLocaleString())),d.divergence?'Divergence: '+d.divergence.kind+' at '+d.divergence.detected:'',d.archive_error||''].filter(Boolean).join(' · ');
+ const rows=d.rows||[],x=rows.map(r=>r.time.slice(11,19));
+ const traces=[['price','Price','#e5e7eb'],['ema13','EMA13','#eab308'],['ema50','EMA50','#a78bfa'],['call','Call delta','#22c55e'],['put','Put delta','#38bdf8'],['net','Combined delta','#a78bfa']].map(([key,name,color])=>({x,y:rows.map(r=>key==='net'?(r.call==null||r.put==null?null:r.call+r.put):r[key]),name,visible:key==='net'?'legendonly':true,type:'scatter',mode:'lines',connectgaps:false,yaxis:['call','put','net'].includes(key)?'y2':'y',line:{color,width:2}}));
+ Plotly.react('df-chart',traces,{paper_bgcolor:'transparent',plot_bgcolor:'transparent',font:{color:'#cbd5e1'},margin:{l:65,r:75,t:25,b:60},xaxis:{title:'Time ET',type:'category'},yaxis:{title:'Price'},yaxis2:{title:'Signed delta notional ($)',overlaying:'y',side:'right',tickformat:'~s',zeroline:true},legend:{orientation:'h'},uirevision:symbol+interval},{responsive:true});
+ }catch(e){$('df-status').textContent=e.message;return false;}finally{busy=false;}
+ }
+ function enqueue(fn){chain=chain.then(fn,fn);return chain;}
+ function sync(restart=false){clearInterval(timer);timer=null;return enqueue(async()=>{
+ const seconds=Number($('df-refresh').value);
+ if(active&&(!seconds||restart)){await refresh('stop');}
+ if(seconds&&!active){await refresh('start');}
+ if(seconds)timer=setInterval(()=>{if(!busy)refresh();},seconds*1000);
+ else await refresh();
+ });}
+ function tab(flow){$('gex-panel').classList.toggle('hidden',flow);$('flow-panel').classList.toggle('hidden',!flow);$('gex-tab').classList.toggle('active',!flow);$('flow-tab').classList.toggle('active',flow);if(!flow)$('df-refresh').value='0';sync();}
+ $('gex-tab').onclick=()=>tab(false);$('flow-tab').onclick=()=>tab(true);
+ $('df-refresh').onchange=()=>sync();$('df-manual').onclick=()=>enqueue(()=>refresh());
+ $('df-symbol').onchange=()=>sync(true);$('df-width').onchange=()=>sync(true);$('df-interval').onchange=()=>enqueue(()=>refresh());
+ window.addEventListener('pagehide',()=>{if(active)fetch('/gex-analysis/api/delta-flow?symbol='+encodeURIComponent($('df-symbol').value),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'stop'}),keepalive:true});});
+})();
+"""
