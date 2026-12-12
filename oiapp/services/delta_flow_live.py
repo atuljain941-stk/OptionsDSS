@@ -10,6 +10,8 @@ from collections import defaultdict
 from .delta_flow import ET, number, classify, signed_delta, ema
 from .tastytrade_feed import feed
 from .delta_flow_history import analytics
+from .forward_flow_archive import save, summary
+from ..config import DB_PATH
 from .next_session_flow import resolve_expiry, gamma_notional, strike_update, summarize
 
 LOCK = threading.RLock()
@@ -36,7 +38,7 @@ def start(symbol, width, mode='today', window=900, selection='next'):
         expiry = resolve_expiry(now.date(), selection) if mode == "next" else now.date().isoformat()
         state = {"expiry":expiry, "mode":mode, "window":window, "strike_rows":{}, "gamma_bars":{}, "status": "connecting", "started": time.time(), "day": now.date().isoformat(),
                  "contracts": 0, "seen": 0, "classified": 0, "missing": 0,
-                 "corrections": 0, "last": None, "bars": {}, "error": None}
+                 "diagnostics":{}, "corrections": 0, "last": None, "bars": {}, "error": None}
         previous = STATE.get((symbol,mode,selection if mode=="next" else "today"))
         if previous and previous["day"] == state["day"] and previous["expiry"] == expiry and previous.get("width") == width and previous.get("window") == window:
             state = {**previous, "status":"connecting", "error":None, "gap":True}
@@ -86,6 +88,9 @@ async def collect(symbol, width, state):
             async def greek_loop():
                 while True:
                     g = await stream.get_event(Greeks)
+                    with LOCK:
+                        state["diagnostics"]["greeks"] = state["diagnostics"].get("greeks",0)+1
+                        state["diagnostics"]["greek_fields"] = sorted(getattr(type(g),"model_fields",{}))
                     t = stamp(g)
                     if t and g.event_symbol in meta:
                         old = greeks.get(g.event_symbol)
@@ -95,9 +100,16 @@ async def collect(symbol, width, state):
                 nonlocal underlying
                 while True:
                     e = await stream.get_event(TimeAndSale)
+                    with LOCK:
+                        state["diagnostics"]["tape"] = state["diagnostics"].get("tape",0)+1
+                        state["diagnostics"]["tape_fields"] = sorted(getattr(type(e),"model_fields",{}))
                     t = stamp(e)
                     name = e.event_symbol
-                    if not t or datetime.fromtimestamp(t, ET).date().isoformat() != state["day"] or t < state["activation"]:
+                    if not t:
+                        with LOCK:
+                            state["diagnostics"]["missing_timestamp"] = state["diagnostics"].get("missing_timestamp",0)+1
+                        continue
+                    if datetime.fromtimestamp(t, ET).date().isoformat() != state["day"] or t < state["activation"]:
                         continue
                     dt = datetime.fromtimestamp(t, ET)
                     if not (state["window"] if state["mode"]=="next" else 570) <= dt.hour*60+dt.minute < 960:
@@ -113,6 +125,8 @@ async def collect(symbol, width, state):
                     if name == symbol:
                         if p and (underlying is None or t >= underlying[0]):
                             underlying = (t, p)
+                            with LOCK:
+                                state["diagnostics"]["underlying_ticks"] = state["diagnostics"].get("underlying_ticks",0)+1
                             with LOCK:
                                 state["bars"].setdefault(int(t//60)*60, [None,0.,0.])[0] = p
                         continue
@@ -176,6 +190,13 @@ async def collect(symbol, width, state):
     finally:
         with LOCK:
             state["status"] = "error" if state["error"] else "stopped"
+            archived = summarize(state["strike_rows"])
+        if state["mode"]=="next" and archived:
+            try:
+                await asyncio.to_thread(save, DB_PATH, symbol, state, archived)
+            except Exception:
+                with LOCK:
+                    state["archive_error"]="Forward snapshot write failed"
 
 
 def stop():
@@ -191,6 +212,9 @@ def snapshot(symbol, interval, mode="today", selection="next"):
             return {"status":"not_started", "rows":[], "coverage":"No collection"}
         result = {k:v for k,v in s.items() if k not in ("bars","strike_rows","gamma_bars")}
         result["strikes"] = summarize(s["strike_rows"]) if mode=="next" else []
+        if mode=="next":
+            result["positioning"] = summary(result["strikes"],s)
+            result["matrix"] = [{"expiry":v["expiry"],"day":v["day"],"window":v["window"],"status":v["status"],**summary(summarize(v["strike_rows"]),v)} for k,v in STATE.items() if k[0]==symbol and k[1]=="next" and v["day"]==s["day"]]
         gamma_bars = {t:list(v) for t,v in s["gamma_bars"].items()}
         bars = sorted((t, list(v)) for t,v in s["bars"].items())
     grouped = {}
