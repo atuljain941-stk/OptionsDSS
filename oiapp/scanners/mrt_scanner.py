@@ -45,8 +45,12 @@ def scan():
         dte=(expiry-today).days
         if not 1<=dte<=45: raise ValueError("Select exact expiration 1–45 calendar days ahead")
         threshold=float(body.get("rsi",20)); stretch=float(body.get("stretch",2)); gap=float(body.get("gap",1.5))
+        filters=body.get("stretch_filters",["rsi","close","gap"])
+        logic=body.get("stretch_logic","all")
+        if not isinstance(filters,list) or not filters or any(k not in ("rsi","close","gap") for k in filters) or logic not in ("all","any"):
+            raise ValueError("Select at least one valid stretch filter")
         pop=float(body.get("pop",65))/100; rr=float(body.get("rr",1))
-        if not (0<threshold<=100 and 0<stretch<=20 and 0<=gap<=20 and 0<pop<1 and 0<rr<=10):
+        if not (0<threshold<=100 and 0<stretch<=20 and 0<gap<=20 and 0<pop<1 and 0<rr<=10):
             raise ValueError("Invalid thresholds")
         earnings_days=int(body.get("earnings_days",30))
         if not 0<=earnings_days<=90: raise ValueError("Invalid earnings buffer")
@@ -56,11 +60,11 @@ def scan():
             candidates=[]; skipped=[]
             for symbol in symbols:
                 try:
-                    t=technical(history(symbol,tf),tf,threshold,stretch,gap)
+                    t=technical(history(symbol,tf),tf,threshold,stretch,gap,filters,logic)
                     if not t: skipped.append(dict(symbol=symbol,reason="Insufficient cached indicator history"));continue
                     if t["bias"]: candidates.append(dict(symbol=symbol,**t))
                 except Exception as exc: skipped.append(dict(symbol=symbol,reason=type(exc).__name__))
-            candidates.sort(key=lambda r:abs(r["stretch"]),reverse=True)
+            candidates.sort(key=lambda r:max(abs(r[k])/limit for f,k,limit in (("rsi","rsidiff90",threshold),("close","stretch",stretch),("gap","ema_gap",gap)) if f in filters and r[k] is not None),reverse=True)
             results=[]
             for t in candidates[:15]:
                 try:
@@ -139,12 +143,13 @@ function node(tag,text,parent){const n=document.createElement(tag);n.textContent
 function fmt(v){return v==null?'—':typeof v==='number'?Number(v.toFixed(3)).toLocaleString():String(v);}
 fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w=>{const o=node('option',w.name,form.elements.watchlist);o.value=w.id;})).catch(e=>statusEl.textContent=e.message);
 form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
-const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),validate_live:form.elements.validate_live.checked})});
+const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll("[name=stretch_filter]:checked")].map(e=>e.value),validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
 statusEl.textContent=d.scanned+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable';
 for(const x of d.results){const a=node('article','',root);node('h2',x.symbol+' · '+x.bias+' · '+x.status,a);node('p',x.reason||'',a);
 node('p',['spot','rsidiff90','stretch','ema_gap','ema13','ema50','bar','expiry','entry','stop','tp1','tp2','underlying_rr','entry_confirmed','flow'].map(k=>k+': '+fmt(x[k])).join(' | '),a);
 if(x.live_validation||x.live_error)node('pre',JSON.stringify(x.live_validation||x.live_error,null,2),a);
+node('p','Stretch filters: '+(x.active_filters||[]).join(', ')+' / '+x.filter_logic+' · '+JSON.stringify(x.stretch_evidence),a);
 if(x.earnings)node('p','Earnings: '+x.earnings.status+' '+(x.earnings.date||''),a);if(x.confluence)node('p','Confluence '+x.confluence.score+'/100 · '+JSON.stringify(x.confluence.components),a);
 if(x.positioning)node('p',Object.entries(x.positioning).map(([k,v])=>k+': '+fmt(v)).join(' | '),a);
 if(x.trades?.length){const t=node('table','',a),keys=['strategy','short','long','credit','pop','rr','max_profit','max_loss','breakeven','quote_date','live_credit'];const h=node('tr','',t);keys.forEach(k=>node('th',k,h));x.trades.forEach(v=>{const tr=node('tr','',t);keys.forEach(k=>node('td',k==='pop'?fmt(v[k]*100)+'%':fmt(v[k]),tr));});}
