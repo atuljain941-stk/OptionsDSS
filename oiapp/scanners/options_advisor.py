@@ -11,7 +11,7 @@ from ..services.delta_flow import ET,number
 from ..services.mrt_engine import positioning,verticals
 from ..services.mrt_quality import earnings_gate
 from ..services.tct_engine import targets
-from ..services.advisor_corridor import corridor,condors
+from ..services.advisor_corridor import corridor,condors,wall_weights
 
 advisor_bp=Blueprint("options_advisor",__name__,url_prefix="/options-advisor")
 LOCK=threading.Lock()
@@ -75,7 +75,8 @@ def analyze():
                 try:
                     p=positioning(con,symbol,expiry,spot,lookback)
                     if not p:item["reason"]="No saved positioning snapshot";continue
-                    item["corridor"]=corridor(p["rows"],spot,atr)
+                    item["corridor"]=corridor(p["rows"],spot,atr,item["dte"])
+                    item["wall_weights"]=wall_weights(item["dte"])
                     item["walls"]={k:v for k,v in p.items() if k!="rows"}
                     item["oi"]={k:sorted([r for r in p["rows"] if r["kind"]==k],key=lambda r:r["oi"],reverse=True)[:3] for k in ("c","p")}
                     from ..services.advisor_migration import migration
