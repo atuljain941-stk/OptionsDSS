@@ -123,3 +123,50 @@ def daily_oi_rows(raw, symbols, cutoff, compute=False):
     finally:
         if cache:
             cache.close()
+
+
+def daily_iv_observations(raw, symbols, cutoff, calculate, compute=False):
+    """Cache independent IV observations; rank is derived from the requested window."""
+    cache = None
+    try:
+        identity = raw.execute("SELECT id FROM analytics_source_identity LIMIT 1").fetchone()
+        raw.execute("SELECT revision FROM analytics_oi_date_revision LIMIT 1")
+        if not identity:
+            return None
+        cols = {r[1] for r in raw.execute("PRAGMA table_info(options)")}
+        underlying = "underlying" if "underlying" in cols else "NULL AS underlying"
+        cache = connect() if compute else (sqlite3.connect(str(CACHE_PATH), timeout=2) if CACHE_PATH.exists() else None)
+        out = {}
+        for sym in symbols:
+            dates = raw.execute("""SELECT DISTINCT date FROM options
+                WHERE symbol=? AND date>=? AND iv>0 ORDER BY date""", (sym,cutoff)).fetchall()
+            # Legacy timestamp-shaped dates need the original grouped calculation.
+            if any(len(r[0]) != 10 for r in dates):
+                return None
+            pairs = []
+            for (dt,) in dates:
+                row = raw.execute("SELECT revision FROM analytics_oi_date_revision WHERE symbol=? AND date=?", (sym,dt)).fetchone()
+                revision = row[0] if row else 0
+                source = identity[0] + ":" + str(revision)
+                hit = cache.execute("SELECT payload FROM summaries WHERE kind='iv_date' AND symbol=? AND cutoff=? AND version=? AND source=?", (sym,dt,VERSION,source)).fetchone() if cache else None
+                if hit:
+                    value = json.loads(hit[0])
+                else:
+                    rows = raw.execute(f"""SELECT symbol,date,LOWER(type) AS type,strike,iv,oi,{underlying}
+                        FROM options WHERE symbol=? AND date=? AND iv>0 ORDER BY strike""", (sym,dt)).fetchall()
+                    value = calculate(rows)
+                    if compute:
+                        current = raw.execute("SELECT revision FROM analytics_oi_date_revision WHERE symbol=? AND date=?", (sym,dt)).fetchone()
+                        if (current[0] if current else 0) == revision:
+                            cache.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)", ("iv_date",sym,dt,VERSION,source,json.dumps(value,allow_nan=False)))
+                if value is not None:
+                    pairs.append((dt,value))
+            out[sym] = pairs
+        if compute:
+            cache.commit()
+        return out
+    except (sqlite3.Error, ValueError, TypeError):
+        return None
+    finally:
+        if cache is not None:
+            cache.close()
