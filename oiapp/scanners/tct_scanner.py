@@ -19,9 +19,15 @@ def connection():
     return sqlite3.connect(Path(DB_PATH).resolve().as_uri()+"?mode=ro",uri=True,timeout=2)
 
 def history(symbol,tf):
-    from .scanner_builder import _price_cache_daily_history,_history_from_local_intraday
+    from .scanner_builder import _price_cache_daily_history,_market_bars_daily_history,_history_from_local_intraday
     from ..services.mrt_bars import completed
     raw=_price_cache_daily_history(symbol) if tf in ("1d","1w") else _history_from_local_intraday(symbol,"1h")
+    if tf in ("1d","1w") and (raw is None or len(raw)<515 or tf=="1w"):
+        longer=_market_bars_daily_history(symbol)
+        if longer is not None and not longer.empty:
+            import pandas as pd
+            raw=longer if raw is None or raw.empty else pd.concat([longer,raw]).sort_index(kind="stable")
+            raw=raw.loc[~raw.index.duplicated(keep="last")]
     if raw is not None and not raw.empty:
         # Do not silently score likely split discontinuities without verified adjustment.
         ratios=raw["Open"]/raw["Close"].shift(1)
@@ -54,6 +60,9 @@ def scan():
             raise ValueError("Unsupported cached timeframe")
         expiry=date.fromisoformat(body["expiry"])
         today=datetime.now(ET).date()
+        from ..services.mrt_bars import schedule_for
+        if expiry.isoformat() not in schedule_for(today.year,expiry.isoformat()).index.strftime("%Y-%m-%d"):
+            raise ValueError("Selected expiration is not an exchange trading day; choose a listed expiry")
         dte=(expiry-today).days
         if not 1<=dte<=45: raise ValueError("Select exact expiration 1–45 calendar days ahead")
         cfg={k:float(body.get(k,v)) for k,v in dict(gap_min=.75,gap_max=3,stretch_max=1,rsi_min=5,rsi_max=20,tolerance=.3,bounce=.5,respect=75,room=1.5).items()}
@@ -71,10 +80,11 @@ def scan():
             if tf in ('1d','1w'):_bulk_preload_daily_history(symbols)
             else:_bulk_preload_intraday_history(symbols)
             timings['preload']=round(time.monotonic()-started,3)
-            candidates=[]; skipped=[]
+            candidates=[]; skipped=[]; processed=0
             for symbol in symbols:
-                if time.monotonic()>=deadline:
+                if time.monotonic()>=deadline-25:
                     timed_out=True;break
+                processed+=1
                 try:
                     frame=history(symbol,tf)
                     t=technical(frame,tf,cfg)
@@ -88,7 +98,10 @@ def scan():
             results=[]
             for t in candidates[:15]:
                 if time.monotonic()>=deadline:
-                    timed_out=True;break
+                    timed_out=True
+                    t.update(status="Technical candidate",reason="Options analysis deferred: time budget",trades=[])
+                    results.append(t)
+                    continue
                 try:
                     analyze(con,t,expiry.isoformat(),dte,entry_tf,pop,rr,today,earnings_days,cfg)
                 except Exception as exc:
@@ -113,7 +126,7 @@ def scan():
             except Exception as exc:
                 for r in results:r["live_error"]=type(exc).__name__
         results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
-        return jsonify(partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=len(symbols),shortlisted=len(candidates),analyzed=len(results),
+        return jsonify(partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=len(symbols),shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated TCT probability.")
     except (ValueError,KeyError,TypeError) as exc:
         return jsonify(error=str(exc)),400
@@ -175,7 +188,7 @@ fetch('/tct-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w
 form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
 const r=await fetch('/tct-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),use_rsi:form.elements.use_rsi.checked,validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
-statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.scanned+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
+statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.scanned+'/'+d.watchlist_size+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
 for(const x of d.results){const a=node('article','',root);node('h2',x.symbol+' · '+x.bias+' · '+x.status,a);node('p',x.reason||'',a);
 node('p',['spot','rsidiff90','stretch','ema_gap','ema13','ema50','bar','expiry','entry','stop','tp1','tp2','underlying_rr','entry_confirmed','flow'].map(k=>k+': '+fmt(x[k])).join(' | '),a);
 if(x.live_validation||x.live_error)node('pre',JSON.stringify(x.live_validation||x.live_error,null,2),a);
