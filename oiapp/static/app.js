@@ -738,7 +738,7 @@ async function initDashboard() {
   uc(symEl);
 
   await _dashLoad(currentSymbol);
-  setTimeout(_loadDashFutures, 350);
+  if (document.getElementById("pos-futures")?.open) setTimeout(_loadDashFutures, 350);
 
   symEl.addEventListener('change', async()=>{
     currentSymbol = symEl.value.trim().toUpperCase()||'SPY';
@@ -812,7 +812,7 @@ async function _dashLoad(symbol) {
     expEl.innerHTML = '<option value="">No data — run Scheduler first</option>';
     currentExpiration = null;
     _updateSpotBadge(symbol);
-    loadHistory(symbol);
+    if(document.getElementById("pos-price")?.open) loadHistory(symbol);
     return;
   }
 
@@ -828,7 +828,7 @@ async function _dashLoad(symbol) {
   if (want) delete expEl.dataset.preselect;
 
   _updateSpotBadge(symbol);
-  loadHistory(symbol);
+  if(document.getElementById("pos-price")?.open) loadHistory(symbol);
   await dashRefresh();
 }
 
@@ -1040,7 +1040,8 @@ async function dashRefresh() {
   window.visibleStrikes=strikes;
   renderOIChart('options-chart',dashSym,currentExpiration,calls,puts,showOI,showVol,strikes);
   renderDeltaChart(dashSym,currentExpiration,strikes,deltaPayload);
-  _loadOiBuildupTrend();
+  window.loadPositioningWorkspace?.("dash-pos",{symbol:dashSym,expiries:[currentExpiration],strikes,spot:d.spot,latest:deltaPayload?.latest_date,prior:deltaPayload?.prev_date});
+  if(document.getElementById("oiBuildupTrendChart")?.closest("details")?.open) _loadOiBuildupTrend();
 }
 
 function renderOIChart(id, symbol, expiry, calls, puts, showOI, showVol, strikes) {
@@ -1447,12 +1448,12 @@ async function initAggregateTab() {
     const side=+document.getElementById('agg-strikes').value||10;
     await Promise.all([
       loadAggChart(sym,exp,cnt),
-      loadOptionsAgg(sym,exp,side),
+      ...(document.getElementById("pos-single")?.open?[loadOptionsAgg(sym,exp,side)]:[]),
       _updateAggSpotBadge(sym),
-      loadPCRChart(sym),
+      ...(document.getElementById("pos-pcr")?.open?[loadPCRChart(sym)]:[]),
     ]);
     // Load cumulative futures OI after main data
-    setTimeout(_loadCumulativeOi, 200);
+    if(document.getElementById("pos-cumulative")?.open) setTimeout(_loadCumulativeOi, 200);
   };
 
   symEl.addEventListener('change',async()=>{
@@ -1515,6 +1516,7 @@ async function loadAggChart(sym,fromExp,count) {
   Plotly.newPlot('aggregate-chart',t,{...PL,barmode:'group',title:'Aggregate OI', shapes: aggSigShapes, annotations: aggNote ? [{text:`Dark bar = significant aggregate strike ΔOI${aggSigShapes.length ? ` (${aggSigShapes.length} strike${aggSigShapes.length===1?'':'s'})` : ''}`,xref:'paper',yref:'paper',x:0.5,y:1.08,showarrow:false,font:{size:10,color:'#94a3b8'}}] : []},PC);
   _bindAggPCRStrikeClick('aggregate-chart', sym);
   renderAggregateOIChangeChart(d, xs, count);
+  window.loadPositioningWorkspace?.("agg-pos",{symbol:sym,expiries:d.expirations||[],strikes:xs,spot:d.spot});
 }
 
 function renderAggregateOIChangeChart(d, xs, expiryCount) {
@@ -1576,7 +1578,7 @@ function _bindAggPCRStrikeClick(chartId, sym) {
     if (x == null || x === '') return;
     const n = Number(x);
     strikeEl.value = Number.isFinite(n) ? String(n) : String(x);
-    loadPCRChart(sym).catch(err => console.warn('[agg pcr strike click]', err));
+    if(document.getElementById('pos-pcr')?.open) loadPCRChart(sym).catch(err => console.warn('[agg pcr strike click]', err));
   });
 }
 
@@ -1992,6 +1994,32 @@ window._scannerLoadExpiries = _scannerLoadExpiries;
 
 let _oppData = [];
 
+async function loadOptionsScannerWatchlists() {
+  const sel = document.getElementById('options-scanner-watchlist');
+  if (!sel) return;
+  const previous = sel.dataset.loaded ? sel.value : (localStorage.getItem('optionsScannerWatchlist') || '');
+  const d = await api('/watchlists/');
+  if (!Array.isArray(d.watchlists)) throw new Error('Unable to load watchlists');
+  sel.replaceChildren(new Option('All symbols',''));
+  for (const w of d.watchlists) sel.add(new Option(w.name, String(w.id)));
+  if (previous && !Array.from(sel.options).some(o=>o.value===previous)) {
+    sel.add(new Option('Unavailable watchlist',previous));
+  }
+  sel.value = previous;
+  sel.dataset.loaded = '1';
+}
+window.loadOptionsScannerWatchlists = loadOptionsScannerWatchlists;
+async function optionsScannerScope() {
+  const sel = document.getElementById('options-scanner-watchlist');
+  if (sel && !sel.dataset.loaded) await loadOptionsScannerWatchlists();
+  const params = new URLSearchParams();
+  if (sel?.value) params.set('watchlist_id',sel.value);
+  const sector = document.getElementById('scanner-sector-filter')?.value;
+  if (sector) params.set('sector',sector);
+  return params.toString();
+}
+document.addEventListener('DOMContentLoaded',()=>loadOptionsScannerWatchlists().catch(console.warn));
+
 async function runOpportunityScanner() {
   const minDte = document.getElementById('opp_min_dte')?.value || 21;
   const maxDte = document.getElementById('opp_max_dte')?.value || 60;
@@ -2000,14 +2028,16 @@ async function runOpportunityScanner() {
   const resEl  = document.getElementById('opp-results');
   const tblEl  = document.getElementById('opp-table');
 
-  if (statEl) statEl.innerHTML = `<span style="color:var(--accent)">⏳ Scanning all symbols (max ${maxDte}DTE, $${wing} wide)… this may take 30-60s</span>`;
+  if (statEl) statEl.innerHTML = `<span style="color:var(--accent)">⏳ Scanning selected universe (max ${maxDte}DTE, $${wing} wide)… this may take 30-60s</span>`;
   if (resEl)  resEl.style.display = 'none';
   if (tblEl)  tblEl.innerHTML = '';
   document.getElementById('scanner-results').innerHTML = '';
 
   try {
     const sectorF = document.getElementById('scanner-sector-filter')?.value || '';
-    const d = await api(`/api/scanner/opportunities?min_dte=${minDte}&max_dte=${maxDte}&wing=${wing}&sector=${sectorF}`);
+    const started = performance.now();
+    const scope = await optionsScannerScope();
+    const d = await api(`/api/scanner/opportunities?min_dte=${minDte}&max_dte=${maxDte}&wing=${wing}&${scope}`);
     _oppData = d.opportunities || [];
     const sum = d.summary || {};
 
@@ -2018,7 +2048,7 @@ async function runOpportunityScanner() {
     const rb      = sum.regime_breakdown || {};
 
     if (statEl) statEl.innerHTML = `
-      <span style="color:var(--green)">✅ ${found} opportunities across ${scanned} symbols</span>
+      <span style="color:var(--green)">✅ ${found} opportunities across ${scanned} symbols · ${((performance.now()-started)/1000).toFixed(1)}s</span>
       ${sum.errors?.length ? `<span style="color:var(--muted);margin-left:12px">| ${sum.errors.length} errors</span>` : ''}`;
 
     // Regime chips — use detail_breakdown from v5
@@ -2427,16 +2457,20 @@ async function runScanner(type) {
   else if (type==='trend_exhaustion') url=`/api/scanner/trend_exhaustion`;
   else { statEl.textContent='Unknown scanner'; return; }
   try {
+    const started = performance.now();
+    const scope = await optionsScannerScope();
+    if (scope) url += (url.includes("?")?"&":"?")+scope;
     let data=await api(url);
+    const meta = data;
     if (type === 'trend_exhaustion' && data && Array.isArray(data.results)) data = data.results;
     // apply expiry filter if set
-    if (filterExpiry && Array.isArray(data)) {
+    if (type !== "trend_exhaustion" && filterExpiry && Array.isArray(data)) {
       data=data.filter(r=>(r.expiry||r.expiration)===filterExpiry);
     }
     // always filter out past expiries
     if (Array.isArray(data)) data=data.filter(r=>{const e=r.expiry||r.expiration||''; return !e||e>=_TODAY;});
     _sd=Array.isArray(data)?data:[]; _sc=SCOLS[type]||[]; _sCol=null;
-    statEl.innerHTML=`✅ <b>${data.length}</b> result(s)&nbsp;<span class="c-muted" style="font-size:10px">Click headers to sort · type to filter</span>`;
+    statEl.innerHTML=`✅ <b>${data.length}</b> result(s) · ${((performance.now()-started)/1000).toFixed(1)}s ${meta.symbols_requested != null ? `· ${meta.symbols_processed}/${meta.symbols_requested} processed · ${meta.timed_out_symbols?.length || 0} timed out` : ""}&nbsp;<span class="c-muted" style="font-size:10px">Click headers to sort · type to filter</span>`;
     _renderScanTbl();
   } catch(e){statEl.textContent='❌ '+e.message;}
 }
@@ -19192,4 +19226,16 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('[data-ps-ov], [data-ps-pane]').forEach(cb => {
     cb.addEventListener('change', () => { if (_psActiveChartRow) _psShowChart(_psActiveChartRow); });
   });
+});
+
+document.addEventListener('DOMContentLoaded',()=>{
+  const bind=(id,fn)=>document.getElementById(id)?.addEventListener('toggle',e=>{if(e.target.open) Promise.resolve().then(fn).catch(console.warn);});
+  const sym=()=>document.getElementById('agg-symbol').value.trim().toUpperCase();
+  bind('pos-legacy',()=>_loadOiBuildupTrend());
+  bind('pos-futures',()=>_loadDashFutures());
+  bind('pos-intel',()=>runOIIntelligence());
+  bind('pos-price',()=>loadHistory(document.getElementById('symbol-input').value.trim().toUpperCase()));
+  bind('pos-single',()=>loadOptionsAgg(sym(),document.getElementById('agg-expiration').value,+document.getElementById('agg-strikes').value||10));
+  bind('pos-pcr',()=>loadPCRChart(sym()));
+  bind('pos-cumulative',()=>_loadCumulativeOi());
 });

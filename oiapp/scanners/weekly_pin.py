@@ -65,11 +65,14 @@ def _get_next_monthly(today=None):
     return None
 
 
-def _scan_expiry(conn, expiry: str, window_pct: float = 5.0):
+def _scan_expiry(conn, expiry: str, window_pct: float = 5.0, selected_symbols=None):
     """Scan a single expiry and return pin candidates."""
     c = conn.cursor()
     c.execute(f"SELECT DISTINCT symbol FROM {TABLE} WHERE expiration=?", (expiry,))
     symbols = [r[0] for r in c.fetchall()]
+    if selected_symbols is not None:
+        allowed = set(selected_symbols)
+        symbols = [s for s in symbols if s in allowed]
     if not symbols:
         return []
 
@@ -166,16 +169,16 @@ def _scan_expiry(conn, expiry: str, window_pct: float = 5.0):
     return results
 
 
-def run_weekly_pin_scanner(window_pct=5.0, include_monthly=True):
+def run_weekly_pin_scanner(window_pct=5.0, include_monthly=True, symbols=None):
     conn = sqlite3.connect(DB_PATH)
 
     weekly_expiry  = _get_friday()
     monthly_expiry = _get_next_monthly()
 
-    weekly  = _scan_expiry(conn, weekly_expiry, window_pct)
+    weekly  = _scan_expiry(conn, weekly_expiry, window_pct, symbols)
     monthly = []
     if include_monthly and monthly_expiry and monthly_expiry != weekly_expiry:
-        monthly = _scan_expiry(conn, monthly_expiry, window_pct)
+        monthly = _scan_expiry(conn, monthly_expiry, window_pct, symbols)
 
     conn.close()
 

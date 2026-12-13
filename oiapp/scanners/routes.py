@@ -18,6 +18,30 @@ def _apply_sector_filter(symbols, sector):
 
 
 
+def selected_scan_symbols():
+    """None means unrestricted; an empty selection must never broaden a scan."""
+    from ..config import DB_PATH
+    from pathlib import Path
+    from flask import abort
+    raw = request.args.get("watchlist_id", "")
+    sector = (request.args.get("sector") or "").strip()
+    if not raw and not sector:
+        return None
+    try:
+        wl_id = int(raw) if raw else None
+    except ValueError:
+        abort(400, "Invalid watchlist")
+    con = sqlite3.connect(Path(DB_PATH).resolve().as_uri()+"?mode=ro", uri=True)
+    try:
+        if wl_id is not None:
+            symbols = [r[0] for r in con.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol", (wl_id,))]
+        else:
+            symbols = [r[0] for r in con.execute("SELECT DISTINCT symbol FROM symbols ORDER BY symbol")]
+    finally:
+        con.close()
+    return _apply_sector_filter(symbols, sector)
+
+
 scanner_bp   = Blueprint("scanner",      __name__, url_prefix="/api/scanner")
 sqlviewer_bp = Blueprint("sqlviewer_bp", __name__, url_prefix="/sqlviewer")
 
@@ -32,7 +56,7 @@ def api_large_oi():
     min_abs = request.args.get("min_abs",  1000, type=int)
     min_pct = request.args.get("min_pct",  15,   type=int)
     max_dte = request.args.get("max_dte",  60,   type=int)
-    data = run_large_oi_scanner(min_abs=min_abs, min_pct=min_pct, max_dte=max_dte)
+    data = run_large_oi_scanner(min_abs=min_abs, min_pct=min_pct, max_dte=max_dte, symbols=selected_scan_symbols())
     return jsonify(data)
 
 
@@ -41,14 +65,14 @@ def api_pcr_change():
     threshold  = request.args.get("threshold",  10,   type=int)
     max_dte    = request.args.get("max_dte",     60,   type=int)
     per_expiry = request.args.get("per_expiry", "true").lower() == "true"
-    data = run_pcr_scanner(threshold=threshold, max_dte=max_dte, per_expiry=per_expiry)
+    data = run_pcr_scanner(threshold=threshold, max_dte=max_dte, per_expiry=per_expiry, symbols=selected_scan_symbols())
     return jsonify(data)
 
 
 @scanner_bp.route("/weekly_pin", methods=["GET"])
 def api_weekly_pin():
     include_monthly = request.args.get("monthly", "true").lower() == "true"
-    data = run_weekly_pin_scanner(include_monthly=include_monthly)
+    data = run_weekly_pin_scanner(include_monthly=include_monthly, symbols=selected_scan_symbols())
     return jsonify(data)
 
 
@@ -144,7 +168,8 @@ def api_opportunities():
         min_dte=min_dte,
         max_dte=max_dte,
         preferred_wing=wing,
-        sector_filter=sector or None,
+        sector_filter=None,
+        symbols=selected_scan_symbols(),
     )
     return jsonify(result)
 

@@ -24,25 +24,28 @@ def _expiry_type(dte: int) -> str:
     return "LEAPS"
 
 
-def _get_max_oi_per_chain(conn, asof: str):
+def _get_max_oi_per_chain(conn, asof: str, symbols=None):
     """Highest OI strike per (symbol, expiry, type) on the given date.
        Uses SUM inside a subquery to collapse any duplicate rows for that date."""
+    scope = "" if symbols is None else " AND symbol IN (" + ",".join("?" for _ in symbols) + ")"
     q = f"""
     WITH deduped AS (
         SELECT {COLS['symbol']}, {COLS['expiry']}, {COLS['type']}, {COLS['strike']},
                SUM({COLS['oi']}) AS oi
         FROM {TABLE}
-        WHERE {COLS['asof']}=?
+        WHERE {COLS['asof']}=? {scope}
         GROUP BY {COLS['symbol']}, {COLS['expiry']}, {COLS['type']}, {COLS['strike']}
     )
     SELECT symbol, expiration, type, MAX(oi) AS max_oi
     FROM deduped
     GROUP BY symbol, expiration, type
     """
-    return {(r[0], r[1], r[2]): r[3] for r in conn.execute(q, (asof,)).fetchall()}
+    return {(r[0], r[1], r[2]): r[3] for r in conn.execute(q, (asof, *(symbols or []))).fetchall()}
 
 
-def run_large_oi_scanner(min_abs=1000, min_pct=15, max_dte=60):
+def run_large_oi_scanner(min_abs=1000, min_pct=15, max_dte=60, symbols=None):
+    if symbols is not None and not symbols:
+        return []
     conn = get_conn()
     try:
         latest, prev = get_latest_two_asof(conn)
@@ -57,7 +60,7 @@ def run_large_oi_scanner(min_abs=1000, min_pct=15, max_dte=60):
                SUM({COLS['oi']})        AS oi_now,
                SUM(COALESCE(volume,0))  AS vol_now
         FROM {TABLE}
-        WHERE {COLS['asof']}=?
+        WHERE {COLS['asof']}=? {scope}
         GROUP BY {COLS['symbol']}, {COLS['expiry']}, {COLS['strike']}, {COLS['type']}
     ),
     prev AS (
@@ -65,7 +68,7 @@ def run_large_oi_scanner(min_abs=1000, min_pct=15, max_dte=60):
                SUM({COLS['oi']})        AS oi_prev,
                SUM(COALESCE(volume,0))  AS vol_prev
         FROM {TABLE}
-        WHERE {COLS['asof']}=?
+        WHERE {COLS['asof']}=? {scope}
         GROUP BY {COLS['symbol']}, {COLS['expiry']}, {COLS['strike']}, {COLS['type']}
     )
     SELECT l.{COLS['symbol']}, l.{COLS['expiry']}, l.{COLS['strike']}, l.{COLS['type']},
@@ -85,7 +88,7 @@ def run_large_oi_scanner(min_abs=1000, min_pct=15, max_dte=60):
       AND l.{COLS['type']}    = p.{COLS['type']}
     WHERE l.oi_now > 200 AND COALESCE(p.oi_prev,0) > 200
     """
-    rows = conn.execute(q, (latest, prev)).fetchall()
+    rows = conn.execute(q, (latest, *(symbols or []), prev, *(symbols or []))).fetchall()
 
     # filter by thresholds and DTE
     filtered = []
@@ -102,7 +105,7 @@ def run_large_oi_scanner(min_abs=1000, min_pct=15, max_dte=60):
         conn.close()
         return []
 
-    max_oi_map = _get_max_oi_per_chain(conn, latest)
+    max_oi_map = _get_max_oi_per_chain(conn, latest, symbols)
     conn.close()
 
     # fetch real spot prices in batch (cached)

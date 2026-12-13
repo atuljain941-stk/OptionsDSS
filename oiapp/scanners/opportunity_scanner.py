@@ -1116,8 +1116,8 @@ def _scan_one(symbol, min_dte, max_dte, wings):
 
 
 # ── Main ──────────────────────────────────────────────────────────────────
-def run_opportunity_scanner(min_dte=15, max_dte=45, preferred_wing=5.0, max_workers=15, sector_filter=None):
-    symbols=_all_symbols()
+def run_opportunity_scanner(min_dte=15, max_dte=45, preferred_wing=5.0, max_workers=15, sector_filter=None, symbols=None):
+    symbols=_all_symbols() if symbols is None else list(symbols)
     if sector_filter:
         try:
             from ..services.sector_service import get_symbol_sector

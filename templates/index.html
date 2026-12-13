@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/static/theme_uplift.css"/>
   <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
-</head>
+<style>.position-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px}.position-grid .card,.position-heat{padding:7px;min-width:0}.position-chart{height:clamp(155px,23vh,255px)}.position-heat{margin-bottom:8px}@media(max-width:800px){.position-grid{grid-template-columns:1fr}}</style></head>
 <body>
 <div id="app-shell">
 
@@ -484,15 +484,15 @@
       <div class="row" style="margin-bottom:14px">
         <div class="col-half card" style="padding:10px">
           <div class="card-title">OI &amp; Volume by Strike</div>
-          <div id="options-chart" style="height:310px"></div>
+          <div id="options-chart" class="position-chart"></div>
         </div>
         <div class="col-half card" style="padding:10px">
           <div class="card-title">ΔOI Change vs Prior Day</div>
-          <div class="chart-wrap" style="height:310px"><div id="oiChangeChart" style="height:100%;width:100%"></div></div>
+          <div class="chart-wrap position-chart"><div id="oiChangeChart" style="height:100%;width:100%"></div></div>
         </div>
       </div>
 
-      <div class="card" style="padding:10px;margin-bottom:14px">
+      <div id="dash-pos-summary" style="font-size:11px;padding:5px 0"></div><div class="position-grid"><div class="card"><div class="card-title">Gamma exposure ($ / 1% move)</div><div id="dash-pos-gamma" class="position-chart"></div></div><div class="card"><div class="card-title">Delta exposure ($ notional)</div><div id="dash-pos-delta" class="position-chart"></div></div></div><div class="card position-heat"><div class="card-title">Historical positioning <select id="dash-pos-metric"><option value="oi">OI change</option><option value="gamma">Gamma change</option><option value="delta">Delta change</option></select> <select id="dash-pos-side"><option value="c">Calls</option><option value="p">Puts</option></select> <select id="dash-pos-days"><option>5</option><option>10</option><option>15</option><option>30</option></select> <select id="dash-pos-mode"><option value="split">Call / Put</option><option value="net">Net</option><option value="abs">Absolute</option><option value="change">Change</option><option value="driven">OI-driven change</option></select></div><div id="dash-pos-status" style="font-size:10px;color:var(--muted)"></div><div id="dash-pos-heat" style="height:145px"></div></div><details id="pos-legacy"><summary>Legacy OI dot map</summary><div class="card" style="padding:10px;margin-bottom:14px">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:6px">
           <div class="card-title" style="margin:0">OI Buildup Trend <span style="font-size:10px;color:var(--muted);font-weight:400">saved day-to-day signed OI change -- calls above centre, puts below; dot size = change magnitude</span></div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -507,9 +507,9 @@
         <details style="margin-top:10px"><summary style="cursor:pointer;color:var(--muted);font-size:11px">Show raw OI-change values</summary><div id="oiBuildupTrendTable" style="margin-top:8px;overflow-x:auto"></div></details>
       </div>
 
-      <!-- OI Intelligence Panel — between charts and price -->
+</details>      <!-- OI Intelligence Panel — between charts and price -->
       <!-- ═══ Compact Futures OI: Front Contract + Cumulative OI ═══ -->
-      <div class="card" id="dash-futures-card" style="margin-bottom:10px">
+      <details id="pos-futures"><summary>Futures OI</summary><div class="card" id="dash-futures-card" style="margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
           <div class="card-title" style="margin:0">📊 Futures OI <span style="font-size:10px;color:var(--muted);font-weight:400">Schwab Real OI · front contract + cumulative contracts</span></div>
           <div style="display:flex;gap:6px;align-items:center">
@@ -555,9 +555,9 @@
         <div id="dash-futures-result"><div style="font-size:11px;color:var(--muted)">Loading…</div></div>
       </div>
 
-      <!-- Futures sentiment is now summarized inside the selected Futures OI panel above. -->
+      </details><!-- Futures sentiment is now summarized inside the selected Futures OI panel above. -->
 
-      <div class="card" style="padding:0;margin-bottom:14px;overflow:hidden" id="oi-intel-card">
+      <details id="pos-intel"><summary>OI Intelligence</summary><div class="card" style="padding:0;margin-bottom:14px;overflow:hidden" id="oi-intel-card">
 
         <!-- Header: always visible -->
         <div style="display:flex;justify-content:space-between;align-items:center;
@@ -590,10 +590,10 @@
              style="display:none;padding:12px 16px;border-top:1px solid var(--border)"></div>
       </div>
 
-      <div class="card" style="padding:10px">
+      </details><details id="pos-price"><summary>Price history</summary><div class="card" style="padding:10px">
         <div class="card-title">90-Day Price · EMA20 · EMA50</div>
         <div id="history-chart" style="height:300px"></div>
-      </div>
+      </div></details>
       
 
     </div>
@@ -614,14 +614,7 @@
       </div>
       <div class="stat-row"><div class="stat-chip"><div class="s-label">Spot</div><div class="s-val" id="agg-spot">—</div></div></div>
       <div id="agg-oi-sig-info" style="font-size:11px;color:var(--muted);margin:4px 0 10px 0"></div>
-      <div class="row" id="agg-row-1" style="margin-bottom:14px">
-        <div class="col-half card" style="padding:10px"><div class="card-title">Single Expiry OI / Vol</div><div id="agg-options-chart" style="height:290px"></div></div>
-        <div class="col-half card" style="padding:10px"><div class="card-title">Aggregate across N expiries</div>
-          <div id="agg-oi-change-summary" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:11px"></div>
-          <div id="aggregate-chart" style="height:290px"></div></div>
-      </div>
-      <div class="card" id="agg-row-1b" style="padding:10px;margin-bottom:14px"><div class="card-title">Aggregate OI Change across N expiries</div><div id="aggregate-oi-change-chart" style="height:290px"></div></div>
-      <div class="row" id="agg-row-2" style="margin-bottom:14px">
+      <div class="position-grid"><div class="card"><div class="card-title">Aggregate OI / Volume</div><div id="agg-oi-change-summary" style="font-size:10px"></div><div id="aggregate-chart" class="position-chart"></div></div><div class="card"><div class="card-title">Aggregate OI Change</div><div id="aggregate-oi-change-chart" class="position-chart"></div></div></div><div id="agg-pos-summary" style="font-size:11px;padding:5px 0"></div><div class="position-grid"><div class="card"><div class="card-title">Gamma exposure ($ / 1% move)</div><div id="agg-pos-gamma" class="position-chart"></div></div><div class="card"><div class="card-title">Delta exposure ($ notional)</div><div id="agg-pos-delta" class="position-chart"></div></div></div><div class="card position-heat"><div class="card-title">Historical positioning <select id="agg-pos-metric"><option value="oi">OI change</option><option value="gamma">Gamma change</option><option value="delta">Delta change</option></select> <select id="agg-pos-side"><option value="c">Calls</option><option value="p">Puts</option></select> <select id="agg-pos-days"><option>5</option><option>10</option><option>15</option><option>30</option></select> <select id="agg-pos-mode"><option value="split">Call / Put</option><option value="net">Net</option><option value="abs">Absolute</option><option value="change">Change</option><option value="driven">OI-driven change</option></select></div><div id="agg-pos-status" style="font-size:10px;color:var(--muted)"></div><div id="agg-pos-heat" style="height:145px"></div></div><details id="pos-single"><summary>Single expiry OI / Volume</summary><div id="agg-options-chart" style="height:260px"></div></details>      <details id="pos-pcr"><summary>Strike PCR history and expiry comparison</summary><div class="row" id="agg-row-2" style="margin-bottom:14px">
         <div class="col-half card" style="padding:10px">
           <div class="card-title">Selected Strike PCR History</div>
           <div id="agg-pcr-info" style="padding:4px 0"></div>
@@ -633,8 +626,8 @@
           <div class="chart-wrap" style="height:220px"><canvas id="pcrStrikeExpiryChart"></canvas></div>
         </div>
       </div>
-      <!-- ═══ Cumulative Futures OI ═══ -->
-      <div class="card" id="agg-cum-oi-card" style="margin-top:10px">
+      </details><!-- ═══ Cumulative Futures OI ═══ -->
+      <details id="pos-cumulative"><summary>Futures OI by contract</summary><div class="card" id="agg-cum-oi-card" style="margin-top:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
           <div class="card-title" style="margin:0">📊 Futures OI by Contract</div>
           <button class="btn btn-ghost" style="font-size:10px;padding:3px 10px" onclick="_loadCumulativeOi()">🔄 Load</button>
@@ -646,7 +639,7 @@
         </div>
       </div>
 
-    </div>
+</details>    </div>
 
     <!-- ═══════════════ HEATMAP ══════════════════════════════ -->
     <div id="tab-heatmap" class="section">
@@ -769,6 +762,7 @@
         <label>Max DTE</label><input type="number"  id="param_max_dte" value="60"   style="width:58px"/>
         <label>PCR Thr%</label><input type="number" id="param_pcr_thr" value="10"   style="width:58px"/>
         <div style="width:1px;height:24px;background:var(--border);margin:0 4px"></div>
+        <label>Watchlist</label><select id="options-scanner-watchlist" style="min-width:150px" onfocus="loadOptionsScannerWatchlists()" onchange="localStorage.setItem('optionsScannerWatchlist',this.value)"><option value="">All symbols</option></select>
         <label>Sector</label>
         <select id="scanner-sector-filter" style="min-width:130px" onchange="">
           <option value="">All Sectors</option>
@@ -3618,7 +3612,7 @@
   })();
 </script>
 <script src="/static/market_structure.js"></script>
-<script src="/static/app.js?v=20261206-lazy-tabs"></script>
+<script src="/static/app.js?v=20261213-positioning-final"></script>
 <script src="/static/weekly_intelligence.js?v=weekly-auto-4"></script>
 <script src="/static/watchlist_ui.js"></script>
 <script src="/static/trade_analyzer_ui.js"></script>
@@ -4012,5 +4006,5 @@
 </script>
 
 
-</body>
+<script src="/static/positioning_workspace.js?v=3"></script></body>
 </html>

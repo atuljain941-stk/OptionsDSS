@@ -19,7 +19,7 @@ def compute(watchlist, days=30):
             sources={sym:ac.source_version(con,sym) for sym in batch}
             cached_oi=ac.read("oi",batch,cutoff,con)
             missing_oi=[sym for sym in batch if sym not in cached_oi]
-            cached_flow=ac.read("flow",batch,cutoff,con)
+            cached_flow=ac.read("flow_no_skew_v1",batch,cutoff,con)
             missing_flow=[sym for sym in batch if sym not in cached_flow]
             cached_iv=ac.read("iv",batch,iv_cutoff,con)
             missing_iv=[sym for sym in batch if sym not in cached_iv]
@@ -30,7 +30,7 @@ def compute(watchlist, days=30):
             prices=scan._load_price_cache(con,missing_flow,cutoff) if missing_flow else {}
             flow=scan._load_flow_snapshots(con,missing_flow,cutoff,prices) if missing_flow else {}
             iv=scan._load_option_iv_rank_contexts(con,missing_iv,iv_cutoff,compute=True) if missing_iv else {}
-            for kind,values,start in (("oi",oi,cutoff),("flow",flow,cutoff),("iv",iv,iv_cutoff)):
+            for kind,values,start in (("oi",oi,cutoff),("flow_no_skew_v1",flow,cutoff),("iv",iv,iv_cutoff)):
                 if values: ac.write(kind,values,start,sources,con)
             from oiapp.services.positioning_access import precompute
             for sym in batch:

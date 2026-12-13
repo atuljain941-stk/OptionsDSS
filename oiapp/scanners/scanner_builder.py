@@ -7484,7 +7484,7 @@ def _expand_scan_nodes(node: Node, stack: Tuple[str, ...]) -> Node:
     return node
 
 
-def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0) -> Dict[str, Any]:
+def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0, defer_flow=False) -> Dict[str, Any]:
     tfs = list(dict.fromkeys([_normalize_tf(tf) for tf in required_tfs if tf]))
     if "1d" not in tfs:
         tfs.append("1d")
@@ -7542,7 +7542,7 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
         "symbol": symbol,
         "benchmark": benchmark,
         "timeframes": timeframes,
-        "options_history": list(_options_history(symbol)),
+        "options_history": [] if defer_flow else list(_options_history(symbol)),
         "leadership": None,
         "beta": get_beta(symbol),
         "sector": sector_name,
@@ -7570,16 +7570,33 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
         except Exception:
             ctx["rsi_diff_90"] = None
 
-    flow = _flow_snapshot(ctx, tf="1d")
-    ctx.update(flow)
-    ctx["iv_rank"] = flow.get("iv_rank")
-    ctx["iv_est"] = flow.get("iv_est")
-    ctx["iv_change"] = flow.get("iv_change")
-    ctx["flow_score"] = flow.get("flow_score")
-    ctx["flow_bias"] = flow.get("flow_bias")
-    ctx["flow_classification"] = flow.get("flow_classification")
-    ctx["pcr_shift"] = flow.get("pcr_shift")
+    if not defer_flow:
+        _enrich_scan_flow(ctx, load_history=False)
     return ctx
+
+
+def _enrich_scan_flow(ctx, load_history=True):
+    if load_history:
+        ctx["options_history"] = list(_options_history(ctx["symbol"]))
+    ctx.update(_flow_snapshot(ctx, tf="1d"))
+
+
+def _price_only_filter(node):
+    """Conservative allowlist; unknown primitives retain the full legacy path."""
+    if isinstance(node, (NumberNode, StringNode)):
+        return True
+    if isinstance(node, IdentifierNode):
+        return _normalize_indicator(node.name) in {
+            "close","open","high","low","volume","ema5","ema9","ema13",
+            "ema20","ema50","ema200","rsi3","rsi14","rsi_diff_90",
+            "ema_rsi14_90","ema_rsi14_13","macd","macd_signal","macd_hist"}
+    if isinstance(node, (UnaryNode, IndexNode)):
+        return _price_only_filter(node.expr)
+    if isinstance(node, (BinaryNode, CompareNode)):
+        return _price_only_filter(node.left) and _price_only_filter(node.right)
+    if isinstance(node, FuncCallNode):
+        return node.name.lower().strip() in {"ema","sma","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift"} and all(_price_only_filter(arg) for arg in node.args)
+    return False
 
 
 def _series_for_expr(node: Node, ctx: Dict[str, Any], tf_default: str = "1d") -> Optional[pd.Series]:
@@ -11143,9 +11160,9 @@ def _explain(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str = 
 # Scanner engine / routes
 # ---------------------------------------------------------------------------
 
-def _scan_symbol(symbol: str, root: Node, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+def _scan_symbol(symbol: str, root: Node, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0, defer_flow=False) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     try:
-        ctx = _symbol_ctx(symbol, benchmark, required_tfs, pattern_tf, bar_offset)
+        ctx = _symbol_ctx(symbol, benchmark, required_tfs, pattern_tf, bar_offset, defer_flow=defer_flow)
         return ctx, None
     except Exception as e:
         return None, str(e)
@@ -11697,10 +11714,11 @@ def api_run():
     # an interactive scan is active -- low_priority jobs (backfill/refresh
     # sweeps) are skipped for the duration instead of competing with this
     # scan for SQLite I/O and worker threads.
+    defer_flow = _price_only_filter(root)
     unified_scheduler.scan_started()
     try:
         ex = get_executor()
-        futs = {ex.submit(_scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset): sym for sym in symbols}
+        futs = {ex.submit(_scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow): sym for sym in symbols}
         # Hard ceiling on the WHOLE scan, not just per-symbol: without
         # this, a single symbol whose worker thread genuinely hangs (not
         # slow -- actually stuck, e.g. a network call that never times
@@ -11803,6 +11821,8 @@ def api_run():
         passed = passed[:limit]
 
     for r in passed:
+        if defer_flow:
+            _enrich_scan_flow(r)
         r["_result_columns"] = _eval_result_columns(r, parsed_columns)
 
     summary = _build_scan_summary(passed)
