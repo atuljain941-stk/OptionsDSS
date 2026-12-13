@@ -27,6 +27,7 @@ times its score changes intraday. Once logged today, it's skipped.
 from __future__ import annotations
 
 import json
+from contextlib import closing
 import sqlite3
 import threading
 import time
@@ -1196,7 +1197,7 @@ def _mark_source_run(source_id: int, count: int, error: Optional[str]) -> None:
         con.close()
 
 
-def run_source(source: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]:
+def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = False) -> Dict[str, Any]:
     kind = source.get("kind")
     label = source.get("label") or kind
     sid = source.get("id")
@@ -1210,7 +1211,7 @@ def run_source(source: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]:
                 source_label=label,
             )
         elif kind == "mrt_scanner":
-            result = _run_mrt_source(source, dry_run)
+            result = _run_mrt_source(source, dry_run or not scheduled)
         elif kind == "dashboard_tile":
             query_text, watchlist_id, title = _resolve_dashboard_tile(
                 int(source.get("dashboard_id")), str(source.get("tile_id"))
@@ -1267,7 +1268,7 @@ def run_source(source: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]:
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
-    if sid is not None and not dry_run:
+    if sid is not None and not dry_run and (kind != 'mrt_scanner' or scheduled):
         _mark_source_run(sid, int(result.get("sent") or 0), None if result.get("ok") else result.get("error"))
     return result
 
@@ -1551,7 +1552,7 @@ def _watcher_loop(app):
                             if not _source_due(source, datetime.now()):
                                 continue
                             try:
-                                result = run_source(source, dry_run=False)
+                                result = run_source(source, dry_run=False, scheduled=True)
                                 _sources_run += 1
                                 print(f"[signal_notifier] source #{source['id']} ({source['label']}): "
                                       f"{result.get('sent', 0)} sent / {result.get('candidates', 0)} candidates"
@@ -1943,6 +1944,8 @@ def _run_mrt_source(source, dry_run):
         data = response.get_json()
     if response.status_code != 200:
         return {"ok":False,"error":data.get("error","MRT scan failed")}
+    if data.get("partial"):
+        return {"ok":False,"error":"Partial scan; alerts withheld"}
     sent=[]
     for row in data.get("results",[]):
         if not row.get("trades") or not row.get("confluence",{}).get("qualified"):
@@ -1951,20 +1954,27 @@ def _run_mrt_source(source, dry_run):
         symbol=row["symbol"]
         expiry=row["expiry"]
         legs=f'{t["short"]}/{t["long"]}'
-        if _is_duplicate_recommendation(symbol,expiry,legs):
-            continue
-        w=row.get("historical_positioning",{}).get("windows",{}).get("5",{})
-        msg=(f'MRT {symbol} | {t["strategy"]} {legs} | {expiry}\n'
+        if not dry_run:
+            with closing(_conn()) as db:
+                duplicate=db.execute("SELECT 1 FROM signal_notifier_alerts WHERE source_id=? AND alert_date=? AND symbol=? AND expiry=? AND legs=? AND telegram_ok=1 LIMIT 1",(source.get("id"),_today(),symbol,expiry,legs)).fetchone()
+            if duplicate: continue
+        windows=row.get("historical_positioning",{}).get("windows",{})
+        w=windows.get("event") or windows.get("5",{})
+        mode="Momentum" if config.get("mode")=="momentum" else "MRT"
+        msg=(f'{mode} {symbol} | {t["strategy"]} {legs} | {expiry}\n'
              f'Credit {t["credit"]:.2f} | POP {t["pop"]:.0%} | R/R {t["rr"]:.2f}\n'
              f'RSI diff {row["rsidiff90"]:.1f} | Stretch {row["stretch"]:.1f} ATR\n'
              f'OI: support { (w.get("support") or {}).get("state")}, opposite {(w.get("opposite") or {}).get("state")} | Score {row["confluence"]["score"]}\n'
              'Saved quotes; verify before entry.')
-        opp=dict(row,trade_type="PS" if row["bias"]=="bullish" else "CS",legs=legs,score=row["confluence"]["score"],pop=t["pop"]*100,sell_strike=t["short"],buy_strike=t["long"],est_credit=t["credit"],max_loss=t["max_loss"],rationale=msg)
+        opp=dict(row,dte=(date.fromisoformat(expiry)-date.fromisoformat(_today())).days,trade_type="PS" if row["bias"]=="bullish" else "CS",legs=legs,score=row["confluence"]["score"],pop=t["pop"]*100,sell_strike=t["short"],buy_strike=t["long"],est_credit=t["credit"],max_loss=t["max_loss"],rationale=msg)
         ok=False
         if not dry_run:
             if telegram_configured():
                 try: ok=bool(send_telegram_message(msg).get("ok"))
                 except Exception: pass
-            _log_alert(symbol,"MEAN_REVERSION",opp,ok,source_id=source.get("id"),source_kind="mrt_scanner",source_label=source.get("label") or "MRT",message=msg)
+            if ok:
+                _log_alert(symbol,"TRENDING" if mode=="Momentum" else "MEAN_REVERSION",opp,True,source_id=source.get("id"),source_kind="mrt_scanner",source_label=source.get("label") or "MRT",message=msg)
+            else:
+                print(f"[signal_notifier] {mode} {symbol}: Telegram delivery failed or unavailable; not saved as sent alert")
         sent.append({"symbol":symbol,"message":msg,"telegram_ok":ok})
-    return {"ok":True,"sent":len(sent),"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
+    return {"ok":True,"sent":sum(a["telegram_ok"] for a in sent),"candidates":len(sent),"delivery_failed":0 if dry_run else sum(not a["telegram_ok"] for a in sent),"preview":dry_run,"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
