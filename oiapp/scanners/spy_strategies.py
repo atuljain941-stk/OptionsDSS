@@ -2388,15 +2388,7 @@ def api_full():
 
 import math as _math
 
-def _bs_gamma(S, K, T_days, iv, r=0.0):
-    """Black-Scholes gamma at a given strike."""
-    if T_days <= 0 or iv <= 0 or S <= 0 or K <= 0:
-        return 0.0
-    T = max(T_days / 262.0, 1/262.0)  # Subhadip Method: T = biz_days/262, r=0
-    v = iv / 100.0
-    d1 = (_math.log(S / K) + 0.5 * v * v * T) / (v * _math.sqrt(T))
-    phi_d1 = _math.exp(-0.5 * d1 * d1) / _math.sqrt(2 * _math.pi)
-    return phi_d1 / (S * v * _math.sqrt(T))
+from ..services.option_models import gex_gamma as _bs_gamma
 
 
 def _gex_at_price(rows, price, T_days, iv_atm):
