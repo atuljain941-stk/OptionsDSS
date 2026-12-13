@@ -483,58 +483,19 @@ def _compute_skew_snapshot(rows: Sequence[Any], sym: str, snap_date: str, price_
     total_oi = call_oi + put_oi
     walls = _choose_seller_walls(rows, spot)
 
-    iv_points: List[Dict[str, Any]] = []
-    source_priority = ""
-    if spot and exp:
-        for r in rows:
-            k = _safe_float(_row_get(r, "strike"), None)
-            if k is None:
-                continue
-            typ = "call" if str(_row_get(r, "type") or "").lower().startswith("c") else "put"
-            iv = _normalise_iv(_row_get(r, "iv"))
-            source = "iv" if iv is not None else ""
-            if iv is None:
-                iv = _implied_vol(_row_get(r, "price"), spot, k, snap_date, exp, typ)
-                source = "price_iv" if iv is not None else ""
-            if iv is not None:
-                iv_points.append({"type": typ, "strike": k, "iv": iv})
-                if source == "iv":
-                    source_priority = "iv"
-                elif source == "price_iv" and not source_priority:
-                    source_priority = "price_iv"
-
+    # OI buildup does not need skew or expensive implied-vol inversion.
+    # Retain observed ATM IV only; historical IV rank has its own service.
+    observed = []
+    if spot:
+        for row in rows:
+            iv = _normalise_iv(_row_get(row, "iv"))
+            strike = _safe_float(_row_get(row, "strike"), None)
+            if iv is not None and strike is not None:
+                observed.append((abs(strike-spot), iv))
+    current_iv = round(min(observed, key=lambda x:x[0])[1]*100,2) if observed else None
     put_skew = call_skew = risk_reversal = None
-    current_iv = None
-    skew_source = source_priority or ""
-    if spot and len(iv_points) >= 1:
-        atm_any = min(iv_points, key=lambda x: abs(float(x["strike"]) - float(spot)))
-        current_iv = round(float(atm_any.get("iv") or 0.0) * 100.0, 2) if atm_any.get("iv") else None
-    if spot and len(iv_points) >= 3:
-        atm = min(iv_points, key=lambda x: abs(float(x["strike"]) - float(spot)))
-        put_pool = [x for x in iv_points if x["type"] == "put" and x["strike"] <= spot] or [x for x in iv_points if x["type"] == "put"]
-        call_pool = [x for x in iv_points if x["type"] == "call" and x["strike"] >= spot] or [x for x in iv_points if x["type"] == "call"]
-        if atm and put_pool and call_pool:
-            # 5% OTM approximates a stable skew node better than far OTM noise in retail feeds.
-            put = min(put_pool, key=lambda x: abs(float(x["strike"]) - float(spot) * 0.95))
-            call = min(call_pool, key=lambda x: abs(float(x["strike"]) - float(spot) * 1.05))
-            put_skew = round((float(put["iv"]) - float(atm["iv"])) * 100.0, 2)
-            call_skew = round((float(call["iv"]) - float(atm["iv"])) * 100.0, 2)
-            risk_reversal = round((float(call["iv"]) - float(put["iv"])) * 100.0, 2)
-    if risk_reversal is None:
-        # Explicitly labelled proxy: this is NOT volatility skew.  It measures
-        # whether OTM OI is concentrated on the put/support side or call/resistance side.
-        if spot:
-            put_otm = sum(_safe_float(_row_get(r, "oi"), 0.0) or 0.0 for r in puts if (_safe_float(_row_get(r, "strike"), 0.0) or 0.0) < spot)
-            call_otm = sum(_safe_float(_row_get(r, "oi"), 0.0) or 0.0 for r in calls if (_safe_float(_row_get(r, "strike"), 0.0) or 0.0) > spot)
-        else:
-            put_otm = put_oi
-            call_otm = call_oi
-        otm_total = put_otm + call_otm
-        if otm_total > 0:
-            risk_reversal = round((call_otm - put_otm) / otm_total * 100.0, 2)
-            put_skew = round(put_otm / otm_total * 100.0 - 50.0, 2)
-            call_skew = round(call_otm / otm_total * 100.0 - 50.0, 2)
-            skew_source = "oi_proxy"
+    iv_points = observed
+    skew_source = "disabled"
 
     return {
         "date": snap_date,
@@ -2448,7 +2409,7 @@ def _strategy_from_seller_flow(row: Dict[str, Any], earn_rec: Optional[Dict[str,
             strategy = "Bear call credit spread above call-resistance / max-pain resistance"
             code = "CS"
     elif abs(_safe_float(row.get("max_pain_lt_chg_pct"), 0.0) or 0.0) <= 0.5 and str(row.get("lt_outlook") or "").startswith("Neutral"):
-        strategy = "Iron condor only if price remains pinned and skew is stable"
+        strategy = "Iron condor only if price remains pinned"
         code = "IC"
     else:
         strategy = "No trade; seller flow is mixed"
@@ -2872,7 +2833,7 @@ def run_oi_buildup_screener(
             all_syms = all_syms[: max(1, min(1000, _safe_int(max_symbols, 250)))]
         if not all_syms:
             return {
-                "ok": True, "model": "seller_flow_pcr_oi_skew_maxpain", "results": [], "count": 0,
+                "ok": True, "model": "seller_flow_pcr_oi_maxpain", "results": [], "count": 0,
                 "date": today, "completed_at": completed_at, "st_days": st_days, "mt_days": mt_days,
                 "lt_days": lt_days, "watchlist_id": watchlist_id, "total_universe": total_universe,
                 "errors": [], "error_count": 0,
@@ -2922,7 +2883,7 @@ def run_oi_buildup_screener(
         stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym, deadline=deadline)
 
         mark("context_enrichment")
-        flow_by_sym = ac.read("flow", all_syms, cutoff, con)
+        flow_by_sym = ac.read("flow_no_skew_v1", all_syms, cutoff, con)
         missing_flow = [sym for sym in all_syms if sym not in flow_by_sym]
         flow_by_sym.update(_load_flow_snapshots(con, missing_flow, cutoff, price_cache, deadline=deadline))
         logging.getLogger(__name__).info("OI flow cache %d/%d", len(all_syms)-len(missing_flow), len(all_syms))
@@ -3033,7 +2994,7 @@ def run_oi_buildup_screener(
                     "call_wall_oi": latest_flow.get("call_wall_oi"),
                     "call_long_strike": latest_flow.get("call_long_strike"),
                     "strike_step": latest_flow.get("strike_step"),
-                    "data_quality_note": "True IV/price-based skew" if latest_flow.get("skew_source") in {"iv", "price_iv"} else "Skew shown as OI-skew proxy because historical IV/spot price was not available.",
+                    "data_quality_note": "Skew disabled; observed IV and historical IV rank retained.",
                     # Semantic ST fields
                     "price_st_pct": pr_st,
                     "oi_st_pct": st_stats["oi_pct"],
@@ -3197,7 +3158,7 @@ def run_oi_buildup_screener(
 
         return {
             "ok": True,
-            "model": "seller_flow_pcr_oi_skew_maxpain",
+            "model": "seller_flow_pcr_oi_maxpain",
             "results": rows_out,
             "count": len(rows_out),
             "date": today,
@@ -3212,7 +3173,7 @@ def run_oi_buildup_screener(
             "error_count": len(errors),
             "notes": [
                 "Max pain is calculated from historical strike-level OI snapshots.",
-                "Skew uses historical IV when available, price-implied IV when possible, otherwise an explicitly labelled OI-skew proxy.",
+                "Skew disabled; seller signals use OI, PCR, price and max pain.",
                 "Strategy/timeframe suggestions are candidates only and are blocked when cached earnings conflict with the holding window.",
                 "UAE context reuses Scanner Builder's Pine v5-aligned primitives when available, then falls back to local price/option-underlying UAE-lite context.",
                 "IV rank uses stored option-IV history when available, otherwise a historical-volatility proxy from local price/underlying history; short histories are labelled as estimates instead of showing misleading n/a or extreme 0/100 ranks.",
@@ -3223,7 +3184,7 @@ def run_oi_buildup_screener(
         logging.getLogger(__name__).exception("OI buildup failed; completed phases=%s", timings)
         return {
             "ok": False,
-            "model": "seller_flow_pcr_oi_skew_maxpain",
+            "model": "seller_flow_pcr_oi_maxpain",
             "results": [],
             "count": 0,
             "date": today,
