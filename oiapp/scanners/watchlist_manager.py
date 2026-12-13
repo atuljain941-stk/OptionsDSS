@@ -240,6 +240,10 @@ def _ensure_tables():
                 "ALTER TABLE watchlists ADD COLUMN schedule_earnings_time TEXT",
                 "ALTER TABLE watchlists ADD COLUMN schedule_indicators_time TEXT",
                 "ALTER TABLE watchlists ADD COLUMN schedule_analytics_time TEXT",
+                "ALTER TABLE watchlists ADD COLUMN schedule_price_only_time TEXT",
+                "ALTER TABLE watchlists ADD COLUMN schedule_price_only_last_date TEXT",
+                "ALTER TABLE watchlists ADD COLUMN schedule_oi_only_time TEXT",
+                "ALTER TABLE watchlists ADD COLUMN schedule_oi_only_last_date TEXT",
                 "ALTER TABLE watchlists ADD COLUMN schedule_analytics_last_date TEXT",
                 "ALTER TABLE watchlists ADD COLUMN schedule_price_oi_last_date TEXT",
                 "ALTER TABLE watchlists ADD COLUMN schedule_earnings_last_date TEXT",
@@ -654,6 +658,10 @@ def list_watchlists():
                COALESCE(w.schedule_earnings_time, '') as schedule_earnings_time,
                COALESCE(w.schedule_indicators_time, '') as schedule_indicators_time,
                COALESCE(w.schedule_analytics_time, '') as schedule_analytics_time,
+               COALESCE(w.schedule_price_only_time, '') as schedule_price_only_time,
+               COALESCE(w.schedule_price_only_last_date, '') as schedule_price_only_last_date,
+               COALESCE(w.schedule_oi_only_time, '') as schedule_oi_only_time,
+               COALESCE(w.schedule_oi_only_last_date, '') as schedule_oi_only_last_date,
                COALESCE(w.schedule_analytics_last_date, '') as schedule_analytics_last_date,
                COALESCE(w.schedule_corporate_events_time, '') as schedule_corporate_events_time,
                COALESCE(w.schedule_price_oi_last_date, '') as schedule_price_oi_last_date,
@@ -741,7 +749,7 @@ def update_watchlist(wl_id):
     fields = []
     vals   = []
     for col in ["name","description","fetch_options_oi","color",
-                "schedule_price_oi_time","schedule_earnings_time","schedule_indicators_time","schedule_analytics_time",
+                "schedule_price_oi_time","schedule_earnings_time","schedule_indicators_time","schedule_analytics_time","schedule_price_only_time","schedule_oi_only_time",
                 "schedule_corporate_events_time","schedule_volume_profile_time",
                 "schedule_intraday_price_time"]:
         if col in d:
