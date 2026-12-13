@@ -2764,10 +2764,21 @@ def run_oi_buildup_screener(
     try:
         _ensure_options_table(con)
         watchlist_syms = _watchlist_symbols(con, watchlist_id)
-        sym_exp_rows = con.execute(
-            "SELECT symbol, MIN(expiration) AS expiry FROM options WHERE expiration>=? GROUP BY symbol",
-            (today,),
-        ).fetchall()
+        if watchlist_syms is not None:
+            selected = sorted(set(watchlist_syms))
+            sym_exp_rows = []
+            for offset in range(0, len(selected), 400):
+                batch = selected[offset:offset+400]
+                ph = ",".join("?" for _ in batch)
+                sym_exp_rows.extend(con.execute(
+                    f"SELECT symbol, MIN(expiration) AS expiry FROM options WHERE symbol IN ({ph}) AND expiration>=? GROUP BY symbol",
+                    batch + [today],
+                ).fetchall())
+        else:
+            sym_exp_rows = con.execute(
+                "SELECT symbol, MIN(expiration) AS expiry FROM options WHERE expiration>=? GROUP BY symbol",
+                (today,),
+            ).fetchall()
         sym_exp = {
             str(r["symbol"] or "").strip().upper(): str(r["expiry"] or "")
             for r in sym_exp_rows
