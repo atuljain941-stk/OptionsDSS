@@ -1813,13 +1813,9 @@ def api_weekly():
     iv_atm = 16.0; iv_rank = 50
     C = []
 
-    for _p in ["1y","6mo","3mo"]:
-        try:
-            from ..services.market import get_history_cached
-            h = get_history_cached(sym, period=_p, interval="1d")
-            if h is not None and not h.empty and len(h) >= 20:
-                C = h["Close"].tolist(); break
-        except: pass
+    h = _fetch_tf_history(sym, "1d")
+    if h is not None and not h.empty and len(h) >= 20:
+        C = h["Close"].dropna().tolist()
 
     if C:
         n      = len(C)-1
@@ -1876,6 +1872,11 @@ def api_weekly():
                 iv_rank = round(sum(1 for v in rv_hist if v<=rv_cur)/len(rv_hist)*100)
     except: pass
 
+    from ..services.iv_context import option_iv_context
+    iv_ctx = option_iv_context(sym)
+    observed_rank = iv_ctx.get("iv_rank")
+    if observed_rank is not None:
+        iv_rank = observed_rank
     dprof = profiles.get("1d") or {}
     ta = {
         "symbol": sym,
@@ -1888,6 +1889,9 @@ def api_weekly():
         "macd_hist": macd_h,
         "iv_atm": iv_atm,
         "iv_rank": iv_rank,
+        "iv_rank_source": iv_ctx.get("iv_rank_source") if observed_rank is not None else "historical_volatility_proxy",
+        "iv_percentile": iv_ctx.get("iv_percentile"),
+        "iv_history_points": iv_ctx.get("iv_history_points", 0),
         "atr": max(0.01, abs(spot) * 0.01),
         "volume": dprof.get("volume", 0.0),
         "avg_dollar_volume": (spot * float(dprof.get("volume") or 0.0)) if spot else 0.0,
