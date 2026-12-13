@@ -12,6 +12,7 @@ from ..services.mrt_engine import positioning,verticals
 from ..services.mrt_quality import earnings_gate
 from ..services.tct_engine import targets
 from ..services.advisor_corridor import corridor,condors,wall_weights
+from ..services.advisor_rank import expected_move,rank
 
 advisor_bp=Blueprint("options_advisor",__name__,url_prefix="/options-advisor")
 LOCK=threading.Lock()
@@ -94,17 +95,18 @@ def analyze():
                         side=calls if str(kind).lower().startswith("c") else puts
                         side[float(k)]=dict(oi=oi,bid=bid,ask=ask,iv=iv)
                     universe=dict(date=p["fetch_ts"],calls=calls,puts=puts)
+                    item["expected_move"]=expected_move(universe,spot,item["dte"])
                     lower=item["corridor"]["support"];upper=item["corridor"]["resistance"]
                     ideas=[]
                     for direction,zones,side_bias in ((1,lower,"bullish"),(-1,upper,"bearish")):
                         for zone in zones[:2]:
                             candidates=verticals(universe,side_bias,spot,zone["strike"],item["dte"]/365,min_pop=0,min_rr=0,max_width=width)
                             for t in candidates:
-                                t.update(direction=direction,wall=zone["strike"],wall_strength=zone["strength"])
+                                t.update(direction=direction,wall=zone["strike"],wall_strength=zone["strength"],zones=[("support" if direction==1 else "resistance",zone,t["short"])])
                                 ideas.append(t)
                     if lower and upper and min(lower[0]["strength"],upper[0]["strength"])>=40:
                         for t in condors(universe,spot,lower[0]["strike"],upper[0]["strike"],item["dte"]/365,0,0,width):
-                            t.update(direction=0,wall_strength=min(lower[0]["strength"],upper[0]["strength"]))
+                            t.update(direction=0,wall_strength=min(lower[0]["strength"],upper[0]["strength"]),zones=[("support",lower[0],t["put_short"]),("resistance",upper[0],t["call_short"])])
                             ideas.append(t)
                     unique={}
                     for t in ideas:
@@ -134,13 +136,13 @@ def analyze():
                     if direction==0 and net is not None and net!=0:failures.append("Directional flow; range unconfirmed")
                     t["failures"]=failures
                     t["qualifies"]=not failures
-                    t["score"]=.5*t["wall_strength"]+25*t["pop"]+10*min(t["rr"],1)+ (10 if direction==d and d else 0)+(5 if net is not None and direction*net>0 else 0)
+                    t["score"],t["score_components"]=rank(t,x,results,spot,d,net)
                 x["trades"]=sorted(x.pop("ideas",[]),key=lambda t:(t["qualifies"],t["score"]),reverse=True)[:2]
                 if x["trades"]:
                     x["reason"]="Conditional ideas; failed thresholds shown per trade"
                     x["status"]="Conditional" if any(t["qualifies"] for t in x["trades"]) else "Below thresholds"
             ranked=[dict(expiry=x["expiry"],dte=x["dte"],migration_score=x.get("migration_score",0),flow_alignment=x["flow_alignment"],**t) for x in results for t in x["trades"] if t.get("qualifies")]
-            ranked.sort(key=lambda t:(t["flow_alignment"]=="Supportive",t["migration_score"],t["rr"],t["pop"]),reverse=True)
+            ranked.sort(key=lambda t:(t["score"],t["pop"],t["rr"]),reverse=True)
             return jsonify(live_error=live_error,symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=ranked[:3],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. Live flow, if requested, is a bounded sample; quotes remain saved.")
     except Exception as exc:return jsonify(error=str(exc)),400
     finally:LOCK.release()
