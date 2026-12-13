@@ -237,19 +237,21 @@ async function _ppRun() {
   const resultsEl = document.getElementById('pp-results');
   const watchlistId = document.getElementById('pp-watchlist')?.value;
   const timeframe = document.getElementById('pp-timeframe')?.value || '1d';
+  const barOffset = Number(document.getElementById('pp-bar-offset')?.value || 0);
+  if (!Number.isInteger(barOffset) || barOffset < 0 || barOffset > 100) { status.textContent = 'Bar offset must be an integer from 0 to 100.'; return; }
   const patterns = Array.from(document.querySelectorAll('.pp-pattern-cb:checked')).map(cb => cb.value);
   if (!watchlistId) { status.textContent = '❌ Select a watchlist first.'; return; }
   if (!patterns.length) { status.textContent = '❌ Select at least one pattern.'; return; }
 
-  status.textContent = `⏳ Running ${patterns.length} pattern(s) against the watchlist (${timeframe})…`;
+  status.textContent = `⏳ Running ${patterns.length} pattern(s) against the watchlist (${timeframe}, offset ${barOffset})…`;
   resultsEl.innerHTML = '';
   try {
     const d = await api('/pattern-scanner/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
-      watchlist_id: watchlistId, timeframe, patterns,
+      watchlist_id: watchlistId, timeframe, patterns, bar_offset: barOffset,
     })});
     if (d.error) { status.textContent = `❌ ${d.error}`; return; }
     const results = d.results || [];
-    status.textContent = `✅ ${results.length} symbol(s) matched at least one pattern, out of ${d.patterns_run} pattern(s) run · ${timeframe}` +
+    status.textContent = `✅ ${results.length} symbol(s) matched at least one pattern, out of ${d.patterns_run} pattern(s) run · ${timeframe} · offset ${barOffset}` +
       (d.errors && d.errors.length ? ` · ⚠ ${d.errors.length} pattern(s) errored (see console)` : '');
     if (d.errors && d.errors.length) console.warn('[price-patterns] pattern errors:', d.errors);
     resultsEl.innerHTML = _ppRenderResults(results);
@@ -265,7 +267,7 @@ function _ppRenderResults(results) {
     const tp = r.trade_plan;
     return `
     <tr style="border-bottom:1px solid var(--border)">
-      <td style="padding:8px;font-weight:700">${r.symbol}</td>
+      <td style="padding:8px;font-weight:700">${r.symbol}<div style="font-size:10px;color:var(--muted)">${r.bar_time||"—"}</div></td>
       <td style="padding:8px;text-align:right;font-family:monospace">${r.price!=null?'$'+Number(r.price).toFixed(2):'—'}</td>
       <td style="padding:8px;text-align:center;font-size:11px">${(r.patterns||[]).length}</td>
       <td style="padding:8px;text-align:right;font-family:monospace;font-size:11px;color:#ef4444">${tp?'$'+tp.stop:'—'}</td>

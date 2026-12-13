@@ -7616,14 +7616,19 @@ def _expand_scan_nodes(node: Node, stack: Tuple[str, ...]) -> Node:
     return node
 
 
-def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str]) -> Dict[str, Any]:
+def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0) -> Dict[str, Any]:
     tfs = list(dict.fromkeys([_normalize_tf(tf) for tf in required_tfs if tf]))
     if "1d" not in tfs:
         tfs.append("1d")
     timeframes: Dict[str, Any] = {}
     bench_last_1d = None
+    pattern_bar_time = None
     for tf in tfs:
-        df = _history(symbol, tf)
+        if tf == pattern_tf and tf in ("1d", "1w"):
+            daily = _price_cache_daily_history(symbol)
+            df = _resample_ohlcv(daily, "W-FRI") if tf == "1w" and daily is not None else daily
+        else:
+            df = _history(symbol, tf)
         if df is None or len(df) < 25:
             raise ValueError(f"insufficient {tf} history")
         bench_df = _history(benchmark, tf)
@@ -7650,7 +7655,17 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str]) -> Dict[st
                 raise
             except Exception:
                 pass  # date parsing issue on either side -- don't block the scan over a diagnostic-only check
-        timeframes[tf] = _prepare_snapshot_cached(df, bench_df, tf, symbol=symbol)
+        if tf == pattern_tf:
+            if len(df) <= bar_offset + 24:
+                raise ValueError("insufficient historical pattern bars")
+            if bar_offset:
+                df = df.iloc[:-bar_offset]
+                if bench_df is not None:
+                    bench_df = bench_df.loc[bench_df.index <= df.index[-1]]
+            pattern_bar_time = str(df.index[-1])
+            timeframes[tf] = _prepare_snapshot(df, bench_df, tf, symbol=symbol)
+        else:
+            timeframes[tf] = _prepare_snapshot_cached(df, bench_df, tf, symbol=symbol)
 
     base = timeframes["1d"]["series"]
     sector_name = _symbol_sector(symbol)
@@ -7677,6 +7692,8 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str]) -> Dict[st
         prev, now = _series_latest(series) if series is not None else (None, None)
         ctx[key] = now
         ctx[f"{key}_prev"] = prev
+    if pattern_tf:
+        ctx["pattern_bar_time"] = pattern_bar_time
     ctx["price"] = ctx.get("close")
     ctx["sector_rs"] = _sector_rs_value(ctx, 20, tf="1d", shift=0)
     if ctx.get("rsi14") is not None and ctx.get("ema_rsi14_90") is not None:
@@ -11258,9 +11275,9 @@ def _explain(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str = 
 # Scanner engine / routes
 # ---------------------------------------------------------------------------
 
-def _scan_symbol(symbol: str, root: Node, benchmark: str, required_tfs: List[str]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+def _scan_symbol(symbol: str, root: Node, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     try:
-        ctx = _symbol_ctx(symbol, benchmark, required_tfs)
+        ctx = _symbol_ctx(symbol, benchmark, required_tfs, pattern_tf, bar_offset)
         return ctx, None
     except Exception as e:
         return None, str(e)
@@ -11686,6 +11703,12 @@ def api_run():
     except Exception:
         scan_deadline = SCAN_DEADLINE_SECONDS
     scan_deadline = max(10, min(600, scan_deadline))
+    pattern_tf = _normalize_tf(payload["pattern_timeframe"]) if payload.get("pattern_timeframe") else None
+    try:
+        bar_offset = int(payload.get("pattern_bar_offset", 0))
+        if not 0 <= bar_offset <= 100: raise ValueError()
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid pattern bar offset"}), 400
     query_text = (payload.get("query_text") or "").strip()
     benchmark = (payload.get("benchmark") or "SPY").strip().upper() or "SPY"
     watchlist_id = payload.get("watchlist_id")
@@ -11809,7 +11832,7 @@ def api_run():
     unified_scheduler.scan_started()
     try:
         ex = get_executor()
-        futs = {ex.submit(_scan_symbol, sym, root, benchmark, req_tfs): sym for sym in symbols}
+        futs = {ex.submit(_scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset): sym for sym in symbols}
         # Hard ceiling on the WHOLE scan, not just per-symbol: without
         # this, a single symbol whose worker thread genuinely hangs (not
         # slow -- actually stuck, e.g. a network call that never times

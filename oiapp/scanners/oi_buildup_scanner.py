@@ -856,7 +856,7 @@ def _load_price_cache(con: sqlite3.Connection, symbols: Sequence[str], cutoff: s
         has_price_cache = _table_exists(con, "price_cache")
         if has_price_cache:
             rows = con.execute(
-                f"SELECT symbol, date, close FROM price_cache WHERE date>=? AND symbol IN ({ph}) AND close IS NOT NULL AND close>0 ORDER BY symbol, date",
+                f"SELECT symbol, date, close FROM price_cache WHERE date>=? AND symbol IN ({ph}) AND close IS NOT NULL AND close>0 AND strftime('%w', date) NOT IN ('0','6') ORDER BY symbol, date",
                 [cutoff] + list(symbols),
             ).fetchall()
         latest_by_sym: Dict[str, Tuple[str, float]] = {}
@@ -876,7 +876,7 @@ def _load_price_cache(con: sqlite3.Connection, symbols: Sequence[str], cutoff: s
                 f"""
                 SELECT p.symbol, p.date, p.close
                 FROM price_cache p
-                JOIN (SELECT symbol, MAX(date) AS max_date FROM price_cache WHERE symbol IN ({ph2}) AND close IS NOT NULL AND close>0 GROUP BY symbol) m
+                JOIN (SELECT symbol, MAX(date) AS max_date FROM price_cache WHERE symbol IN ({ph2}) AND close IS NOT NULL AND close>0 AND strftime('%w', date) NOT IN ('0','6') GROUP BY symbol) m
                   ON m.symbol=p.symbol AND m.max_date=p.date
                 """,
                 list(missing),
@@ -913,6 +913,8 @@ def _load_price_cache(con: sqlite3.Connection, symbols: Sequence[str], cutoff: s
             if cur is None or dt > cur[0]:
                 latest_by_sym[sym] = (dt, float(close))
         for sym, (dt, close) in latest_by_sym.items():
+            if sym in {"SHOP", "KR", "SBUX"}:
+                logging.getLogger(__name__).info("OI spot audit %s date=%s close=%s primary=%s", sym, dt, close, sym in primary)
             out[(sym, "__latest__")] = close
             out[(sym, "__latest_date__")] = dt  # type: ignore[assignment]
     except Exception:
@@ -1007,7 +1009,7 @@ def _load_price_bars(con: sqlite3.Connection, symbols: Sequence[str], cutoff: st
                 f"""
                 SELECT symbol, date, open, high, low, close, volume
                 FROM price_cache
-                WHERE date>=? AND symbol IN ({ph}) AND close IS NOT NULL AND close>0
+                WHERE date>=? AND symbol IN ({ph}) AND close IS NOT NULL AND close>0 AND strftime('%w', date) NOT IN ('0','6')
                 ORDER BY symbol, date ASC
                 """,
                 [cutoff] + syms,

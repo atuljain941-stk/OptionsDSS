@@ -272,6 +272,7 @@ function _wlRenderTable() {
             style="font-size:11px;padding:3px 10px;border-radius:4px;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3);color:#22c55e;cursor:pointer;white-space:nowrap">
             ${wl.fetch_options_oi?'📊 Fetch OI':'💰 Fetch Price'}
           </button>
+          ${wl.fetch_options_oi ? `<button class="btn" onclick="_wlRunFetch(${wl.id},'${nm}','price')">💰 Fetch Price</button>` : ''}
           <button onclick="_wlRunIntradayPrice(${wl.id},'${nm}')" id="wl-intraday-price-${wl.id}"
             title="Fetch Tastytrade extended-hours candles once, then store compact two-minute bars plus premarket high/low for backtests. It does not poll every minute."
             style="font-size:11px;padding:3px 10px;border-radius:4px;background:rgba(14,165,233,.12);border:1px solid rgba(14,165,233,.3);color:#38bdf8;cursor:pointer;white-space:nowrap">
@@ -350,7 +351,7 @@ function _wlRenderTable() {
 }
 
 
-async function _wlRunFetch(id, name) {
+async function _wlRunFetch(id, name, fetchMode=null) {
   const st = document.getElementById('wl-status-'+id);
   const btn = document.getElementById('wl-run-'+id);
   const sourceEl = document.getElementById('wl-oi-source-'+id);
@@ -360,7 +361,7 @@ async function _wlRunFetch(id, name) {
   try {
     const d = await api(`/watchlists/${id}/fetch_data`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({oi_source: oiSource}),
+      body: JSON.stringify({oi_source: oiSource, fetch_mode: fetchMode}),
     });
     const msg = `⏳ ${d.mode} running for ${d.symbols} symbols → ${d.table} table`;
     if (st) st.textContent = msg;
@@ -384,7 +385,7 @@ async function _wlRunFetch(id, name) {
           // running on the shared background pool after this request
           // stopped waiting for them, so they may still land shortly.
           const toPart = lr.timed_out > 0 ? ` — ⏳ ${lr.timed_out} still finishing in the background (check again shortly)` : '';
-          if (st) st.textContent = `📊 ${s.fetched_today}/${s.symbols_total} fetched today → ${s.table}${errPart}${noOptPart}${toPart}`;
+          if (st) st.textContent = `📊 ${s.fetched_today}/${s.symbols_total} current through ${s.session || "today"} → ${s.table}${errPart}${noOptPart}${toPart}`;
           if (lr.sample_errors && lr.sample_errors.length) {
             addNotif('error', `${name}: ${lr.errored} symbol(s) failed`, lr.sample_errors.join(' | '), 'Watchlists');
           }
@@ -395,7 +396,7 @@ async function _wlRunFetch(id, name) {
         }
         const live = s.fetch_progress || {};
         const liveSuffix = live.message ? ` — ${live.message}` : '';
-        if (st) st.textContent = `${s.running ? '⏳' : '📊'} ${s.fetched_today}/${s.symbols_total} fetched today → ${s.table}${liveSuffix}`;
+        if (st) st.textContent = `${s.running ? '⏳' : '📊'} ${s.fetched_today}/${s.symbols_total} current through ${s.session || "today"} → ${s.table}${liveSuffix}`;
         // tastytrade runs far longer than yfinance (~20s/symbol at 3-way
         // concurrency vs yfinance's much faster per-symbol cost) -- the
         // original 60-poll (5 min) cutoff was tuned for yfinance and
@@ -406,7 +407,7 @@ async function _wlRunFetch(id, name) {
         if (!s.running || polls > maxPolls) {
           clearInterval(poll);
           if (btn) btn.disabled = false;
-          addNotif('ok', `${name}: fetch done`, `${s.fetched_today}/${s.symbols_total} → ${s.table}`, 'Watchlists');
+          addNotif(s.fetched_today === s.symbols_total ? 'ok' : 'error', `${name}: fetch ${s.fetched_today === s.symbols_total ? 'done' : 'incomplete'}`, `${s.fetched_today}/${s.symbols_total} → ${s.table}`, 'Watchlists');
           // Reload table to show updated Last Run timestamp
           await _wlLoad();
         }
@@ -690,7 +691,7 @@ async function _wlShowFetchHistory(wlId, wlName) {
     html += recorded('⏱ Fetch Intraday (2m)', a.fetch_intraday_price);
     html += '<div style="font-weight:600;color:#cbd5e1;margin:14px 0 3px">Live / latest action results</div>';
     if (fetch) html += row('🔄 Price / OI Fetch', fetch.running ? 'running' : 'ok',
-      `${fetch.fetched_today}/${fetch.symbols_total} written today → ${fetch.table}${fetch.fetch_progress?.message ? ' · ' + fetch.fetch_progress.message : ''}`);
+      `${fetch.fetched_today}/${fetch.symbols_total} current through ${fetch.session || "today"} → ${fetch.table}${fetch.fetch_progress?.message ? ' · ' + fetch.fetch_progress.message : ''}`);
     if (fetch) html += row('⏱ Fetch Intraday (2m)', fetch.intraday_running ? 'running' : (String(fetch.intraday_progress?.message || '').startsWith('Failed:') ? 'failed' : 'ok'),
       `${fetch.intraday_progress?.message || 'No active run'}${fetch.intraday_progress?.symbols != null ? ' · ' + fetch.intraday_progress.symbols + ' symbols' : ''}${fetch.intraday_progress?.bars != null ? ' · ' + fetch.intraday_progress.bars + ' bars' : ''}`);
     if (backfill) html += row('📈 Backfill History', backfill.running ? 'running' : (backfill.failed ? 'failed' : 'ok'),

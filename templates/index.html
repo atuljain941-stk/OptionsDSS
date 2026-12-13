@@ -1876,6 +1876,7 @@
               <option value="1h">1 Hour</option>
             </select>
           </div>
+          <div><label style="font-size:11px;color:var(--muted)">Bar offset</label><br><input id="pp-bar-offset" type="number" min="0" max="100" step="1" value="0" title="0 = latest candle; 1 = previous candle" style="width:75px"/></div>
           <div style="align-self:flex-end">
             <button class="btn btn-ghost" onclick="_ppSelectAll(true)" style="font-size:11px">Select All</button>
             <button class="btn btn-ghost" onclick="_ppSelectAll(false)" style="font-size:11px">Clear All</button>
@@ -3622,7 +3623,7 @@
 <script src="/static/watchlist_ui.js"></script>
 <script src="/static/trade_analyzer_ui.js"></script>
 <script src="/static/schwab_ui.js"></script>
-<script src="/static/institutional_scanner_ui.js"></script>
+<script src="/static/institutional_scanner_ui.js?v=pattern-offset-1"></script>
 <script src="/static/weekly_analysis_ui.js"></script>
 <script src="/static/candidate_board_ui.js"></script>
 <script src="/static/spy_earnings.js"></script>
