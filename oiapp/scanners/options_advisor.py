@@ -8,7 +8,7 @@ from datetime import datetime,date,timedelta
 from flask import Blueprint,request,jsonify,render_template
 from ..services.market_data_access import connection,history
 from ..services.delta_flow import ET,number
-from ..services.mrt_engine import positioning
+from ..services.positioning_access import positioning
 from ..services.mrt_quality import earnings_gate
 from ..services.tct_engine import targets
 from ..services.advisor_corridor import corridor,wall_weights
@@ -51,14 +51,18 @@ def analyze():
             row=con.execute("SELECT close,date FROM price_cache WHERE symbol=? AND close>0 AND date<=? ORDER BY date DESC LIMIT 1",(symbol,today.isoformat())).fetchone()
             if not row:return jsonify(error="No saved underlying close"),404
             spot=number(row[0]);price_date=str(row[1])
+            from ..services.daily_price_refresh import expected_session
+            if price_date < expected_session():
+                return jsonify(error=f'Stale underlying price ({price_date}); run Fetch Price first'),422
             expiries=[r[0] for r in con.execute("SELECT DISTINCT expiration FROM options WHERE symbol=? AND expiration BETWEEN ? AND ? ORDER BY expiration LIMIT ?",(symbol,(today+timedelta(days=lo)).isoformat(),(today+timedelta(days=hi)).isoformat(),count))]
             atr=ema13=ema50=None;technical_note=None
             try:
-                from .scanner_builder import _atr_series,_ema
+                from ..services.technical_access import technical_series
                 df=history(symbol,tf)
                 if df is not None and len(df)>=50:
-                    atr=number(_atr_series(df.High,df.Low,df.Close,14).iloc[-1])
-                    ema13=number(_ema(df.Close,13).iloc[-1]);ema50=number(_ema(df.Close,50).iloc[-1])
+                    series, atr_series = technical_series(df,tf)
+                    atr=number(atr_series.iloc[-1])
+                    ema13=number(series['ema13'].iloc[-1]);ema50=number(series['ema50'].iloc[-1])
                 else:technical_note="Insufficient optional candle context"
             except Exception as exc:technical_note=str(exc)
             if ema13 is not None and ema50 is not None and atr and atr>0:
