@@ -2,6 +2,10 @@
 import sqlite3
 import threading
 import time
+import hashlib
+from collections import OrderedDict
+import pandas as pd
+_ZONE_CACHE=OrderedDict()
 from contextlib import closing
 from datetime import datetime,date,timedelta
 from flask import Blueprint,jsonify,request,render_template
@@ -31,7 +35,7 @@ def scan():
     try:
         started=time.monotonic()
         timings={}
-        deadline=started+90
+        deadline=float("inf")
         timed_out=False
         body=request.get_json(silent=True) or {}
         tf="1d"
@@ -54,6 +58,8 @@ def scan():
             raise ValueError("Invalid thresholds")
         earnings_days=int(body.get("earnings_days",30))
         if not 0<=earnings_days<=90: raise ValueError("Invalid earnings buffer")
+        min_score=int(body.get("min_score",65))
+        if not 0<=min_score<=100: raise ValueError("Invalid confluence score")
         min_total_oi=int(body.get("min_total_oi",5000))
         if min_total_oi<0: raise ValueError("Minimum total OI must be nonnegative")
         with closing(connection()) as con:
@@ -90,10 +96,7 @@ def scan():
             if exclude_earnings: symbols=[sym for sym in symbols if earnings[sym]["pass"]]
             earnings_eligible=len(symbols)
             timings['earnings_filter']=round(time.monotonic()-started-timings['oi_filter'],3)
-            from .scanner_builder import _bulk_preload_daily_history,_bulk_preload_intraday_history
-            if symbols:
-                if tf in ('1d','1w'):_bulk_preload_daily_history(symbols)
-                else:_bulk_preload_intraday_history(symbols)
+            # Read canonical local history only as each eligible symbol is evaluated.
             timings['preload']=round(time.monotonic()-started-timings['oi_filter']-timings['earnings_filter'],3)
             candidates=[]; skipped=[]; processed=0
             for symbol in symbols:
@@ -120,7 +123,7 @@ def scan():
                     results.append(t)
                     continue
                 try:
-                    analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days)
+                    analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days,min_score)
                 except Exception as exc:
                     t.update(status="Analysis unavailable",reason=type(exc).__name__)
                 results.append(t)
@@ -158,14 +161,20 @@ def near_zones(symbol, daily, t, proximity):
         frame=daily if tf=="1d" else (history(symbol,"1w") if tf=="1w" else daily.resample("ME").agg({"Open":"first","High":"max","Low":"min","Close":"last"}).dropna().iloc[:-1])
         if frame is None or frame.empty: continue
         ctx={"timeframes":{tf:{"series":{k.lower():frame[k] for k in ("Open","High","Low","Close")}}}}
-        for zone in _tv_sr_channels(ctx,tf_default=tf):
+        digest=hashlib.sha256(pd.util.hash_pandas_object(frame[["Open","High","Low","Close"]],index=True).values.tobytes()).hexdigest()
+        key=(tf,digest)
+        if key not in _ZONE_CACHE:
+            _ZONE_CACHE[key]=_tv_sr_channels(ctx,tf_default=tf)
+            if len(_ZONE_CACHE)>1024: _ZONE_CACHE.popitem(last=False)
+        else: _ZONE_CACHE.move_to_end(key)
+        for zone in _ZONE_CACHE[key]:
             lo,hi=float(zone["lo"]),float(zone["hi"])
             if t["bias"]=="bullish" and lo>spot or t["bias"]=="bearish" and hi<spot: continue
             distance=max(lo-spot,spot-hi,0)/spot*100
             if distance<=proximity: zones.append(dict(tf=tf,lo=lo,hi=hi,distance_pct=distance))
     return sorted(zones,key=lambda z:z["distance_pct"])
 
-def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days):
+def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65):
     symbol=t["symbol"]; bias=t["bias"]; spot=t["spot"]; atr=t["atr"]
     t.update(expiry=expiry,status="Watch only",trades=[],flow="Unconfirmed")
     t["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings_days)
@@ -176,32 +185,30 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days):
         t["reason"]="Exact expiry missing from saved options";return
     t["positioning"]={k:v for k,v in p.items() if k!="rows"}
     t["significant_oi"]={kind:sorted([row for row in p["rows"] if row["kind"]==kind],key=lambda row:row["oi"],reverse=True)[:3] for kind in ("c","p")}
-    wall=p["put_wall" if bias=="bullish" else "call_wall"]
-    df=history(symbol,entry_tf)
-    if df is None or len(df)<12 or wall is None:
-        t["reason"]="Entry history or wall unavailable";return
-    recent=df.iloc[-5:-1]; last=df.iloc[-1]
     bullish=bias=="bullish"
-    trigger=float(recent.High.max() if bullish else recent.Low.min())
-    stop=min(float(recent.Low.min()),wall)-.25*atr if bullish else max(float(recent.High.max()),wall)+.25*atr
-    target=t["ema13"]; risk=abs(trigger-stop)
-    reward=(target-trigger)*(1 if bullish else -1)
-    confirmed=bool(last.Close>trigger if bullish else last.Close<trigger)
-    t.update(entry=trigger,stop=stop,tp1=target,tp2=t["ema50"],entry_confirmed=confirmed,
-             underlying_rr=reward/risk if risk else None,wall_distance_atr=abs(spot-wall)/atr)
+    zone=t["zones"][0]
+    stop=zone["lo"]-.25*atr if bullish else zone["hi"]+.25*atr
+    t.update(stop=stop,tp1=t["ema13"],tp2=t["ema50"],entry_confirmed=False)
+    try:
+        df=history(symbol,entry_tf)
+        if df is not None and len(df)>=12:
+            recent=df.iloc[-5:-1]; last=df.iloc[-1]
+            trigger=float(recent.High.max() if bullish else recent.Low.min())
+            t.update(entry=trigger,entry_confirmed=bool(last.Close>trigger if bullish else last.Close<trigger))
+    except ValueError:
+        pass
     from ..services.mrt_positioning import evidence,score
     ev=evidence(con,symbol,expiry,spot,bias,t["zones"],atr)
     if not ev:
         t["reason"]="Historical positioning unavailable";return
     t["historical_positioning"]=ev
-    t["confluence"]=score(ev,bias,atr)
+    t["confluence"]=score(ev,bias,atr,min_score)
     if not t["confluence"]["qualified"]:
         t["reason"]="OI stability/unwinding or wall migration not confirmed";return
-    zone=t["zones"][0]
-    stop=min(stop,zone["lo"]-.25*atr) if bullish else max(stop,zone["hi"]+.25*atr)
-    t["stop"]=stop
-    if abs(spot-wall)>2*atr:
-        t["reason"]="OI wall distant from technical setup";return
+    local=ev.get("migration",{}).get("oi",{}).get("current")
+    if not local:
+        t["reason"]="Local OI wall unavailable";return
+    t["wall_distance_atr"]=abs(spot-local["strike"])/atr
     from .greeks_strategy_scanner import _strike_universe
     universe=_strike_universe(symbol,expiry)
     if not universe.get("date"):
@@ -235,7 +242,7 @@ document.getElementById('mrt-save-schedule').onclick=async()=>{
 form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
 const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll("[name=stretch_filter]:checked")].map(e=>e.value),validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
-statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.earnings_eligible+' passed earnings policy · '+d.scanned+'/'+d.earnings_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
+statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.earnings_eligible+' passed earnings policy · '+d.scanned+'/'+d.earnings_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+Object.entries(d.timings).map(([k,v])=>k.replaceAll('_',' ')+': '+v.toFixed(2)+'s').join(' · ');
 const table=node('table','',root);const head=node('tr','',table);
 ['Symbol / Bias','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Positioning confirmation','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
 for(const x of d.results){
@@ -261,6 +268,7 @@ for(const x of d.results){
  const ev=x.historical_positioning||{}, w=ev.windows?.['5']||{};
  const pos=node('td','',tr);
  node('div','Score '+fmt(x.confluence?.score)+' / 100',pos);
+ node('small','Missing wall history: '+(x.confluence?.missing_migrations||[]).join(', '),pos);
  node('small','Support OI '+fmt(w.support?.state)+' '+fmt(w.support?.pct)+'% · Opposite OI '+fmt(w.opposite?.state)+' '+fmt(w.opposite?.pct)+'%',pos);
  for(const [k,v] of Object.entries(ev.migration||{}))node('div',k+' wall '+fmt(v.prior?.strike)+' → '+fmt(v.current?.strike),pos);
  const trade=node('td','',tr);
