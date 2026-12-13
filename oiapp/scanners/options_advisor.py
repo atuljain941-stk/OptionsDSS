@@ -11,6 +11,7 @@ from ..services.delta_flow import ET,number
 from ..services.mrt_engine import positioning,verticals
 from ..services.mrt_quality import earnings_gate
 from ..services.tct_engine import targets
+from ..services.advisor_corridor import corridor,condors
 
 advisor_bp=Blueprint("options_advisor",__name__,url_prefix="/options-advisor")
 LOCK=threading.Lock()
@@ -34,16 +35,16 @@ def analyze():
     try:
         b=request.get_json(silent=True) or {}
         symbol=str(b.get("symbol","")).strip().upper()
-        bias=b.get("bias","bullish");thesis=b.get("thesis","reversal")
+        bias="undetermined";thesis=b.get("thesis","reversal")
         tf=b.get("tf","1d")
         count=int(b.get("count",6));lo=int(b.get("min_dte",1));hi=int(b.get("max_dte",45))
         pop=float(b.get("pop",65))/100;rr=float(b.get("rr",1));lookback=int(b.get("lookback",5))
         earnings=int(b.get("earnings",30));width=float(b.get("width",10))
-        if not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",symbol) or bias not in ("bullish","bearish") or thesis not in ("trend","reversal") or tf not in ("1h","2h","4h","1d","1w"):
+        if not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",symbol) or thesis not in ("trend","reversal") or tf not in ("1h","2h","4h","1d","1w"):
             raise ValueError("Invalid symbol, bias, thesis or timeframe")
         if not (2<=count<=6 and 1<=lo<=hi<=45 and 0<pop<1 and 0<rr<=10 and 1<=lookback<=20 and 0<=earnings<=90 and 0<width<=100):
             raise ValueError("Invalid analysis thresholds")
-        today=datetime.now(ET).date();d=1 if bias=="bullish" else -1
+        today=datetime.now(ET).date()
         with closing(connection()) as con:
             con.set_progress_handler(lambda: int(time.monotonic()-started>45),10000)
             # Latest saved underlying price, not an option last price.
@@ -60,6 +61,12 @@ def analyze():
                     ema13=number(_ema(df.Close,13).iloc[-1]);ema50=number(_ema(df.Close,50).iloc[-1])
                 else:technical_note="Insufficient optional candle context"
             except Exception as exc:technical_note=str(exc)
+            if ema13 is not None and ema50 is not None and atr and atr>0:
+                if thesis=="trend" and abs(ema13-ema50)>=.25*atr:
+                    bias="bullish" if ema13>ema50 else "bearish"
+                elif thesis=="reversal" and abs(spot-ema13)>=.25*atr:
+                    bias="bullish" if spot<ema13 else "bearish"
+            d=1 if bias=="bullish" else -1 if bias=="bearish" else 0
             results=[]; flow_requests=[]
             for expiry in expiries:
                 if time.monotonic()-started>40:break
@@ -68,6 +75,7 @@ def analyze():
                 try:
                     p=positioning(con,symbol,expiry,spot,lookback)
                     if not p:item["reason"]="No saved positioning snapshot";continue
+                    item["corridor"]=corridor(p["rows"],spot,atr)
                     item["walls"]={k:v for k,v in p.items() if k!="rows"}
                     item["oi"]={k:sorted([r for r in p["rows"] if r["kind"]==k],key=lambda r:r["oi"],reverse=True)[:3] for k in ("c","p")}
                     from ..services.advisor_migration import migration
@@ -80,9 +88,26 @@ def analyze():
                     item["flow"]=saved_flow(con,symbol,expiry,today)
                     item["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings)
                     if not item["earnings"]["pass"]:item["reason"]=item["earnings"]["status"];continue
+                    calls={};puts={}
+                    for kind,k,oi,bid,ask,iv in con.execute("SELECT type,strike,oi,bid,ask,iv FROM options WHERE symbol=? AND expiration=? AND fetch_ts=?",(symbol,expiry,p["fetch_ts"])):
+                        side=calls if str(kind).lower().startswith("c") else puts
+                        side[float(k)]=dict(oi=oi,bid=bid,ask=ask,iv=iv)
+                    universe=dict(date=p["fetch_ts"],calls=calls,puts=puts)
+                    lower=item["corridor"]["support"];upper=item["corridor"]["resistance"]
+                    if lower and upper and atr and min(lower[0]["strength"],upper[0]["strength"])>=40 and min(lower[0]["distance_atr"],upper[0]["distance_atr"])>=.5 and (not d or (ema13 is not None and ema50 is not None and abs(ema13-ema50)<.75*atr)):
+                        item["condors"]=condors(universe,spot,lower[0]["strike"],upper[0]["strike"],item["dte"]/365,pop,rr,width)
+                    if not d:
+                        item["trades"]=item.get("condors",[])
+                        item["reason"]="Range candidate; flow and regime confirmation required" if item["trades"] else "Direction unclear; no qualifying range spread"
+                        continue
                     support=[r["strike"] for r in p["rows"] if r["kind"]==("p" if d==1 else "c") and r["oi"]>0 and d*(spot-r["strike"])>0]
-                    wall=p["put_wall" if d==1 else "call_wall"]
-                    if wall not in support:item["reason"]="Dominant protective-side OI wall not on protective side of spot";continue
+                    prefix="put" if d==1 else "call"
+                    choices=[p.get(prefix+"_"+metric+"_wall") for metric in ("gamma","delta")]+[p.get(prefix+"_wall")]
+                    choices=[k for k in choices if k in support and atr and abs(spot-k)<=2*atr]
+                    zones=lower if d==1 else upper
+                    near=[z for z in zones if z["distance_atr"] is not None and z["distance_atr"]<=2]
+                    wall=near[0]["strike"] if near else (min(choices,key=lambda k:abs(spot-k)) if choices else None)
+                    if wall not in support:item["reason"]="No nearby protective OI/GEX/DEX wall";continue
                     if not atr or atr<=0:item["reason"]="ATR unavailable for risk buffer";continue
                     stop=wall-d*.25*atr
                     goal=targets(p["rows"],spot,atr,bias,1.0)
@@ -91,7 +116,7 @@ def analyze():
                     item.update(stop=stop,target=target,watch_zone=wall,entry_reference=spot)
                     if target is None or d*(target-spot)<=0:item["reason"]="No directional target";continue
                     item["underlying_rr"]=d*(target-spot)/abs(spot-stop)
-                    if item["underlying_rr"]<rr:item["reason"]="Insufficient room to target";continue
+                    if item["underlying_rr"]<float(b.get("underlying_rr",.5)):item["reason"]="Insufficient room to target";continue
                     flow=item["flow"] or {};summary=flow.get("summary") or {}
                     net=number(summary.get("net_delta"))
                     if flow.get("day")==today.isoformat() and summary.get("read") in ("positive observed delta","negative observed delta") and net is not None and d*net<0:
@@ -116,7 +141,7 @@ def analyze():
                 evidence=live.get(x["expiry"])
                 x["live_flow"]=evidence
                 x["flow_alignment"]="Unconfirmed"
-                if evidence and evidence.get("qualified"):
+                if d and evidence and evidence.get("qualified"):
                     net=number(evidence.get("delta"))
                     if net is not None:
                         x["flow_alignment"]="Supportive" if d*net>0 else "Conflicting" if d*net<0 else "Neutral"
@@ -124,6 +149,10 @@ def analyze():
                     x["trades"]=[];x["status"]="Watch only";x["reason"]="Live observed delta conflicts with thesis"
                 elif x["trades"] and b.get("live_flow") is True and x["flow_alignment"]!="Supportive":
                     x["reason"]="Live flow unconfirmed; saved spread candidates only"
+            for x in results:
+                if x.get("condors") and x["flow_alignment"]!="Conflicting" and not (x.get("live_flow") or {}).get("qualified"):
+                    existing=x.get("trades",[])
+                    x["trades"]=existing+[t for t in x["condors"] if t not in existing]
             ranked=[dict(expiry=x["expiry"],dte=x["dte"],migration_score=x.get("migration_score",0),flow_alignment=x["flow_alignment"],**t) for x in results for t in x["trades"]]
             ranked.sort(key=lambda t:(t["flow_alignment"]=="Supportive",t["migration_score"],t["rr"],t["pop"]),reverse=True)
             return jsonify(live_error=live_error,symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=ranked[:3],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. Live flow, if requested, is a bounded sample; quotes remain saved.")
