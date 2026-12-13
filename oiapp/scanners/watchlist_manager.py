@@ -1199,7 +1199,7 @@ def watchlist_fetch_history(wl_id):
 _last_oi_fetch_result: dict = {}
 
 
-def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user_agent="?", referer="?", blocking=False, oi_source="yfinance"):
+def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user_agent="?", referer="?", blocking=False, oi_source="yfinance", fetch_mode=None):
     """The actual fetch logic, extracted from the fetch_data_for_watchlist
     Flask route below so it can ALSO be called from the new per-watchlist
     scheduler (_watchlist_schedule_loop) without needing a Flask request
@@ -1240,6 +1240,8 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
             _fetch_in_progress.discard(wl_id)
         return 404, {"error": "Watchlist not found"}
     wl_name, fetch_oi = wl[0], bool(wl[1])
+    if fetch_mode in ("price", "oi"):
+        fetch_oi = fetch_mode == "oi"
     syms = [r[0] for r in con.execute(
         "SELECT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol", (wl_id,)
     ).fetchall()]
@@ -1422,84 +1424,10 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                 except Exception as e:
                     print(f"[watchlist_manager] tastytrade backfill enqueue skipped: {e}")
         else:
-            import sqlite3 as sq
-            from ..config import DB_PATH as _OIAPP_DB_PATH  # centralized DB location
-            from ..services.market import mark_fetch_failed
-            from ..services.task_executor import get_background_executor
-            db = _OIAPP_DB_PATH
-            today = _dt.date.today().isoformat()
-            _price_stats = {"fetched": 0, "empty": 0, "errored": 0}
-
-            def _fetch_one(sym):
-                # Same reasoning as _fetch_oi_one above: a manual button
-                # click always attempts every symbol, regardless of
-                # whether it's cached as recently-failed from an earlier
-                # run.
-                import yfinance as yf
-                try:
-                    hist = yf.Ticker(sym).history(period="2d")
-                except Exception:
-                    mark_fetch_failed(sym)
-                    _price_stats["errored"] += 1
-                    return
-                if hist is None or hist.empty:
-                    mark_fetch_failed(sym)
-                    _price_stats["empty"] += 1
-                    return
-                r = hist.iloc[-1]
-                def _f(v, default=None):
-                    try:
-                        x = float(v)
-                        return x if x == x and abs(x) != float('inf') else default
-                    except Exception:
-                        return default
-                def _i(v, default=0):
-                    x = _f(v, None)
-                    return int(x) if x is not None else default
-                o = _f(r.get("Open")); h = _f(r.get("High")); lo = _f(r.get("Low")); cl = _f(r.get("Close"))
-                if cl is None:
-                    return
-                try:
-                    c = sq.connect(db)
-                    c.execute("""CREATE TABLE IF NOT EXISTS price_cache (
-                        symbol TEXT NOT NULL, date TEXT NOT NULL,
-                        open REAL, high REAL, low REAL, close REAL, volume INTEGER,
-                        PRIMARY KEY (symbol, date))""")
-                    c.execute("INSERT OR REPLACE INTO price_cache VALUES (?,?,?,?,?,?,?)",
-                              (sym, __import__("pandas").Timestamp(r.name).strftime("%Y-%m-%d"),
-                               round(o if o is not None else cl, 4), round(h if h is not None else cl, 4),
-                               round(lo if lo is not None else cl, 4), round(cl, 4), _i(r.get("Volume"))))
-                    c.commit(); c.close()
-                    _price_stats["fetched"] += 1
-                except Exception:
-                    pass
-
-            # Bounded concurrency via the shared pool instead of one
-            # symbol at a time -- for a few hundred symbols, sequential
-            # fetching means the slowest handful of symbols (delisted
-            # tickers hitting network timeouts) each add their full delay
-            # to the total, one after another. Uses submit() +
-            # bounded_as_completed (not .map()) because this is the
-            # app-wide SHARED executor -- never call shutdown() on it,
-            # and .map() with no timeout is exactly the unbounded-wait
-            # pattern fixed everywhere else in this app.
-            ex = get_background_executor()
-            from ..services.task_executor import rolling_as_completed
-            from ..services.bounded_wait import bounded_as_completed
-            for fut, sym in rolling_as_completed(ex, _fetch_one, syms, timeout=120,
-                    on_timeout=lambda ks: print(f"[watchlist_manager] price fetch: {len(ks)} symbol(s) "
-                                                 f"didn't finish in time: {ks[:20]}")):
-                pass
-            print(f"[watchlist_manager] price fetch for '{wl_name}' done: "
-                  f"{_price_stats['fetched']} fetched, {_price_stats['empty']} empty, "
-                  f"{_price_stats['errored']} errored (out of {len(syms)} symbols)")
-            log_alert_notification(
-                "WATCHLIST_FETCH", f"'{wl_name}': price fetch completed",
-                f"{_price_stats['fetched']}/{len(syms)} fetched, {_price_stats['empty']} empty, "
-                f"{_price_stats['errored']} errored",
-                source="scheduler" if source == "scheduler" else "manual",
-                severity="error" if _price_stats["errored"] > 0 else "info",
-            )
+            from ..services.daily_price_refresh import refresh_prices
+            stats = refresh_prices(syms, DB_PATH, lambda **v: _set_fetch_progress(wl_id, **v))
+            _set_fetch_progress(wl_id, **stats)
+            return stats
 
     # Per-action-type history: "Fetch Price" and "Fetch OI" on the same
     # watchlist used to share one "Last Run" column that whichever ran
@@ -1529,10 +1457,12 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                 run_id = log_run_start(action_key)
             except Exception as e:
                 print(f"[watchlist_manager] log_run_start failed (non-fatal, fetch proceeds anyway): {e}")
-            _run()
+            stats = _run()
+            success = fetch_oi or bool(stats and stats.get("current") == len(syms))
+            detail = f"{mode}: {len(syms)} symbols" if fetch_oi else f"Price: {stats['current']}/{len(syms)} current through {stats['session']}; {stats['rows']} rows written; {len(stats['stale_symbols'])} stale"
             if run_id is not None:
                 try:
-                    log_run_finish(run_id, True, f"{mode}: {len(syms)} symbols")
+                    log_run_finish(run_id, success, detail)
                 except Exception as e:
                     print(f"[watchlist_manager] log_run_finish failed (non-fatal): {e}")
             # Update last_fetch info
@@ -1543,10 +1473,10 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                 _c  = _sq.connect(_db)
                 _c.execute("""UPDATE watchlists SET last_fetch_at=?, last_fetch_mode=?, last_fetch_count=?
                               WHERE id=?""",
-                           (_dtt.datetime.now().strftime("%Y-%m-%d %H:%M"), mode, len(syms), wl_id))
+                           (_dtt.datetime.now().strftime("%Y-%m-%d %H:%M"), mode, len(syms) if fetch_oi else stats["current"], wl_id))
                 _c.commit(); _c.close()
             except: pass
-            _set_fetch_progress(wl_id, running=False, message="Completed",
+            _set_fetch_progress(wl_id, running=False, message=detail,
                                 finished_at=_dt.datetime.now().isoformat(timespec="seconds"))
         except Exception as e:
             _set_fetch_progress(wl_id, running=False, message=f"Failed: {type(e).__name__}: {e}",
@@ -1605,6 +1535,7 @@ def fetch_data_for_watchlist(wl_id):
         referer=request.headers.get("Referer", "?"),
         blocking=False,
         oi_source=oi_source,
+        fetch_mode=body.get("fetch_mode"),
     )
     return jsonify(payload), status
 
@@ -1685,7 +1616,14 @@ def watchlist_fetch_status(wl_id):
     syms = [r[0] for r in con.execute(
         "SELECT symbol FROM watchlist_symbols WHERE watchlist_id=?", (wl_id,)
     ).fetchall()]
+    with _fetch_progress_lock:
+        active_mode = _fetch_progress.get(wl_id, {}).get("mode")
+    if active_mode:
+        fetch_oi = active_mode == "Options OI"
     today = __import__("datetime").date.today().isoformat()
+    if not fetch_oi:
+        from ..services.daily_price_refresh import expected_session
+        today = expected_session()
     if fetch_oi:
         count = con.execute(
             f"SELECT COUNT(DISTINCT symbol) FROM options WHERE date=? AND symbol IN ({','.join(['?']*len(syms))})",
@@ -1708,7 +1646,7 @@ def watchlist_fetch_status(wl_id):
     with _intraday_fetch_progress_lock:
         intraday_progress = dict(_intraday_fetch_progress.get(wl_id, {}))
     result = {"watchlist": wl_name, "symbols_total": len(syms),
-              "fetched_today": count, "table": table,
+              "fetched_today": count, "table": table, "session": today,
               "running": fetch_running, "fetch_progress": fetch_progress,
               "intraday_running": intraday_running, "intraday_progress": intraday_progress}
     # Real error visibility -- previously this endpoint only ever
@@ -1716,7 +1654,7 @@ def watchlist_fetch_status(wl_id):
     # symbol failed looked identical to one still in progress from the
     # frontend's perspective (both show "0 fetched" and keep polling).
     last = _last_oi_fetch_result.get(wl_id)
-    if last:
+    if last and fetch_oi:
         result["last_run"] = {
             "fetched": last.get("fetched", 0), "errored": last.get("errored", 0),
             "no_options": last.get("no_options", 0), "total": last.get("total", 0),
