@@ -813,34 +813,10 @@ def _mid_price(row: Any, is_call: bool, spot: float, dte: int, fallback_iv: floa
     return _bs_price(spot, float(strike), dte, iv_pct, is_call)
 
 
-def _bs_price(S: float, K: float, T_days: int, iv_pct: float, is_call: bool) -> float:
-    try:
-        T = max(float(T_days), 1.0) / 365.0
-        sig = max(float(iv_pct or 20.0) / 100.0, 0.05)
-        sqt = math.sqrt(T)
-        d1 = (math.log(S / K) + 0.5 * sig * sig * T) / (sig * sqt)
-        d2 = d1 - sig * sqt
-
-        def cdf(x: float) -> float:
-            return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
-
-        if is_call:
-            return round(max(0.01, S * cdf(d1) - K * cdf(d2)), 2)
-        return round(max(0.01, K * cdf(-d2) - S * cdf(-d1)), 2)
-    except Exception:
-        intrinsic = max(0.0, (S - K) if is_call else (K - S))
-        return round(max(0.05, intrinsic + 0.20), 2)
+from ..services.option_models import calendar_price as _bs_price
 
 
-def _bs_delta(S: float, K: float, T_days: int, iv_pct: float, is_call: bool) -> float:
-    try:
-        T = max(float(T_days), 1.0) / 365.0
-        sig = max(float(iv_pct or 20.0) / 100.0, 0.05)
-        d1 = (math.log(S / K) + 0.5 * sig * sig * T) / (sig * math.sqrt(T))
-        cdf = 0.5 * (1.0 + math.erf(d1 / math.sqrt(2.0)))
-        return round(cdf if is_call else cdf - 1.0, 3)
-    except Exception:
-        return 0.5 if is_call else -0.5
+from ..services.option_models import calendar_delta as _bs_delta
 
 
 def _hist_iv_proxy(symbol: str) -> float:
