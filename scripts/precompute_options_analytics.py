@@ -9,6 +9,7 @@ def compute(watchlist, days=30):
     con=scan._connect()
     try:
         ac.install_revision_tracking(con)
+        ac.prune_derived_history()
         symbols=scan._watchlist_symbols(con,watchlist)
         if not symbols: raise ValueError("Empty watchlist")
         cutoff=(date.today()-timedelta(days=max(days+2,32)+4)).isoformat()
