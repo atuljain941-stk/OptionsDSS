@@ -8,7 +8,8 @@ from datetime import datetime,date,timedelta
 from flask import Blueprint,request,jsonify,render_template
 from .mrt_scanner import connection,history
 from ..services.delta_flow import ET,number
-from ..services.mrt_engine import positioning,verticals
+from ..services.mrt_engine import positioning
+from ..services.advisor_spreads import verticals
 from ..services.mrt_quality import earnings_gate
 from ..services.tct_engine import targets
 from ..services.advisor_corridor import corridor,condors,wall_weights
@@ -45,6 +46,8 @@ def analyze():
             raise ValueError("Invalid symbol, bias, thesis or timeframe")
         if not (2<=count<=6 and 1<=lo<=hi<=45 and 0<pop<1 and 0<rr<=10 and 1<=lookback<=20 and 0<=earnings<=90 and 0<width<=100):
             raise ValueError("Invalid analysis thresholds")
+        policy=dict(short_oi=int(b.get("short_oi",25)),wing_oi=int(b.get("wing_oi",10)),relative=float(b.get("relative",25))/100,absolute=float(b.get("absolute",.1)))
+        if not (0<=policy["short_oi"]<=100000 and 0<=policy["wing_oi"]<=100000 and 0<=policy["relative"]<=1 and 0<=policy["absolute"]<=1):raise ValueError("Invalid liquidity settings")
         today=datetime.now(ET).date()
         with closing(connection()) as con:
             con.set_progress_handler(lambda: int(time.monotonic()-started>45),10000)
@@ -97,15 +100,22 @@ def analyze():
                     universe=dict(date=p["fetch_ts"],calls=calls,puts=puts)
                     item["expected_move"]=expected_move(universe,spot,item["dte"])
                     lower=item["corridor"]["support"];upper=item["corridor"]["resistance"]
-                    ideas=[]
+                    ideas=[]; diagnostics={}
+                    item["rejections"]=diagnostics
                     for direction,zones,side_bias in ((1,lower,"bullish"),(-1,upper,"bearish")):
+                        if not zones:
+                            side=puts if direction==1 else calls
+                            eligible=[k for k in side if direction*(spot-k)>0]
+                            if eligible:
+                                k=min(eligible,key=lambda k:abs(k-spot))
+                                zones=[dict(strike=k,strength=0,oi=None,oi_change=None)]
                         for zone in zones[:2]:
-                            candidates=verticals(universe,side_bias,spot,zone["strike"],item["dte"]/365,min_pop=0,min_rr=0,max_width=width)
+                            candidates=verticals(universe,side_bias,spot,zone["strike"],item["dte"]/365,min_pop=0,min_rr=0,max_width=width,policy=policy,diagnostics=diagnostics)
                             for t in candidates:
                                 t.update(direction=direction,wall=zone["strike"],wall_strength=zone["strength"],zones=[("support" if direction==1 else "resistance",zone,t["short"])])
                                 ideas.append(t)
                     if lower and upper and min(lower[0]["strength"],upper[0]["strength"])>=40:
-                        for t in condors(universe,spot,lower[0]["strike"],upper[0]["strike"],item["dte"]/365,0,0,width):
+                        for t in condors(universe,spot,lower[0]["strike"],upper[0]["strike"],item["dte"]/365,0,0,width,policy=policy,diagnostics=diagnostics):
                             t.update(direction=0,wall_strength=min(lower[0]["strength"],upper[0]["strength"]),zones=[("support",lower[0],t["put_short"]),("resistance",upper[0],t["call_short"])])
                             ideas.append(t)
                     unique={}
@@ -113,7 +123,7 @@ def analyze():
                         key=(t["strategy"],t["short"],t["long"])
                         if key not in unique or t["wall_strength"]>unique[key]["wall_strength"]:unique[key]=t
                     item["ideas"]=list(unique.values())
-                    item["reason"]="No liquid priced structure at relevant walls" if not ideas else "Conditional saved-quote ideas"
+                    item["reason"]="No priced structure: "+", ".join(f"{k}: {v}" for k,v in diagnostics.items()) if not ideas else "Conditional saved-quote ideas"
                 except Exception as exc:item["reason"]=str(exc);item["status"]="Analysis unavailable"
             live={}
             live_error=None
