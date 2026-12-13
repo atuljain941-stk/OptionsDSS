@@ -249,27 +249,7 @@ def _get_ta(symbol: str, prefetched_df=None):
             return None
         n = len(C) - 1
 
-        def _ema_s(series, p):
-            k = 2 / (p + 1)
-            out = list(series)
-            for i in range(1, len(out)):
-                out[i] = series[i] * k + out[i - 1] * (1 - k)
-            return out
-
-        def _rsi_s(closes, p=14):
-            out = [50.0] * len(closes)
-            if len(closes) < p + 1:
-                return out
-            gains  = [max(closes[i] - closes[i-1], 0) for i in range(1, len(closes))]
-            losses = [max(closes[i-1] - closes[i], 0) for i in range(1, len(closes))]
-            ag = sum(gains[:p]) / p
-            al = sum(losses[:p]) / p
-            for i in range(p, len(closes)):
-                if i > p:
-                    ag = (ag * (p - 1) + gains[i-1]) / p
-                    al = (al * (p - 1) + losses[i-1]) / p
-                out[i] = (100 - 100 / (1 + ag / al)) if al > 0 else 100
-            return out
+        from ..services.technical_primitives import ema as _ema_s, rsi as _rsi_s
 
         # Core indicators
         rsi14_s  = _rsi_s(C, 14)
@@ -307,10 +287,8 @@ def _get_ta(symbol: str, prefetched_df=None):
             pass  # fall through to the locally-computed values above
 
         # MACD (12/26/9)
-        ema12 = _ema_s(C, 12)
-        ema26 = _ema_s(C, 26)
-        macd_line = [ema12[i] - ema26[i] for i in range(len(C))]
-        signal_line = _ema_s(macd_line, 9)
+        from ..services.technical_primitives import macd, atr_ema
+        macd_line, signal_line, _ = macd(C)
         macd_hist_v = macd_line[n] - signal_line[n]
         macd_hist_prev = macd_line[max(0,n-1)] - signal_line[max(0,n-1)]
         macd_cross_bull = macd_hist_prev < 0 <= macd_hist_v  # histogram just turned positive
@@ -361,8 +339,7 @@ def _get_ta(symbol: str, prefetched_df=None):
         else:               market_state = "RANGE"
 
         # ATR
-        tr = [max(H[i]-L[i], abs(H[i]-C[i-1]), abs(L[i]-C[i-1])) for i in range(1, len(C))]
-        atr = _ema_s(tr, 14)[-1]
+        atr = atr_ema(H, L, C, 14, include_first=False)[-1]
 
         # IV rank proxy (30d vs 90d HV)
         # Same NaN-guard fix as the duplicated copies of this calc in
@@ -375,7 +352,13 @@ def _get_ta(symbol: str, prefetched_df=None):
         _ivr_raw = (rv30/rv90) * 50 if rv90 else None
         ivr    = min(100, max(0, round(_ivr_raw))) if _ivr_raw is not None and _m.isfinite(_ivr_raw) else 40
 
+        from ..services.iv_context import option_iv_context
+        iv_ctx = option_iv_context(symbol)
+        observed_rank = iv_ctx.get("iv_rank")
         return {
+            "iv_rank_source": iv_ctx.get("iv_rank_source") if observed_rank is not None else "historical_volatility_proxy",
+            "iv_percentile": iv_ctx.get("iv_percentile"),
+            "iv_history_points": iv_ctx.get("iv_history_points", 0),
             "price":      round(C[n], 2),
             "prev_close": round(C[n-1], 2),
             "chg_pct":    round((C[n]-C[n-1])/C[n-1]*100, 2) if C[n-1] else 0,
@@ -395,7 +378,7 @@ def _get_ta(symbol: str, prefetched_df=None):
             "macd_hist_rising": macd_hist_rising,
             "atr":        round(atr, 2),
             "iv_est":     round(rv30, 1),
-            "iv_rank":    ivr,
+            "iv_rank":    observed_rank if observed_rank is not None else ivr,
             "trend":      trend,
             "momentum":   mom,
             "market_state": market_state,
@@ -534,7 +517,7 @@ def _get_oi_chart_data(symbol: str, expiry: str, spot: Optional[float], max_stri
         return {}
 
 
-def _get_pcr_and_walls(symbol: str, spot: float) -> Dict:
+def _get_pcr_and_walls(symbol: str, spot: float, ta=None) -> Dict:
     result = {"pcr": None, "call_wall": None, "put_wall": None, "gamma_flip": None,
               "max_pain": None, "top_call_walls": [], "top_put_walls": []}
     try:
@@ -569,7 +552,7 @@ def _get_pcr_and_walls(symbol: str, spot: float) -> Dict:
             dte = max(1, (datetime.strptime(exp, "%Y-%m-%d").date() - date.today()).days)
             rows = _oi_rows(symbol, exp)
             if rows:
-                ta_tmp = _get_ta(symbol) or {}
+                ta_tmp = ta if ta is not None else (_get_ta(symbol) or {})
                 iv = float(ta_tmp.get("iv_est") or 20.0)
                 gex = _compute_gex(rows, spot, dte, iv)
                 result["gamma_flip"] = gex.get("gamma_flip")
@@ -634,28 +617,7 @@ def _pick_best_expiry(symbol: str, dte_min: int = DTE_MIN, dte_max: int = DTE_MA
 
 # ── Option price estimator ─────────────────────────────────────────────────
 
-def _bs_price(S: float, K: float, T_days: int, iv_pct: float, is_call: bool) -> float:
-    """Black-Scholes approximate price."""
-    try:
-        T = max(T_days, 1) / 252.0
-        sig = max(iv_pct / 100.0, 0.05)
-        sqT = math.sqrt(T)
-        d1 = (math.log(S / K) + 0.5 * sig * sig * T) / (sig * sqT)
-        d2 = d1 - sig * sqT
-
-        def cdf(x):
-            t = 1 / (1 + 0.2316419 * abs(x))
-            poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
-            p = 1 - 0.3989422803 * math.exp(-0.5 * x * x) * poly
-            return p if x >= 0 else 1 - p
-
-        if is_call:
-            return max(0.01, round(S * cdf(d1) - K * cdf(d2), 2))
-        else:
-            return max(0.01, round(K * cdf(-d2) - S * cdf(-d1), 2))
-    except Exception:
-        intrinsic = max(0.0, S - K if is_call else K - S)
-        return max(0.05, round(intrinsic + 0.5, 2))
+from ..services.option_models import trading_price as _bs_price
 
 
 def _spread_credit(S, sell_K, buy_K, dte, iv, is_call) -> Tuple[float, float]:
@@ -1380,7 +1342,7 @@ def _scan_one(symbol: str, dte_min: int, dte_max: int, min_earn_days: int, min_s
         # 4. Market data
         rs = _get_rs_vs_spy(symbol, prefetched_df=prefetched_df)
         regime = _get_regime(symbol)
-        walls = _get_pcr_and_walls(symbol, spot)
+        walls = _get_pcr_and_walls(symbol, spot, ta)
         pcr = walls.get("pcr")
         put_wall = walls.get("put_wall")
         call_wall = walls.get("call_wall")
@@ -1853,7 +1815,7 @@ def api_symbol_detail():
 
     rs = _get_rs_vs_spy(symbol)
     regime = _get_regime(symbol)
-    walls = _get_pcr_and_walls(symbol, spot)
+    walls = _get_pcr_and_walls(symbol, spot, ta)
     pcr = walls.get("pcr")
 
     all_trades = _build_trade(

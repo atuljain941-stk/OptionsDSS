@@ -9,6 +9,7 @@ def compute(watchlist, days=30):
     con=scan._connect()
     try:
         ac.install_revision_tracking(con)
+        ac.prune_derived_history()
         symbols=scan._watchlist_symbols(con,watchlist)
         if not symbols: raise ValueError("Empty watchlist")
         cutoff=(date.today()-timedelta(days=max(days+2,32)+4)).isoformat()
@@ -23,11 +24,12 @@ def compute(watchlist, days=30):
             cached_iv=ac.read("iv",batch,iv_cutoff,con)
             missing_iv=[sym for sym in batch if sym not in cached_iv]
             oi=defaultdict(list)
-            for row in scan._raw_oi_summary(con,missing_oi,cutoff):
+            daily_rows=ac.daily_oi_rows(con,missing_oi,cutoff,compute=True)
+            for row in (daily_rows if daily_rows is not None else scan._raw_oi_summary(con,missing_oi,cutoff)):
                 oi[row["symbol"]].append(dict(row))
             prices=scan._load_price_cache(con,missing_flow,cutoff) if missing_flow else {}
             flow=scan._load_flow_snapshots(con,missing_flow,cutoff,prices) if missing_flow else {}
-            iv=scan._load_option_iv_rank_contexts(con,missing_iv,iv_cutoff) if missing_iv else {}
+            iv=scan._load_option_iv_rank_contexts(con,missing_iv,iv_cutoff,compute=True) if missing_iv else {}
             for kind,values,start in (("oi",oi,cutoff),("flow",flow,cutoff),("iv",iv,iv_cutoff)):
                 if values: ac.write(kind,values,start,sources,con)
             from oiapp.services.positioning_access import precompute

@@ -765,7 +765,32 @@ def _compute_iv_rank_from_series(values: Sequence[float], source: str = "option_
         "iv_rank_estimated": estimated,
     }
 
-def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str) -> Dict[str, Dict[str, Any]]:
+def _daily_iv_observation(rs):
+    pts: List[Tuple[float, float, float]] = []  # distance, iv_pct, weight
+    spots = [_safe_float(_row_get(r, "underlying"), None) for r in rs]
+    spots = [x for x in spots if x is not None and x > 0]
+    spot = sorted(spots)[len(spots)//2] if spots else None
+    for r in rs:
+        iv = _normalise_iv(_row_get(r, "iv"))
+        if iv is None:
+            continue
+        iv_pct = float(iv) * 100.0
+        k = _safe_float(_row_get(r, "strike"), None)
+        oi = max(1.0, _safe_float(_row_get(r, "oi"), 0.0) or 0.0)
+        dist = abs((k or 0.0) - spot) / max(0.01, spot) if spot and k else 0.0
+        pts.append((dist, iv_pct, oi))
+    if not pts:
+        return None
+    if spot:
+        near = sorted(pts, key=lambda x: x[0])[:8]
+    else:
+        near = pts
+    wsum = sum(x[2] for x in near) or float(len(near))
+    iv_val = sum(x[1] * x[2] for x in near) / wsum
+    return iv_val
+
+
+def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str, compute=True) -> Dict[str, Dict[str, Any]]:
     """Compute IV rank from historical option IV snapshots when available.
 
     This is better than the historical-volatility proxy for the Seller Flow card.
@@ -778,6 +803,17 @@ def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str
     cols = _table_columns(con, "options")
     if "iv" not in cols:
         return {}
+    from ..services import analytics_cache as ac
+    daily = ac.daily_iv_observations(con, syms, cutoff, _daily_iv_observation, compute=compute)
+    if daily is not None:
+        out = {}
+        for sym, pairs in daily.items():
+            if pairs:
+                ctx = _compute_iv_rank_from_series([v for _, v in pairs], "option_iv_history")
+                ctx["iv_history_points"] = len(pairs)
+                ctx["iv_asof"] = pairs[-1][0]
+                out[sym] = ctx
+        return out
     has_underlying = "underlying" in cols
     ph = ",".join(["?"] * len(syms))
     try:
@@ -805,27 +841,9 @@ def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str
         if not sym or not dt:
             continue
         rs = list(group)
-        pts: List[Tuple[float, float, float]] = []  # distance, iv_pct, weight
-        spots = [_safe_float(_row_get(r, "underlying"), None) for r in rs]
-        spots = [x for x in spots if x is not None and x > 0]
-        spot = sorted(spots)[len(spots)//2] if spots else None
-        for r in rs:
-            iv = _normalise_iv(_row_get(r, "iv"))
-            if iv is None:
-                continue
-            iv_pct = float(iv) * 100.0
-            k = _safe_float(_row_get(r, "strike"), None)
-            oi = max(1.0, _safe_float(_row_get(r, "oi"), 0.0) or 0.0)
-            dist = abs((k or 0.0) - spot) / max(0.01, spot) if spot and k else 0.0
-            pts.append((dist, iv_pct, oi))
-        if not pts:
+        iv_val = _daily_iv_observation(rs)
+        if iv_val is None:
             continue
-        if spot:
-            near = sorted(pts, key=lambda x: x[0])[:8]
-        else:
-            near = pts
-        wsum = sum(x[2] for x in near) or float(len(near))
-        iv_val = sum(x[1] * x[2] for x in near) / wsum
         series_by_sym[sym].append((dt, iv_val))
     out: Dict[str, Dict[str, Any]] = {}
     for sym, pairs in series_by_sym.items():
@@ -2867,7 +2885,8 @@ def run_oi_buildup_screener(
         cached_oi = ac.read("oi", all_syms, cutoff, con)
         missing_oi = [sym for sym in all_syms if sym not in cached_oi]
         oi_rows = [r for rows in cached_oi.values() for r in rows]
-        oi_rows.extend(_raw_oi_summary(con, missing_oi, cutoff))
+        daily_rows = ac.daily_oi_rows(con, missing_oi, cutoff)
+        oi_rows.extend(daily_rows if daily_rows is not None else _raw_oi_summary(con, missing_oi, cutoff))
         logging.getLogger(__name__).info("OI summary cache %d/%d", len(cached_oi), len(all_syms))
 
         oi_by_sym: Dict[str, List[OiRow]] = defaultdict(list)

@@ -460,27 +460,7 @@ def _oi_rows(symbol, expiry):
         return daily_expiry_rows(con,symbol,expiry)
 
 
-def _ema(arr, n):
-    k = 2/(n+1); out = list(arr)
-    for i in range(1, len(out)):
-        out[i] = arr[i]*k + out[i-1]*(1-k)
-    return out
-
-def _rsi(C, p=14):
-    if len(C) < p+1: return [50.0]*len(C)
-    out = [50.0]*len(C); g=l=0.0
-    for i in range(1, p+1):
-        d = C[i]-C[i-1]
-        if d>0: g+=d
-        else: l-=d
-    ag,al = g/p, l/p
-    out[p] = 100 if al==0 else 100-100/(1+ag/al)
-    for i in range(p+1, len(C)):
-        d = C[i]-C[i-1]
-        ag = (ag*(p-1)+max(d,0))/p
-        al = (al*(p-1)+max(-d,0))/p
-        out[i] = 100 if al==0 else 100-100/(1+ag/al)
-    return out
+from ..services.technical_primitives import ema as _ema, rsi as _rsi
 
 def _compute_ta(symbol):
     try:
@@ -498,8 +478,8 @@ def _compute_ta(symbol):
         n=len(C)-1
         rsi14=_rsi(C,14); ema90rsi=_ema(rsi14,90); ema20=_ema(C,20); ema50=_ema(C,50)
         rn=rsi14[n]; en=ema90rsi[n]; diff=rn-en
-        tr=[H[i]-L[i] if i==0 else max(H[i]-L[i],abs(H[i]-C[i-1]),abs(L[i]-C[i-1])) for i in range(len(C))]
-        atr=_ema(tr,14)[n]
+        from ..services.technical_primitives import atr_ema
+        atr=atr_ema(H,L,C,14)[n]
         sl=C[n-19:n+1]; mean=sum(sl)/20; std=math.sqrt(sum((x-mean)**2 for x in sl)/20)
         bbu=mean+2*std; bbl=mean-2*std
         bbp=((C[n]-bbl)/(bbu-bbl)*100) if bbu!=bbl else 50
@@ -1211,15 +1191,9 @@ def _safe_last(seq, default=None):
 
 
 def _macd_series(closes):
+    from ..services.technical_primitives import macd
     closes = [_finite_number(x, 0.0) or 0.0 for x in (closes or [])]
-    if not closes:
-        return [], [], []
-    ema12 = _series_ema(closes, 12)
-    ema26 = _series_ema(closes, 26)
-    macd = [a - b for a, b in zip(ema12, ema26)]
-    signal = _series_ema(macd, 9)
-    hist = [a - b for a, b in zip(macd, signal)]
-    return macd, signal, hist
+    return macd(closes)
 
 
 def _adx_last(highs, lows, closes, period=14):
@@ -1270,21 +1244,20 @@ def _resample_history(df, rule):
 
 
 def _fetch_tf_history(symbol, timeframe="1d"):
-    """Fetch OHLCV for a weekly-plan timeframe. 2h/4h are built from 1h bars."""
+    """Use shared completed local bars for positional timeframes."""
     sym = (symbol or "SPY").upper()
     tf = str(timeframe or "1d").lower()
-    from ..services.market import get_history_cached
+    tf = {"weekly": "1w", "1wk": "1w"}.get(tf, tf)
     try:
-        if tf in ("2h", "4h"):
-            df = get_history_cached(sym, period="90d", interval="1h")
-            return _resample_history(df, tf)
         if tf == "15m":
+            from ..services.market import get_history_cached
             return get_history_cached(sym, period="30d", interval="15m")
-        if tf == "1h":
-            return get_history_cached(sym, period="60d", interval="1h")
-        if tf in ("1w", "weekly"):
-            return get_history_cached(sym, period="2y", interval="1wk")
-        return get_history_cached(sym, period="1y", interval="1d")
+        from ..services.market_data_access import history
+        from .scanner_builder import _is_history_fresh_enough
+        if tf not in ("1d", "1w", "1h", "2h", "4h"):
+            return None
+        frame = history(sym, tf)
+        return frame if frame is not None and _is_history_fresh_enough(frame, tf) else None
     except Exception:
         return None
 
@@ -1770,29 +1743,12 @@ def api_weekly():
     DB = _OIAPP_DB_PATH
 
     # ── helpers ───────────────────────────────────────────────────────────
-    def ema_s(ser, p):
-        k = 2/(p+1); out = list(ser)
-        for i in range(1, len(out)): out[i] = ser[i]*k + out[i-1]*(1-k)
-        return out
-
-    def rsi_s(closes, p=14):
-        out = [50.0]*len(closes)
-        if len(closes) < p+1: return out
-        gains  = [max(closes[i]-closes[i-1], 0) for i in range(1, len(closes))]
-        losses = [max(closes[i-1]-closes[i], 0) for i in range(1, len(closes))]
-        ag = sum(gains[:p])/p; al = sum(losses[:p])/p
-        for i in range(p, len(closes)):
-            if i > p:
-                ag = (ag*(p-1)+gains[i-1])/p
-                al = (al*(p-1)+losses[i-1])/p
-            out[i] = 100 - 100/(1+ag/al) if al > 0 else 100
-        return out
+    ema_s = _ema
+    rsi_s = _rsi
 
     def macd_hist(closes):
         if len(closes) < 35: return 0.0
-        ef = ema_s(closes, 12); es = ema_s(closes, 26)
-        ml = [f-s for f,s in zip(ef,es)]
-        return round(ml[-1] - ema_s(ml, 9)[-1], 4)
+        return round(_macd_series(closes)[2][-1], 4)
 
     def norm_cdf(x):
         if x < 0: return 1 - norm_cdf(-x)
@@ -1814,13 +1770,9 @@ def api_weekly():
     iv_atm = 16.0; iv_rank = 50
     C = []
 
-    for _p in ["1y","6mo","3mo"]:
-        try:
-            from ..services.market import get_history_cached
-            h = get_history_cached(sym, period=_p, interval="1d")
-            if h is not None and not h.empty and len(h) >= 20:
-                C = h["Close"].tolist(); break
-        except: pass
+    h = _fetch_tf_history(sym, "1d")
+    if h is not None and not h.empty and len(h) >= 20:
+        C = h["Close"].dropna().tolist()
 
     if C:
         n      = len(C)-1
@@ -1877,6 +1829,11 @@ def api_weekly():
                 iv_rank = round(sum(1 for v in rv_hist if v<=rv_cur)/len(rv_hist)*100)
     except: pass
 
+    from ..services.iv_context import option_iv_context
+    iv_ctx = option_iv_context(sym)
+    observed_rank = iv_ctx.get("iv_rank")
+    if observed_rank is not None:
+        iv_rank = observed_rank
     dprof = profiles.get("1d") or {}
     ta = {
         "symbol": sym,
@@ -1889,6 +1846,9 @@ def api_weekly():
         "macd_hist": macd_h,
         "iv_atm": iv_atm,
         "iv_rank": iv_rank,
+        "iv_rank_source": iv_ctx.get("iv_rank_source") if observed_rank is not None else "historical_volatility_proxy",
+        "iv_percentile": iv_ctx.get("iv_percentile"),
+        "iv_history_points": iv_ctx.get("iv_history_points", 0),
         "atr": max(0.01, abs(spot) * 0.01),
         "volume": dprof.get("volume", 0.0),
         "avg_dollar_volume": (spot * float(dprof.get("volume") or 0.0)) if spot else 0.0,
@@ -2428,15 +2388,7 @@ def api_full():
 
 import math as _math
 
-def _bs_gamma(S, K, T_days, iv, r=0.0):
-    """Black-Scholes gamma at a given strike."""
-    if T_days <= 0 or iv <= 0 or S <= 0 or K <= 0:
-        return 0.0
-    T = max(T_days / 262.0, 1/262.0)  # Subhadip Method: T = biz_days/262, r=0
-    v = iv / 100.0
-    d1 = (_math.log(S / K) + 0.5 * v * v * T) / (v * _math.sqrt(T))
-    phi_d1 = _math.exp(-0.5 * d1 * d1) / _math.sqrt(2 * _math.pi)
-    return phi_d1 / (S * v * _math.sqrt(T))
+from ..services.option_models import gex_gamma as _bs_gamma
 
 
 def _gex_at_price(rows, price, T_days, iv_atm):

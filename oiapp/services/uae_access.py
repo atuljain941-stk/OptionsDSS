@@ -28,7 +28,7 @@ def context(symbol, tf, frame=None):
             result[f"{side}_{name}_age"]=sb._uae_signal_age(bundle,f"{side}_{key}",max_bars=20,base_offset=offset)
     return result
 
-def cached_context(con, symbol, tf, compute=False):
+def cached_context(con, symbol, tf, compute=True):
     import hashlib
     import pandas as pd
     from . import analytics_cache as ac
@@ -48,7 +48,11 @@ def cached_context(con, symbol, tf, compute=False):
     if value:
         import math
         value={k:(None if isinstance(v,float) and not math.isfinite(v) else v.item() if hasattr(v,"item") else v) for k,v in value.items()}
-        ac.write("uae",{symbol:value},key,{symbol:revision},con)
+        try:
+            ac.write("uae",{symbol:value},key,{symbol:revision},con)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("UAE cache write failed for %s %s", symbol, tf, exc_info=True)
     return value
 
 def seller_context(con,symbol):
