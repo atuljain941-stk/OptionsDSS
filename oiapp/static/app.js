@@ -518,7 +518,13 @@ window.addEventListener('DOMContentLoaded', async () => {
   setupTabs();
   initSmartNavigation();
   initSqlSavedQueries();
-  const _qpTab = new URLSearchParams(window.location.search).get('tab');
+  const popupParams = new URLSearchParams(window.location.search);
+  if (popupParams.get('oi_popup') === '1') {
+    document.querySelector('[data-tab="dashboard"]')?.click();
+    await initDashboard();
+    return;
+  }
+  const _qpTab = popupParams.get('tab');
   if (_qpTab) setTimeout(() => document.querySelector(`[data-tab="${_qpTab}"]`)?.click(), 0);
 
   // ── Preload bootstrap data (single fast DB call, no yfinance) ──────────
@@ -648,7 +654,18 @@ function _setTopbarMessage(messages, events, news) {
   const speed = `Ticker speed: ${_topbarMarqueeSpeedSec()}s`;
   board.title = [refresh, checked, speed, [...macroMsgs, ...newsItems.map(n => n.headline)].join('  | ')].filter(Boolean).join(' · ');
 }
+function _usEquityClock() {
+  const parts = new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
+  const get = k => parts.find(p=>p.type===k)?.value;
+  const weekend = ['Sat','Sun'].includes(get('weekday'));
+  const minute = Number(get('hour'))*60+Number(get('minute'));
+  return {weekend,regular:!weekend && minute>=570 && minute<960};
+}
+let _topbarLastLoad = 0, _topbarInFlight = false;
 async function _loadTopbarMarketContext(opts={}) {
+  if (_topbarInFlight) return;
+  if (!opts.forceNews && (document.hidden || Date.now()-_topbarLastLoad<60000)) return;
+  _topbarInFlight = true;
   const refreshBtn = document.getElementById('topbar-news-refresh-now');
   if (opts.forceNews && refreshBtn) refreshBtn.classList.add('is-loading');
   try {
@@ -679,6 +696,8 @@ async function _loadTopbarMarketContext(opts={}) {
   } catch(e) {
     _setTopbarMessage([`⚠️ Market message board unavailable: ${e.message || e}`], [], null);
   } finally {
+    _topbarInFlight = false;
+    _topbarLastLoad = Date.now();
     if (refreshBtn) refreshBtn.classList.remove('is-loading');
   }
 }
@@ -720,9 +739,11 @@ function _initTopbarMarketContext() {
   // every five minutes. Paused billboard also skips these background pulls —
   // the manual ↻ button still works while paused.
   _topbarCtxTimer = setInterval(() => {
-    if (_topbarMarqueePaused()) return;
-    _loadTopbarMarketContext();
-  }, 5 * 60 * 1000);
+    if (_topbarMarqueePaused() || document.hidden) return;
+    const clock = _usEquityClock();
+    const interval = (clock.weekend ? 60 : clock.regular ? 5 : 30)*60000;
+    if (Date.now()-_topbarLastLoad >= interval-1000) _loadTopbarMarketContext();
+  }, 60000);
 }
 
 
@@ -734,7 +755,11 @@ async function initDashboard() {
   const sideEl = document.getElementById('per-side-input');
   if (!symEl||!expEl) return;
 
-  symEl.value = currentSymbol = 'SPY';
+  const params = new URLSearchParams(window.location.search);
+  const requested = (params.get('symbol') || 'SPY').trim().toUpperCase();
+  symEl.value = currentSymbol = /^[A-Z0-9.^=/-]{1,24}$/.test(requested) ? requested : 'SPY';
+  const requestedExpiry = params.get('expiry');
+  if (requestedExpiry && /^\d{4}-\d{2}-\d{2}$/.test(requestedExpiry)) expEl.dataset.preselect = requestedExpiry;
   uc(symEl);
 
   await _dashLoad(currentSymbol);
@@ -818,6 +843,10 @@ async function _dashLoad(symbol) {
 
   // Default to the nearest future expiry
   const want = (expEl.dataset.preselect||'').trim();
+  if (want && !exps.includes(want) && new URLSearchParams(window.location.search).get('oi_popup') === '1') {
+    expEl.add(new Option(want, want));
+    exps.push(want);
+  }
   if (want && exps.includes(want)) {
     currentExpiration = want;
   } else {
@@ -3244,7 +3273,7 @@ function _jrnSetAutoRefresh(freq, opts={}) {
   if (st) st.textContent = 'every ' + f;
   _jrnAutoRefreshTimer = setInterval(async () => {
     const tabActive = document.getElementById('tab-journal')?.classList.contains('active');
-    if (!tabActive || _jrnActiveTab !== 'open') return;
+    if (!tabActive || _jrnActiveTab !== 'open' || document.hidden || !_usEquityClock().regular) return;
     const st2 = document.getElementById('jrn-auto-refresh-status');
     if (st2) st2.textContent = 'refreshing…';
     try { await jrnRefreshAll(); }
@@ -4310,7 +4339,10 @@ async function _jrnFetchLive(tid) {
   }
 }
 
+let _jrnRefreshInFlight = false;
 async function jrnRefreshAll() {
+  if (_jrnRefreshInFlight) return;
+  _jrnRefreshInFlight = true;
   const s = document.getElementById('jrn-status');
   if (s) s.innerHTML = '⏳ Refreshing…';
   try {
@@ -4320,6 +4352,7 @@ async function jrnRefreshAll() {
     if (typeof _loadPortfolioHeader === 'function') await _loadPortfolioHeader();
     if (s) s.innerHTML = `✅ Refreshed ${(results||[]).length} trades`;
   } catch(e) { if (s) s.innerHTML = `❌ ${e.message}`; }
+  finally { _jrnRefreshInFlight = false; }
 }
 
 _jrnCloseId = null;
