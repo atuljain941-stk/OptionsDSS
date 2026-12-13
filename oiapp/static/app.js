@@ -1992,6 +1992,32 @@ window._scannerLoadExpiries = _scannerLoadExpiries;
 
 let _oppData = [];
 
+async function loadOptionsScannerWatchlists() {
+  const sel = document.getElementById('options-scanner-watchlist');
+  if (!sel) return;
+  const previous = sel.dataset.loaded ? sel.value : (localStorage.getItem('optionsScannerWatchlist') || '');
+  const d = await api('/watchlists/');
+  if (!Array.isArray(d.watchlists)) throw new Error('Unable to load watchlists');
+  sel.replaceChildren(new Option('All symbols',''));
+  for (const w of d.watchlists) sel.add(new Option(w.name, String(w.id)));
+  if (previous && !Array.from(sel.options).some(o=>o.value===previous)) {
+    sel.add(new Option('Unavailable watchlist',previous));
+  }
+  sel.value = previous;
+  sel.dataset.loaded = '1';
+}
+window.loadOptionsScannerWatchlists = loadOptionsScannerWatchlists;
+async function optionsScannerScope() {
+  const sel = document.getElementById('options-scanner-watchlist');
+  if (sel && !sel.dataset.loaded) await loadOptionsScannerWatchlists();
+  const params = new URLSearchParams();
+  if (sel?.value) params.set('watchlist_id',sel.value);
+  const sector = document.getElementById('scanner-sector-filter')?.value;
+  if (sector) params.set('sector',sector);
+  return params.toString();
+}
+document.addEventListener('DOMContentLoaded',()=>loadOptionsScannerWatchlists().catch(console.warn));
+
 async function runOpportunityScanner() {
   const minDte = document.getElementById('opp_min_dte')?.value || 21;
   const maxDte = document.getElementById('opp_max_dte')?.value || 60;
@@ -2000,14 +2026,16 @@ async function runOpportunityScanner() {
   const resEl  = document.getElementById('opp-results');
   const tblEl  = document.getElementById('opp-table');
 
-  if (statEl) statEl.innerHTML = `<span style="color:var(--accent)">⏳ Scanning all symbols (max ${maxDte}DTE, $${wing} wide)… this may take 30-60s</span>`;
+  if (statEl) statEl.innerHTML = `<span style="color:var(--accent)">⏳ Scanning selected universe (max ${maxDte}DTE, $${wing} wide)… this may take 30-60s</span>`;
   if (resEl)  resEl.style.display = 'none';
   if (tblEl)  tblEl.innerHTML = '';
   document.getElementById('scanner-results').innerHTML = '';
 
   try {
     const sectorF = document.getElementById('scanner-sector-filter')?.value || '';
-    const d = await api(`/api/scanner/opportunities?min_dte=${minDte}&max_dte=${maxDte}&wing=${wing}&sector=${sectorF}`);
+    const started = performance.now();
+    const scope = await optionsScannerScope();
+    const d = await api(`/api/scanner/opportunities?min_dte=${minDte}&max_dte=${maxDte}&wing=${wing}&${scope}`);
     _oppData = d.opportunities || [];
     const sum = d.summary || {};
 
@@ -2018,7 +2046,7 @@ async function runOpportunityScanner() {
     const rb      = sum.regime_breakdown || {};
 
     if (statEl) statEl.innerHTML = `
-      <span style="color:var(--green)">✅ ${found} opportunities across ${scanned} symbols</span>
+      <span style="color:var(--green)">✅ ${found} opportunities across ${scanned} symbols · ${((performance.now()-started)/1000).toFixed(1)}s</span>
       ${sum.errors?.length ? `<span style="color:var(--muted);margin-left:12px">| ${sum.errors.length} errors</span>` : ''}`;
 
     // Regime chips — use detail_breakdown from v5
@@ -2427,16 +2455,20 @@ async function runScanner(type) {
   else if (type==='trend_exhaustion') url=`/api/scanner/trend_exhaustion`;
   else { statEl.textContent='Unknown scanner'; return; }
   try {
+    const started = performance.now();
+    const scope = await optionsScannerScope();
+    if (scope) url += (url.includes("?")?"&":"?")+scope;
     let data=await api(url);
+    const meta = data;
     if (type === 'trend_exhaustion' && data && Array.isArray(data.results)) data = data.results;
     // apply expiry filter if set
-    if (filterExpiry && Array.isArray(data)) {
+    if (type !== "trend_exhaustion" && filterExpiry && Array.isArray(data)) {
       data=data.filter(r=>(r.expiry||r.expiration)===filterExpiry);
     }
     // always filter out past expiries
     if (Array.isArray(data)) data=data.filter(r=>{const e=r.expiry||r.expiration||''; return !e||e>=_TODAY;});
     _sd=Array.isArray(data)?data:[]; _sc=SCOLS[type]||[]; _sCol=null;
-    statEl.innerHTML=`✅ <b>${data.length}</b> result(s)&nbsp;<span class="c-muted" style="font-size:10px">Click headers to sort · type to filter</span>`;
+    statEl.innerHTML=`✅ <b>${data.length}</b> result(s) · ${((performance.now()-started)/1000).toFixed(1)}s ${meta.symbols_requested != null ? `· ${meta.symbols_processed}/${meta.symbols_requested} processed · ${meta.timed_out_symbols?.length || 0} timed out` : ""}&nbsp;<span class="c-muted" style="font-size:10px">Click headers to sort · type to filter</span>`;
     _renderScanTbl();
   } catch(e){statEl.textContent='❌ '+e.message;}
 }
