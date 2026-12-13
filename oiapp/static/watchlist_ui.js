@@ -261,6 +261,8 @@ function _wlRenderTable() {
         ${_scheduleStepRow(wl, 'schedule_price_oi_time', 'schedule_price_oi_last_date', wl.fetch_options_oi ? 'OI' : 'Price', wl.id, false)}
         ${_scheduleStepRow(wl, 'schedule_earnings_time', 'schedule_earnings_last_date', 'Earnings', wl.id, true)}
         ${_scheduleStepRow(wl, 'schedule_indicators_time', 'schedule_indicators_last_date', 'Indicators', wl.id, true)}
+        ${_scheduleStepRow(wl, 'schedule_price_only_time', 'schedule_price_only_last_date', 'Price only', wl.id, false)}
+        ${_scheduleStepRow(wl, 'schedule_oi_only_time', 'schedule_oi_only_last_date', 'OI only', wl.id, false)}
         ${_scheduleStepRow(wl, 'schedule_analytics_time', 'schedule_analytics_last_date', 'OI Analytics', wl.id, false)}
         ${_scheduleStepRow(wl, 'schedule_corporate_events_time', 'schedule_corporate_events_last_date', 'Corp Events', wl.id, true)}
         ${_scheduleStepRow(wl, 'schedule_volume_profile_time', 'schedule_volume_profile_last_date', 'Vol Profile', wl.id, true)}
@@ -776,6 +778,8 @@ const _WL_SCHEDULE_FIELD_LABELS = {
   schedule_earnings_time: 'Earnings',
   schedule_indicators_time: 'Indicators',
   schedule_analytics_time: 'OI Analytics',
+  schedule_price_only_time: 'Price only',
+  schedule_oi_only_time: 'OI only',
   schedule_corporate_events_time: 'Corp Events',
   schedule_volume_profile_time: 'Vol Profile',
   schedule_intraday_price_time: 'Intraday 2m',
