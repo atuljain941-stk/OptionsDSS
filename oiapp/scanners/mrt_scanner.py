@@ -3,7 +3,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
-from datetime import datetime,date
+from datetime import datetime,date,timedelta
 from flask import Blueprint,jsonify,request,render_template
 from ..config import DB_PATH
 from ..services.delta_flow import ET,number
@@ -34,18 +34,17 @@ def scan():
         deadline=started+90
         timed_out=False
         body=request.get_json(silent=True) or {}
-        tf=body.get("tf","2h")
+        tf="1d"
         entry_tf=body.get("entry_tf","1h")
         if tf not in ("1h","2h","4h","1d","1w") or entry_tf not in ("1h","2h","4h","1d"):
             raise ValueError("Unsupported cached timeframe")
-        expiry=date.fromisoformat(body["expiry"])
         today=datetime.now(ET).date()
-        from ..services.mrt_bars import schedule_for
-        if expiry.isoformat() not in schedule_for(today.year,expiry.isoformat()).index.strftime("%Y-%m-%d"):
-            raise ValueError("Selected expiration is not an exchange trading day; choose a listed expiry")
-        dte=(expiry-today).days
-        if not 1<=dte<=45: raise ValueError("Select exact expiration 1–45 calendar days ahead")
-        threshold=float(body.get("rsi",20)); stretch=float(body.get("stretch",2)); gap=float(body.get("gap",1.5))
+        target_dte=int(body.get("target_dte",30))
+        proximity=float(body.get("sr_proximity",0.5))
+        if not 1<=target_dte<=45 or not 0<proximity<=10:
+            raise ValueError("Invalid target DTE or S/R proximity")
+        exclude_earnings=str(body.get("exclude_earnings","1"))!="0"
+        threshold=float(body.get("rsi",20)); stretch=float(body.get("stretch",1.5)); gap=float(body.get("gap",1.5))
         filters=body.get("stretch_filters",["rsi","close","gap"])
         logic=body.get("stretch_logic","all")
         if not isinstance(filters,list) or not filters or any(k not in ("rsi","close","gap") for k in filters) or logic not in ("all","any"):
@@ -61,30 +60,41 @@ def scan():
             symbols=[r[0] for r in con.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(int(body["watchlist"]),))]
             if len(symbols)>250: raise ValueError("Watchlist limit is 250 symbols")
             watchlist_size=len(symbols)
-            totals={}
+            totals={}; expiries={}; earnings={}; rejected=[]
             if symbols:
                 ph=",".join("?" for _ in symbols)
-                rows=con.execute(f"""WITH latest_day AS (
-                    SELECT symbol,MAX(date) AS day FROM options
-                    WHERE expiration=? AND symbol IN ({ph}) GROUP BY symbol
-                ), latest_stamp AS (
-                    SELECT o.symbol,d.day,MAX(o.fetch_ts) AS stamp
-                    FROM latest_day d JOIN options o ON o.symbol=d.symbol AND o.date=d.day
-                    WHERE o.expiration=? GROUP BY o.symbol,d.day
-                )
-                SELECT o.symbol,SUM(o.oi) FROM latest_stamp s JOIN options o
-                ON o.symbol=s.symbol AND o.date=s.day AND o.fetch_ts IS s.stamp
-                WHERE o.expiration=? AND lower(o.type) IN ('call','put','c','p')
-                GROUP BY o.symbol""",(expiry.isoformat(),*symbols,expiry.isoformat(),expiry.isoformat())).fetchall()
-                totals={r[0]:r[1] for r in rows if r[1] is not None}
+                listed=con.execute(f"SELECT DISTINCT symbol,expiration FROM options WHERE symbol IN ({ph}) AND expiration BETWEEN ? AND ?",(*symbols,(today+timedelta(days=max(1,target_dte-10))).isoformat(),(today+timedelta(days=min(45,target_dte+10))).isoformat())).fetchall()
+                for sym,exp in listed:
+                    distance=abs((date.fromisoformat(exp)-today).days-target_dte)
+                    if sym not in expiries or (distance,exp)<(abs((date.fromisoformat(expiries[sym])-today).days-target_dte),expiries[sym]):
+                        expiries[sym]=exp
+                groups={}
+                for sym,exp in expiries.items(): groups.setdefault(exp,[]).append(sym)
+                for exp,group in groups.items():
+                    ph=",".join("?" for _ in group)
+                    rows=con.execute(f"""WITH latest AS (
+                        SELECT symbol,MAX(date) day FROM options WHERE expiration=? AND symbol IN ({ph}) GROUP BY symbol
+                    ), stamps AS (
+                        SELECT o.symbol,l.day,MAX(o.fetch_ts) stamp FROM latest l JOIN options o ON o.symbol=l.symbol AND o.date=l.day
+                        WHERE o.expiration=? GROUP BY o.symbol,l.day
+                    ) SELECT o.symbol,SUM(o.oi) FROM stamps s JOIN options o ON o.symbol=s.symbol AND o.date=s.day AND o.fetch_ts IS s.stamp
+                    WHERE o.expiration=? AND lower(o.type) IN ('call','put','c','p') GROUP BY o.symbol
+                    HAVING COUNT(o.oi)=COUNT(*) AND COUNT(*)=COUNT(DISTINCT lower(o.type)||':'||o.strike)""",(exp,*group,exp,exp)).fetchall()
+                    totals.update({r[0]:r[1] for r in rows if r[1] is not None})
             symbols=[sym for sym in symbols if sym in totals and totals[sym]>=min_total_oi]
             eligible_count=len(symbols)
             timings['oi_filter']=round(time.monotonic()-started,3)
+            for sym in symbols:
+                earnings[sym]=earnings_gate(con,sym,today,date.fromisoformat(expiries[sym]),earnings_days)
+                if not earnings[sym]["pass"]: rejected.append(dict(symbol=sym,**earnings[sym]))
+            if exclude_earnings: symbols=[sym for sym in symbols if earnings[sym]["pass"]]
+            earnings_eligible=len(symbols)
+            timings['earnings_filter']=round(time.monotonic()-started-timings['oi_filter'],3)
             from .scanner_builder import _bulk_preload_daily_history,_bulk_preload_intraday_history
             if symbols:
                 if tf in ('1d','1w'):_bulk_preload_daily_history(symbols)
                 else:_bulk_preload_intraday_history(symbols)
-            timings['preload']=round(time.monotonic()-started-timings['oi_filter'],3)
+            timings['preload']=round(time.monotonic()-started-timings['oi_filter']-timings['earnings_filter'],3)
             candidates=[]; skipped=[]; processed=0
             for symbol in symbols:
                 if time.monotonic()>=deadline-25:
@@ -96,19 +106,21 @@ def scan():
                     if not t:
                         skipped.append(dict(symbol=symbol,reason="Missing or insufficient completed indicator history",bars=0 if frame is None else len(frame),latest=None if frame is None or frame.empty else str(frame.index[-1])))
                         continue
-                    if t["bias"]: candidates.append(dict(symbol=symbol,total_oi=totals[symbol],**t))
+                    if t["bias"]:
+                        zones=near_zones(symbol,frame,t,proximity)
+                        if zones: candidates.append(dict(symbol=symbol,total_oi=totals[symbol],expiry=expiries[symbol],earnings=earnings[symbol],zones=zones,**t))
                 except Exception as exc: skipped.append(dict(symbol=symbol,reason=str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
-            timings['technical']=round(time.monotonic()-started-timings['preload']-timings['oi_filter'],3)
+            timings['technical']=round(time.monotonic()-started-timings['preload']-timings['oi_filter']-timings['earnings_filter'],3)
             candidates.sort(key=lambda r:max(abs(r[k])/limit for f,k,limit in (("rsi","rsidiff90",threshold),("close","stretch",stretch),("gap","ema_gap",gap)) if f in filters and r[k] is not None),reverse=True)
             results=[]
-            for t in candidates[:15]:
+            for t in candidates:
                 if time.monotonic()>=deadline:
                     timed_out=True
                     t.update(status="Technical candidate",reason="Options analysis deferred: time budget",trades=[])
                     results.append(t)
                     continue
                 try:
-                    analyze(con,t,expiry.isoformat(),dte,entry_tf,pop,rr,today,earnings_days)
+                    analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days)
                 except Exception as exc:
                     t.update(status="Analysis unavailable",reason=type(exc).__name__)
                 results.append(t)
@@ -131,12 +143,27 @@ def scan():
             except Exception as exc:
                 for r in results:r["live_error"]=type(exc).__name__
         results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
-        return jsonify(partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,shortlisted=len(candidates),analyzed=len(results),
+        return jsonify(partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,earnings_eligible=earnings_eligible,earnings_flagged=rejected,target_dte=target_dte,shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated MRT probability.")
     except (ValueError,KeyError,TypeError) as exc:
         return jsonify(error=str(exc)),400
     finally:
         LOCK.release()
+
+def near_zones(symbol, daily, t, proximity):
+    from .scanner_builder import _tv_sr_channels
+    spot=t["spot"]
+    zones=[]
+    for tf in ("1d","1w","1m"):
+        frame=daily if tf=="1d" else (history(symbol,"1w") if tf=="1w" else daily.resample("ME").agg({"Open":"first","High":"max","Low":"min","Close":"last"}).dropna().iloc[:-1])
+        if frame is None or frame.empty: continue
+        ctx={"timeframes":{tf:{"series":{k.lower():frame[k] for k in ("Open","High","Low","Close")}}}}
+        for zone in _tv_sr_channels(ctx,tf_default=tf):
+            lo,hi=float(zone["lo"]),float(zone["hi"])
+            if t["bias"]=="bullish" and lo>spot or t["bias"]=="bearish" and hi<spot: continue
+            distance=max(lo-spot,spot-hi,0)/spot*100
+            if distance<=proximity: zones.append(dict(tf=tf,lo=lo,hi=hi,distance_pct=distance))
+    return sorted(zones,key=lambda z:z["distance_pct"])
 
 def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days):
     symbol=t["symbol"]; bias=t["bias"]; spot=t["spot"]; atr=t["atr"]
@@ -163,8 +190,9 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days):
     t.update(entry=trigger,stop=stop,tp1=target,tp2=t["ema50"],entry_confirmed=confirmed,
              underlying_rr=reward/risk if risk else None,wall_distance_atr=abs(spot-wall)/atr)
     t["confluence"]=confluence(t,p)
-    if reward<=0 or risk<=0 or reward/risk<rr:
-        t["reason"]="Insufficient underlying reward/risk";return
+    zone=t["zones"][0]
+    stop=min(stop,zone["lo"]-.25*atr) if bullish else max(stop,zone["hi"]+.25*atr)
+    t["stop"]=stop
     if abs(spot-wall)>2*atr:
         t["reason"]="OI wall distant from technical setup";return
     from .greeks_strategy_scanner import _strike_universe
@@ -188,12 +216,12 @@ fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w
 form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
 const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll("[name=stretch_filter]:checked")].map(e=>e.value),validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
-statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.scanned+'/'+d.oi_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
+statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.earnings_eligible+' passed earnings policy · '+d.scanned+'/'+d.earnings_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
 const table=node('table','',root);const head=node('tr','',table);
-['Symbol / Bias','Total OI','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
+['Symbol / Bias','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
 for(const x of d.results){
  const tr=node('tr','',table);
- [x.symbol+' / '+x.bias,x.total_oi,x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
+ [x.symbol+' / '+x.bias,x.total_oi,x.expiry,x.earnings?.date||x.earnings?.status,(x.zones||[]).map(z=>z.tf+': '+fmt(z.lo)+'-'+fmt(z.hi)).join(' | '),x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
  for(const kind of ['c','p']){
   const td=node('td','',tr),p=x.positioning||{},prefix=kind==='c'?'call':'put';
   for(const r of x.significant_oi?.[kind]||[])node('div',fmt(r.strike)+' : '+fmt(r.oi)+' OI · Δ '+fmt(r.oi_change),td);
