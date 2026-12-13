@@ -30,7 +30,10 @@ def _pcr_regime(pcr: float) -> str:
     return "Very Complacent"
 
 
-def run_pcr_scanner(threshold=10, max_dte=60, per_expiry=True):
+def run_pcr_scanner(threshold=10, max_dte=60, per_expiry=True, symbols=None):
+    if symbols is not None and not symbols:
+        return []
+    scope = "" if symbols is None else " AND symbol IN (" + ",".join("?" for _ in symbols) + ")"
     conn = get_conn()
     try:
         latest, prev = get_latest_two_asof(conn)
@@ -47,20 +50,20 @@ def run_pcr_scanner(threshold=10, max_dte=60, per_expiry=True):
                    SUM(CASE WHEN {COLS['type']} LIKE 'P%' THEN {COLS['oi']} ELSE 0 END) AS put_oi,
                    SUM(CASE WHEN {COLS['type']} LIKE 'C%' THEN {COLS['oi']} ELSE 0 END) AS call_oi
             FROM {TABLE}
-            WHERE {COLS['asof']}=?
+            WHERE {COLS['asof']}=? {scope}
             GROUP BY {COLS['symbol']}, {COLS['expiry']}
             """
-            return {(r[0], r[1]): (r[2], r[3]) for r in conn.execute(q, (ts,)).fetchall()}
+            return {(r[0], r[1]): (r[2], r[3]) for r in conn.execute(q, (ts, *(symbols or []))).fetchall()}
         else:
             q = f"""
             SELECT {COLS['symbol']},
                    SUM(CASE WHEN {COLS['type']} LIKE 'P%' THEN {COLS['oi']} ELSE 0 END) AS put_oi,
                    SUM(CASE WHEN {COLS['type']} LIKE 'C%' THEN {COLS['oi']} ELSE 0 END) AS call_oi
             FROM {TABLE}
-            WHERE {COLS['asof']}=?
+            WHERE {COLS['asof']}=? {scope}
             GROUP BY {COLS['symbol']}
             """
-            return {r[0]: (r[1], r[2]) for r in conn.execute(q, (ts,)).fetchall()}
+            return {r[0]: (r[1], r[2]) for r in conn.execute(q, (ts, *(symbols or []))).fetchall()}
 
     now_snap  = _snap(latest, per_expiry)
     prev_snap = _snap(prev,   per_expiry)
