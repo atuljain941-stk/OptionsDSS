@@ -64,3 +64,34 @@ def score(e,bias,atr,min_score=65):
     qualified=bool(support.get("state") in ("stable","build") and opposite.get("state") in ("stable","unwind") and not adverse and sum(parts.values())>=min_score)
     missing=[k for k in ("oi","gamma","delta") if e.get("migration",{}).get(k,{}).get("shift") is None]
     return dict(score=sum(parts.values()),components=parts,qualified=qualified,missing_migrations=missing,adverse=adverse,note="Heuristic confluence, not probability of profit")
+
+
+def classify_local(rows, spot, bias, band_pct=3.0, dominance=1.5, greek_pct=2.0, alignment_pct=1.0):
+    """Compare nearby positioning; concentrations are not signed dealer inventory."""
+    from math import isfinite
+    def valid(v):
+        return isinstance(v,(int,float)) and isfinite(v) and v>=0
+    local=[r for r in rows if abs(r["strike"]-spot)/spot*100<=band_pct]
+    totals={}
+    walls={}
+    for side in ("c","p"):
+        group=[r for r in local if r["kind"]==side]
+        totals[side]=sum(r["oi"] for r in group if valid(r.get("oi")))
+        directional=[r for r in group if (r["strike"]>=spot if side=="c" else r["strike"]<=spot)]
+        walls[side]={}
+        for field in ("oi","gamma","dex"):
+            eligible=[r for r in directional if valid(r.get(field)) and r[field]>0]
+            walls[side][field]=max(eligible,key=lambda r:r[field])["strike"] if eligible else None
+    supporting="p" if bias=="bullish" else "c"
+    opposing="c" if supporting=="p" else "p"
+    def aligned(side):
+        w=walls[side]
+        return all(w[k] is not None for k in ("oi","gamma","dex")) and abs(w["gamma"]-spot)/spot*100<=greek_pct and abs(w["dex"]-spot)/spot*100<=greek_pct and (max(w.values())-min(w.values()))/spot*100<=alignment_pct
+    def dominates(side,other):
+        return totals[side]>=1000 and totals[side]>=dominance*totals[other]
+    contradiction=dominates(opposing,supporting) and aligned(opposing)
+    confirmation=dominates(supporting,opposing) and aligned(supporting)
+    return dict(local_oi=totals,walls=walls,call_put_ratio=totals["c"]/totals["p"] if totals["p"] else None,
+        contradiction=contradiction,confirmation=confirmation,
+        classification="Potential bearish continuation" if contradiction and bias=="bullish" else "Potential bullish continuation" if contradiction else "MRT positioning aligned" if confirmation else "Mixed or incomplete positioning",
+        note="Gross OI-weighted exposure concentration; not proof of dealer direction.")
