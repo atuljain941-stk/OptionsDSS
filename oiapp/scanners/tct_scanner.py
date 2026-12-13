@@ -143,6 +143,7 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,cfg):
     if not p:
         t["reason"]="Exact expiry missing from saved options";return
     t["positioning"]={k:v for k,v in p.items() if k!="rows"}
+    t["significant_oi"]={kind:sorted([row for row in p["rows"] if row["kind"]==kind],key=lambda row:row["oi"],reverse=True)[:3] for kind in ("c","p")}
     wall=p["put_wall" if bias=="bullish" else "call_wall"]
     df=history(symbol,entry_tf)
     if df is None or len(df)<12 or wall is None:
@@ -175,6 +176,7 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,cfg):
     t["trades"]=verticals(universe,bias,spot,stop,dte/365,min_pop=pop,min_rr=rr)
     t["reason"]="Live flow, quote freshness, earnings and completed-bar alignment require confirmation"
     if t["trades"]: t["status"]="Conditional spread candidates"
+    else: t["reason"]="No spread meets saved quote, liquidity, POP, strike and reward/risk requirements"
 
 
 @tct_bp.route("/ui.js")
@@ -189,13 +191,21 @@ form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button'
 const r=await fetch('/tct-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),use_rsi:form.elements.use_rsi.checked,validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
 statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.scanned+'/'+d.watchlist_size+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
-for(const x of d.results){const a=node('article','',root);node('h2',x.symbol+' · '+x.bias+' · '+x.status,a);node('p',x.reason||'',a);
-node('p',['spot','rsidiff90','stretch','ema_gap','ema13','ema50','bar','expiry','entry','stop','tp1','tp2','underlying_rr','entry_confirmed','flow'].map(k=>k+': '+fmt(x[k])).join(' | '),a);
-if(x.live_validation||x.live_error)node('pre',JSON.stringify(x.live_validation||x.live_error,null,2),a);
-node('p','EMA13 respect: '+fmt(x.respect*100)+'% · '+x.wins+'/'+x.tests+' tests · '+JSON.stringify(x.target_wall||{}),a);
-if(x.earnings)node('p','Earnings: '+x.earnings.status+' '+(x.earnings.date||''),a);if(x.confluence)node('p','Confluence '+x.confluence.score+'/100 · '+JSON.stringify(x.confluence.components),a);
-if(x.positioning)node('p',Object.entries(x.positioning).map(([k,v])=>k+': '+fmt(v)).join(' | '),a);
-if(x.trades?.length){const t=node('table','',a),keys=['strategy','short','long','credit','pop','rr','max_profit','max_loss','breakeven','quote_date','live_credit'];const h=node('tr','',t);keys.forEach(k=>node('th',k,h));x.trades.forEach(v=>{const tr=node('tr','',t);keys.forEach(k=>node('td',k==='pop'?fmt(v[k]*100)+'%':fmt(v[k]),tr));});}
+const table=node('table','',root);const head=node('tr','',table);
+['Symbol / Bias','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
+for(const x of d.results){
+ const tr=node('tr','',table);
+ [x.symbol+' / '+x.bias,x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
+ for(const kind of ['c','p']){
+  const td=node('td','',tr),p=x.positioning||{},prefix=kind==='c'?'call':'put';
+  for(const r of x.significant_oi?.[kind]||[])node('div',fmt(r.strike)+' : '+fmt(r.oi)+' OI · Δ '+fmt(r.oi_change),td);
+  node('small','GEX '+fmt(p[prefix+'_gamma_wall'])+' / DEX '+fmt(p[prefix+'_delta_wall']),td);
+ }
+ const trade=node('td','',tr);
+ for(const v of x.trades||[]){node('div',v.strategy+' '+fmt(v.short)+' / '+fmt(v.long),trade);node('small',x.expiry+' · Credit '+fmt(v.credit)+' · POP '+fmt(v.pop*100)+'% · R/R '+fmt(v.rr)+' · Max loss '+fmt(v.max_loss),trade);}
+ if(!x.trades?.length)node('div',x.status+' — '+(x.reason||'No qualifying spread'),trade);
+ node('td',[x.entry,x.stop,x.tp1,x.tp2].map(fmt).join(' / '),tr);
+ const td=node('td','',tr),details=node('details','',td);node('summary','Evidence',details);node('pre',JSON.stringify(x,null,2),details);
 }
 if(d.skipped.length){const details=node('details','',root);node('summary','Unavailable symbols',details);const t=node('table','',details);const h=node('tr','',t);['Symbol','Reason','Completed bars','Latest bar'].forEach(k=>node('th',k,h));d.skipped.forEach(x=>{const tr=node('tr','',t);['symbol','reason','bars','latest'].forEach(k=>node('td',fmt(x[k]),tr));});}
 if(!d.results.length)node('p',d.skipped.length===d.scanned?'No symbols could be evaluated. Check cached candle diagnostics.':'No evaluated candidates passed technical filters.',root);
