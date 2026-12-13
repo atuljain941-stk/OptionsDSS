@@ -31,41 +31,7 @@ def technical(df, tf, threshold=20, stretch=2, gap=1.5, filters=("rsi","close","
     return dict(stretch_evidence=evidence,active_filters=list(filters),filter_logic=logic,bias=bias,spot=p,ema13=e,ema50=f,rsidiff90=r,atr=a,stretch=x,ema_gap=y,bar=str(df.index[-1]))
 
 
-def positioning(con,symbol,expiry,spot,lookback=5):
-    stamps=[r[0] for r in con.execute("SELECT DISTINCT fetch_ts FROM options WHERE symbol=? AND expiration=? AND fetch_ts IS NOT NULL ORDER BY fetch_ts DESC LIMIT 100",(symbol,expiry))]
-    days={}
-    for stamp in stamps:
-        days.setdefault(stamp[:10],stamp)
-    stamps=list(days.values())[:lookback+1]
-    if not stamps:
-        return None
-    columns={r[1] for r in con.execute("PRAGMA table_info(options)")}
-    greek_sql=",".join(k if k in columns else "NULL" for k in ("gamma","delta"))
-    def read(stamp):
-        rows={}
-        for kind,k,oi,g,d in con.execute("SELECT type,strike,oi,"+greek_sql+" FROM options WHERE symbol=? AND expiration=? AND fetch_ts=?",(symbol,expiry,stamp)):
-            key=(str(kind).lower()[:1],float(k))
-            if key in rows:
-                raise ValueError("Duplicate strike/type in snapshot; contract identity ambiguous")
-            rows[key]=(number(oi),number(g),number(d))
-        return rows
-    current=read(stamps[0]); prior=read(stamps[-1]) if len(stamps)>1 else {}
-    out=[]
-    for (kind,k),(oi,g,d) in current.items():
-        if kind not in ("c","p") or oi is None or oi<0: continue
-        old=prior.get((kind,k),(None,None,None))[0]
-        out.append(dict(kind=kind,strike=k,oi=oi,oi_change=oi-old if old is not None else None,
-            gamma=g*oi*100*spot**2*.01 if g is not None and g>=0 else None,
-            dex=abs(d)*oi*100*spot if d is not None and abs(d)<=1 else None))
-    def wall(kind,field):
-        valid=[r for r in out if r["kind"]==kind and r[field] is not None and r[field]>0]
-        return max(valid,key=lambda r:r[field])["strike"] if valid else None
-    return dict(fetch_ts=stamps[0],prior_fetch=stamps[-1] if prior else None,rows=out,
-        put_wall=wall("p","oi"),call_wall=wall("c","oi"),
-        put_gamma_wall=wall("p","gamma"),call_gamma_wall=wall("c","gamma"),
-        put_delta_wall=wall("p","dex"),call_delta_wall=wall("c","dex"),
-        note="Standard 100 multiplier assumption; gross exposures, not verified dealer inventory")
-
+from .positioning_access import positioning
 
 def verticals(universe, bias, spot, stop, years, min_pop=.65,min_rr=1,min_oi=50,max_width=10):
     from ..scanners.greeks_strategy_scanner import _pop_between_breakevens
