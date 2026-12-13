@@ -307,7 +307,7 @@ function _wlRenderTable() {
           </button>
           <button class="btn" onclick="_wlRunAnalytics(${wl.id})">Compute OI Analytics</button>
           <button onclick="_wlRunComputeIndicators(${wl.id},'${nm}')" id="wl-compute-${wl.id}"
-            title="Precompute RSI/EMA/rsidiff90/MACD/ADX/DI+-/S-R for this watchlist (daily + weekly) into the technical_snapshot cache -- speeds up scanners/scoring that read from it instead of recomputing live"
+            title="Precompute RSI/EMA/rsidiff90/MACD/ADX/DI+-/S-R for this watchlist (daily, weekly, 1h, 2h, 4h) into the technical_snapshot cache -- speeds up scanners/scoring that read from it instead of recomputing live"
             style="font-size:11px;padding:3px 10px;border-radius:4px;background:rgba(168,85,247,.1);border:1px solid rgba(168,85,247,.25);color:#a855f7;cursor:pointer">
             🧮 Compute Indicators
           </button>
@@ -432,10 +432,10 @@ async function _wlRunComputeIndicators(id, name) {
   try {
     const d = await api('/technical-snapshot/api/bulk-compute', {
       method: 'POST',
-      body: JSON.stringify({ watchlist_id: id, timeframes: ['1d', '1w'] }),
+      body: JSON.stringify({ watchlist_id: id, timeframes: ['1d', '1w', '1h', '2h', '4h'] }),
     });
     if (d.error) throw new Error(d.error);
-    addNotif('ok', `${name}: indicator compute started`, `${d.symbol_count} symbols × daily+weekly → technical_snapshot`, 'Watchlists');
+    addNotif('ok', `${name}: indicator compute started`, `${d.symbol_count} symbols × 1D/1W/1H/2H/4H → technical_snapshot`, 'Watchlists');
     let polls = 0;
     const poll = setInterval(async () => {
       polls++;
