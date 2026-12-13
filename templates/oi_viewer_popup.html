@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>OI Viewer</title>
+  <link rel="stylesheet" href="/static/style.css"/>
+  <link rel="stylesheet" href="/static/theme_uplift.css"/>
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<style>.position-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px}.position-grid .card,.position-heat{padding:7px;min-width:0}.position-chart{height:clamp(155px,23vh,255px)}.position-heat{margin-bottom:8px}@media(max-width:800px){.position-grid{grid-template-columns:1fr}}</style></head>
+<body style="margin:12px;overflow:auto"><main><div id="tab-dashboard" class="section active">
+      <div class="ctrl-bar">
+        <label>Symbol</label>
+        <input type="text" id="symbol-input" value="SPY" style="width:72px"/>
+        <label>Expiry</label>
+        <select id="expiration-select" style="min-width:120px"></select>
+        <label>Strikes ±</label>
+        <input type="number" id="per-side-input" value="12" min="5" max="30" style="width:52px"/>
+        <label><input type="checkbox" id="toggle-oi" checked/> OI</label>
+        <label><input type="checkbox" id="toggle-vol" checked/> Vol</label>
+        <label title="Strike-level ΔOI is significant only above this percent threshold plus liquidity/absolute-OI gates">ΔOI sig %</label>
+        <input type="number" id="oi-sig-pct" value="30" min="0" max="500" step="5" style="width:58px"/>
+        <label title="Defaults to the latest stored OI snapshot -- override to compare against a specific date instead of 'today'">Latest date</label>
+        <input type="date" id="oi-change-latest-date" style="width:132px"/>
+        <label title="Defaults to the nearest prior distinct snapshot -- override to compare against any earlier stored date">Prior date</label>
+        <input type="date" id="oi-change-prior-date" style="width:132px"/>
+        <button class="btn btn-ghost" id="oi-change-dates-reset-btn" title="Clear both dates and go back to auto (latest vs nearest prior snapshot)">↺ Auto</button>
+        <button class="btn btn-ghost" id="dash-oi-refresh-btn" title="Refresh only the OI/Volume and ΔOI charts above — Futures OI and the sections below are not affected" style="margin-left:auto">🔄 Refresh OI/Volume</button>
+      </div>
+      <div class="row" style="margin-bottom:14px">
+        <div class="col-half card" style="padding:10px">
+          <div class="card-title">OI &amp; Volume by Strike</div>
+          <div id="options-chart" class="position-chart"></div>
+        </div>
+        <div class="col-half card" style="padding:10px">
+          <div class="card-title">ΔOI Change vs Prior Day</div>
+          <div class="chart-wrap position-chart"><div id="oiChangeChart" style="height:100%;width:100%"></div></div>
+        </div>
+      </div>
+
+      <div id="dash-pos-summary" style="font-size:11px;padding:5px 0"></div><div class="position-grid"><div class="card"><div class="card-title">Gamma exposure ($ / 1% move)</div><div id="dash-pos-gamma" class="position-chart"></div></div><div class="card"><div class="card-title">Delta exposure ($ notional)</div><div id="dash-pos-delta" class="position-chart"></div></div></div><div class="card position-heat"><div class="card-title">Historical positioning <select id="dash-pos-metric"><option value="oi">OI change</option><option value="gamma">Gamma change</option><option value="delta">Delta change</option></select> <select id="dash-pos-side"><option value="c">Calls</option><option value="p">Puts</option></select> <select id="dash-pos-days"><option>5</option><option>10</option><option>15</option><option>30</option></select> <select id="dash-pos-mode"><option value="split">Call / Put</option><option value="net">Net</option><option value="abs">Absolute</option><option value="change">Change</option><option value="driven">OI-driven change</option></select></div><div id="dash-pos-status" style="font-size:10px;color:var(--muted)"></div><div id="dash-pos-heat" style="height:145px"></div></div></div></main><script src="/static/app.js?v=20261213-mrt-popup2"></script><script src="/static/positioning_workspace.js?v=3"></script></body></html>
