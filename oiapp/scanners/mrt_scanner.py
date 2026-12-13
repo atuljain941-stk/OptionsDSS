@@ -156,6 +156,8 @@ def scan():
                     continue
                 try:
                     analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days,min_score,defer_spreads=True)
+                    if not momentum and t.get("local_positioning",{}).get("contradiction"):
+                        t=continuation_candidate(con,t,entry_tf,pop,rr,today,earnings_days,min_score,body)
                     if t.get("spread_eligible"): spread_candidates.append(t)
                 except Exception as exc:
                     t.update(status="Analysis unavailable",reason=type(exc).__name__)
@@ -270,6 +272,41 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65,de
     t["spread_eligible"]=True
     if not defer_spreads: qualify_spreads(t,dte,pop,rr)
 
+def continuation_candidate(con, original, entry_tf, pop, rr, today, earnings_days, min_score, config):
+    """Contradicted MRT is a hypothesis, never an automatic opposite trade."""
+    from ..services.momentum_engine import detect
+    bias="bearish" if original["bias"]=="bullish" else "bullish"
+    symbol=original["symbol"]
+    settings=dict(config,rsi=config.get("continuation_rsi",10),gap=config.get("continuation_gap",.75),
+                  stretch=config.get("continuation_stretch",1.5),
+                  setups=["breakout","retest","trend","gap","candle"],
+                  trend_indicators=["rsi","gap","pullback"])
+    try:
+        frame=history(symbol,"1d")
+        candidate=detect(frame,settings)
+        if not candidate or candidate["bias"]!=bias:
+            original["reason"]="Opposing positioning; independent continuation technical setup not confirmed"
+            return original
+        t=dict(candidate,symbol=symbol,expiry=original["expiry"],total_oi=original["total_oi"],
+               original_mrt_bias=original["bias"],original_mrt_evidence=original,
+               trade_class="continuation",oi_thresholds=original.get("oi_thresholds",[10,10,5]))
+        level=t["level"]
+        if (bias=="bullish" and level>=t["spot"]) or (bias=="bearish" and level<=t["spot"]):
+            original["reason"]="Continuation invalidation level is on wrong side of spot"
+            return original
+        t["zones"]=[dict(tf="event" if t.get("event_date") else "ema13",lo=level,hi=level,distance_pct=abs(t["spot"]-level)/t["spot"]*100)]
+        from .scanner_builder import _ema
+        weekly=history(symbol,"1w")
+        if weekly is not None and len(weekly)>=50:
+            w=float(_ema(weekly.Close,13).iloc[-1]-_ema(weekly.Close,50).iloc[-1])
+            t["weekly"]="aligned" if (w>0)==(bias=="bullish") else "opposed"
+        analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days,min_score,defer_spreads=True)
+        t["classification"]="Continuation from MRT: "+t.get("classification","unconfirmed")
+        return t
+    except Exception as exc:
+        original["reason"]="Continuation validation unavailable: "+type(exc).__name__
+        return original
+
 def qualify_spreads(t,dte,pop,rr):
     symbol,expiry,bias,spot,stop=(t[k] for k in ("symbol","expiry","bias","spot","stop"))
     from .greeks_strategy_scanner import _strike_universe
@@ -323,6 +360,7 @@ for(const x of d.results){
    window.open(link.href,'_blank','popup,width=1450,height=900,noopener,noreferrer');
  });
  node('small',' / '+x.bias+(x.setup?' / '+x.setup:''),symbolCell);
+ if(x.original_mrt_bias)node('small',' · Original MRT '+x.original_mrt_bias+' → continuation '+x.bias,symbolCell);
  if(x.matched_technical_filters)node('small',' · '+Object.keys(x.matched_technical_filters).join(' OR ')+' · '+x.mrt_setup,symbolCell);
  if(x.setup)node('small',' · '+(x.matched_setups||[]).join(' OR ')+' · '+(x.trend_triggers||[]).join(' OR ')+' · Weekly '+fmt(x.weekly),symbolCell);
  [x.total_oi,x.expiry,x.earnings?.date||x.earnings?.status,(x.zones||[]).map(z=>z.tf+': '+fmt(z.lo)+'-'+fmt(z.hi)).join(' | '),x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
