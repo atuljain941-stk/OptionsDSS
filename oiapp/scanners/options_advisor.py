@@ -60,7 +60,7 @@ def analyze():
                     ema13=number(_ema(df.Close,13).iloc[-1]);ema50=number(_ema(df.Close,50).iloc[-1])
                 else:technical_note="Insufficient optional candle context"
             except Exception as exc:technical_note=str(exc)
-            results=[]
+            results=[]; flow_requests=[]
             for expiry in expiries:
                 if time.monotonic()-started>40:break
                 item=dict(expiry=expiry,dte=(date.fromisoformat(expiry)-today).days,trades=[],status="Watch only")
@@ -70,6 +70,13 @@ def analyze():
                     if not p:item["reason"]="No saved positioning snapshot";continue
                     item["walls"]={k:v for k,v in p.items() if k!="rows"}
                     item["oi"]={k:sorted([r for r in p["rows"] if r["kind"]==k],key=lambda r:r["oi"],reverse=True)[:3] for k in ("c","p")}
+                    from ..services.advisor_migration import migration
+                    item["migration"]=migration(con,symbol,expiry,spot,lookback)
+                    shifts=item["migration"]["changes"]
+                    votes=[d*shifts[k] for k in ("call_oi","put_oi") if shifts.get(k) is not None]
+                    item["migration_score"]=sum(1 if v>0 else -1 if v<0 else 0 for v in votes)
+                    strikes=sorted({r["strike"] for r in p["rows"]},key=lambda k:abs(k-spot))[:12]
+                    flow_requests.append((symbol,expiry,set(strikes)))
                     item["flow"]=saved_flow(con,symbol,expiry,today)
                     item["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings)
                     if not item["earnings"]["pass"]:item["reason"]=item["earnings"]["status"];continue
@@ -98,8 +105,27 @@ def analyze():
                     item["status"]="Conditional spread candidates" if item["trades"] else "Watch only"
                     item["reason"]="Reprice and confirm live flow and entry before trading" if item["trades"] else "No spread satisfies liquidity, strike, POP and R/R gates"
                 except Exception as exc:item["reason"]=str(exc);item["status"]="Analysis unavailable"
-            ranked=[dict(expiry=x["expiry"],dte=x["dte"],**t) for x in results for t in x["trades"]]
-            ranked.sort(key=lambda t:(t["rr"],t["pop"]),reverse=True)
-            return jsonify(symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=ranked[:3],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. No live flow confirmation.")
+            live={}
+            live_error=None
+            if b.get("live_flow") is True and flow_requests:
+                try:
+                    from ..services.mrt_live import validate
+                    live=validate(flow_requests,by_expiry=True,seconds=20)
+                except Exception as exc:live_error=str(exc)
+            for x in results:
+                evidence=live.get(x["expiry"])
+                x["live_flow"]=evidence
+                x["flow_alignment"]="Unconfirmed"
+                if evidence and evidence.get("qualified"):
+                    net=number(evidence.get("delta"))
+                    if net is not None:
+                        x["flow_alignment"]="Supportive" if d*net>0 else "Conflicting" if d*net<0 else "Neutral"
+                if x["flow_alignment"]=="Conflicting" and x["trades"]:
+                    x["trades"]=[];x["status"]="Watch only";x["reason"]="Live observed delta conflicts with thesis"
+                elif x["trades"] and b.get("live_flow") is True and x["flow_alignment"]!="Supportive":
+                    x["reason"]="Live flow unconfirmed; saved spread candidates only"
+            ranked=[dict(expiry=x["expiry"],dte=x["dte"],migration_score=x.get("migration_score",0),flow_alignment=x["flow_alignment"],**t) for x in results for t in x["trades"]]
+            ranked.sort(key=lambda t:(t["flow_alignment"]=="Supportive",t["migration_score"],t["rr"],t["pop"]),reverse=True)
+            return jsonify(live_error=live_error,symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=ranked[:3],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. Live flow, if requested, is a bounded sample; quotes remain saved.")
     except Exception as exc:return jsonify(error=str(exc)),400
     finally:LOCK.release()
