@@ -3,7 +3,7 @@ import sqlite3
 import json
 import os
 from pathlib import Path
-from ..config import DB_PATH
+from ..config import DB_PATH, _SQLITE_CONNECT
 
 VERSION = 2
 CACHE_PATH = Path(DB_PATH).with_name("analytics_cache.db")
@@ -32,15 +32,26 @@ def source_version(con, symbol):
         return None
 
 def connect():
-    con = sqlite3.connect(str(CACHE_PATH), timeout=15)
-    con.execute("CREATE TABLE IF NOT EXISTS summaries(kind TEXT, symbol TEXT, cutoff TEXT, version INTEGER, source TEXT, payload TEXT, PRIMARY KEY(kind,symbol,cutoff,version))")
-    return con
+    """Independent derived-cache connection; never take the raw DB writer lock."""
+    con = _SQLITE_CONNECT(str(CACHE_PATH), timeout=2)
+    try:
+        mode = con.execute("PRAGMA journal_mode").fetchone()[0]
+        if mode.lower() != "wal":
+            con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA busy_timeout=2000")
+        con.execute("CREATE TABLE IF NOT EXISTS summaries(kind TEXT, symbol TEXT, cutoff TEXT, version INTEGER, source TEXT, payload TEXT, PRIMARY KEY(kind,symbol,cutoff,version))")
+        return con
+    except Exception:
+        con.close()
+        raise
+
 
 def read(kind, symbols, cutoff, raw):
     if not CACHE_PATH.exists():
         return {}
     try:
-        con = sqlite3.connect(str(CACHE_PATH), timeout=2)
+        con = _SQLITE_CONNECT(str(CACHE_PATH), timeout=2)
     except sqlite3.Error:
         return {}
     try:
@@ -62,6 +73,8 @@ def read(kind, symbols, cutoff, raw):
 
 def write(kind, values, cutoff, sources, raw):
     values = {sym: value for sym,value in values.items() if sources.get(sym) is not None and source_version(raw,sym)==sources[sym]}
+    if not values:
+        return
     con = connect()
     try:
         con.executemany("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)", [(kind,sym,cutoff,VERSION,sources[sym],json.dumps(value,allow_nan=False)) for sym,value in values.items()])
@@ -80,7 +93,7 @@ def _daily_batch(raw, symbols, cutoff, kind, calculate=None, compute=False):
         if not identity:
             return None
         try:
-            cache = connect() if compute else (sqlite3.connect(str(CACHE_PATH), timeout=2) if CACHE_PATH.exists() else None)
+            cache = connect() if compute else (_SQLITE_CONNECT(str(CACHE_PATH), timeout=2) if CACHE_PATH.exists() else None)
         except sqlite3.Error:
             cache = None
         iv = kind == "iv_date"
