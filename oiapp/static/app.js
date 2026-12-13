@@ -1040,7 +1040,8 @@ async function dashRefresh() {
   window.visibleStrikes=strikes;
   renderOIChart('options-chart',dashSym,currentExpiration,calls,puts,showOI,showVol,strikes);
   renderDeltaChart(dashSym,currentExpiration,strikes,deltaPayload);
-  _loadOiBuildupTrend();
+  window.loadPositioningWorkspace?.("dash-pos",{symbol:dashSym,expiries:[currentExpiration],strikes,spot:d.spot,latest:deltaPayload?.latest_date,prior:deltaPayload?.prev_date});
+  if(document.getElementById("oiBuildupTrendChart")?.closest("details")?.open) _loadOiBuildupTrend();
 }
 
 function renderOIChart(id, symbol, expiry, calls, puts, showOI, showVol, strikes) {
@@ -1515,6 +1516,7 @@ async function loadAggChart(sym,fromExp,count) {
   Plotly.newPlot('aggregate-chart',t,{...PL,barmode:'group',title:'Aggregate OI', shapes: aggSigShapes, annotations: aggNote ? [{text:`Dark bar = significant aggregate strike ΔOI${aggSigShapes.length ? ` (${aggSigShapes.length} strike${aggSigShapes.length===1?'':'s'})` : ''}`,xref:'paper',yref:'paper',x:0.5,y:1.08,showarrow:false,font:{size:10,color:'#94a3b8'}}] : []},PC);
   _bindAggPCRStrikeClick('aggregate-chart', sym);
   renderAggregateOIChangeChart(d, xs, count);
+  window.loadPositioningWorkspace?.("agg-pos",{symbol:sym,expiries:d.expirations||[],strikes:xs,spot:d.spot});
 }
 
 function renderAggregateOIChangeChart(d, xs, expiryCount) {
