@@ -1270,21 +1270,20 @@ def _resample_history(df, rule):
 
 
 def _fetch_tf_history(symbol, timeframe="1d"):
-    """Fetch OHLCV for a weekly-plan timeframe. 2h/4h are built from 1h bars."""
+    """Use shared completed local bars for positional timeframes."""
     sym = (symbol or "SPY").upper()
     tf = str(timeframe or "1d").lower()
-    from ..services.market import get_history_cached
+    tf = {"weekly": "1w", "1wk": "1w"}.get(tf, tf)
     try:
-        if tf in ("2h", "4h"):
-            df = get_history_cached(sym, period="90d", interval="1h")
-            return _resample_history(df, tf)
         if tf == "15m":
+            from ..services.market import get_history_cached
             return get_history_cached(sym, period="30d", interval="15m")
-        if tf == "1h":
-            return get_history_cached(sym, period="60d", interval="1h")
-        if tf in ("1w", "weekly"):
-            return get_history_cached(sym, period="2y", interval="1wk")
-        return get_history_cached(sym, period="1y", interval="1d")
+        from ..services.market_data_access import history
+        from .scanner_builder import _is_history_fresh_enough
+        if tf not in ("1d", "1w", "1h", "2h", "4h"):
+            return None
+        frame = history(sym, tf)
+        return frame if frame is not None and _is_history_fresh_enough(frame, tf) else None
     except Exception:
         return None
 
