@@ -16,14 +16,20 @@ def compute(watchlist, days=30):
         for offset in range(0,len(symbols),8):
             batch=symbols[offset:offset+8]
             sources={sym:ac.source_version(con,sym) for sym in batch}
+            cached_oi=ac.read("oi",batch,cutoff,con)
+            missing_oi=[sym for sym in batch if sym not in cached_oi]
+            cached_flow=ac.read("flow",batch,cutoff,con)
+            missing_flow=[sym for sym in batch if sym not in cached_flow]
+            cached_iv=ac.read("iv",batch,iv_cutoff,con)
+            missing_iv=[sym for sym in batch if sym not in cached_iv]
             oi=defaultdict(list)
-            for row in scan._raw_oi_summary(con,batch,cutoff):
+            for row in scan._raw_oi_summary(con,missing_oi,cutoff):
                 oi[row["symbol"]].append(dict(row))
-            prices=scan._load_price_cache(con,batch,cutoff)
-            flow=scan._load_flow_snapshots(con,batch,cutoff,prices)
-            iv=scan._load_option_iv_rank_contexts(con,batch,iv_cutoff)
+            prices=scan._load_price_cache(con,missing_flow,cutoff) if missing_flow else {}
+            flow=scan._load_flow_snapshots(con,missing_flow,cutoff,prices) if missing_flow else {}
+            iv=scan._load_option_iv_rank_contexts(con,missing_iv,iv_cutoff) if missing_iv else {}
             for kind,values,start in (("oi",oi,cutoff),("flow",flow,cutoff),("iv",iv,iv_cutoff)):
-                ac.write(kind,values,start,sources,con)
+                if values: ac.write(kind,values,start,sources,con)
             from oiapp.services.positioning_access import precompute
             for sym in batch:
                 expiries=con.execute("SELECT DISTINCT expiration FROM options WHERE symbol=? AND expiration BETWEEN ? AND ? ORDER BY expiration",(sym,date.today().isoformat(),(date.today()+timedelta(days=45)).isoformat())).fetchall()
