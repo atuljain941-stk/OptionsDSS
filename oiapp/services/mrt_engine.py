@@ -76,15 +76,17 @@ def verticals(universe, bias, spot, stop, years, min_pop=.65,min_rr=1,min_oi=50,
             return None
         return b,a,iv
     results=[]
+    from bisect import bisect_left,bisect_right
     strikes=sorted(side)
+    quotes={k:quote(k) for k in strikes}
     for k in strikes:
         if (bias=="bullish" and k>stop) or (bias=="bearish" and k<stop): continue
-        q=quote(k)
+        q=quotes[k]
         if not q: continue
-        for wing in strikes:
+        for wing in strikes[bisect_left(strikes,k-max_width):bisect_right(strikes,k+max_width)]:
             width=abs(k-wing)
             if not 0<width<=max_width or (bias=="bullish" and wing>=k) or (bias=="bearish" and wing<=k): continue
-            w=quote(wing)
+            w=quotes[wing]
             if not w: continue
             credit=q[0]-w[1]
             if not 0<credit<width: continue
