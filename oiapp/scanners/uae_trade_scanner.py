@@ -336,7 +336,7 @@ def _build_indicator_cache(symbols: List[str], plan: Dict[str, Any]) -> Tuple[Di
                 errors.setdefault(sym, {})[tf] = "no OHLCV bars"
                 continue
             try:
-                ind = _compute_uae(df, tf)
+                ind = _cached_trade_uae(sym, df, tf)
                 if ind:
                     indicators.setdefault(sym, {})[tf] = ind
                 else:
@@ -763,13 +763,46 @@ def _compute_uae(df, tf: str) -> Optional[Dict[str, Any]]:
     }
 
 
+def _cached_trade_uae(symbol, df, tf):
+    """Persist the existing trade-specific formula, keyed by exact input bars."""
+    if df is None or df.empty:
+        return None
+    import hashlib
+    import pandas as pd
+    from ..services import analytics_cache as ac
+    from ..services.market_data_access import connection
+    key = tf + ":" + hashlib.sha256(pd.util.hash_pandas_object(
+        df[["Open", "High", "Low", "Close", "Volume"]], index=True
+    ).values.tobytes()).hexdigest()
+    raw = None
+    try:
+        raw = connection()
+        hit = ac.read("uae_trade_v1", [symbol], key, raw)
+        if symbol in hit:
+            return hit[symbol]
+        revision = ac.source_version(raw, symbol)
+        value = _compute_uae(df, tf)
+        if value is not None and revision is not None:
+            try:
+                ac.write("uae_trade_v1", {symbol: _sanitize(value)}, key,
+                         {symbol: revision}, raw)
+            except Exception:
+                pass
+        return value
+    except Exception:
+        return _compute_uae(df, tf)
+    finally:
+        if raw is not None:
+            raw.close()
+
+
 def _fetch_uae_bundle(symbol: str, plan: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
     out: Dict[str, Any] = {}
     errors: Dict[str, str] = {}
     for tf in plan.get("required_tfs", []):
         try:
             df = _yf_history(symbol, tf)
-            ind = _compute_uae(df, tf)
+            ind = _cached_trade_uae(symbol, df, tf)
             if ind:
                 out[tf] = ind
             else:
