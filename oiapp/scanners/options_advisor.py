@@ -34,16 +34,16 @@ def analyze():
     try:
         b=request.get_json(silent=True) or {}
         symbol=str(b.get("symbol","")).strip().upper()
-        bias=b.get("bias","bullish");thesis=b.get("thesis","reversal")
+        bias="undetermined";thesis=b.get("thesis","reversal")
         tf=b.get("tf","1d")
         count=int(b.get("count",6));lo=int(b.get("min_dte",1));hi=int(b.get("max_dte",45))
         pop=float(b.get("pop",65))/100;rr=float(b.get("rr",1));lookback=int(b.get("lookback",5))
         earnings=int(b.get("earnings",30));width=float(b.get("width",10))
-        if not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",symbol) or bias not in ("bullish","bearish") or thesis not in ("trend","reversal") or tf not in ("1h","2h","4h","1d","1w"):
+        if not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",symbol) or thesis not in ("trend","reversal") or tf not in ("1h","2h","4h","1d","1w"):
             raise ValueError("Invalid symbol, bias, thesis or timeframe")
         if not (2<=count<=6 and 1<=lo<=hi<=45 and 0<pop<1 and 0<rr<=10 and 1<=lookback<=20 and 0<=earnings<=90 and 0<width<=100):
             raise ValueError("Invalid analysis thresholds")
-        today=datetime.now(ET).date();d=1 if bias=="bullish" else -1
+        today=datetime.now(ET).date()
         with closing(connection()) as con:
             con.set_progress_handler(lambda: int(time.monotonic()-started>45),10000)
             # Latest saved underlying price, not an option last price.
@@ -60,6 +60,12 @@ def analyze():
                     ema13=number(_ema(df.Close,13).iloc[-1]);ema50=number(_ema(df.Close,50).iloc[-1])
                 else:technical_note="Insufficient optional candle context"
             except Exception as exc:technical_note=str(exc)
+            if ema13 is not None and ema50 is not None and atr and atr>0:
+                if thesis=="trend" and abs(ema13-ema50)>=.25*atr:
+                    bias="bullish" if ema13>ema50 else "bearish"
+                elif thesis=="reversal" and abs(spot-ema13)>=.25*atr:
+                    bias="bullish" if spot<ema13 else "bearish"
+            d=1 if bias=="bullish" else -1 if bias=="bearish" else 0
             results=[]; flow_requests=[]
             for expiry in expiries:
                 if time.monotonic()-started>40:break
@@ -80,9 +86,13 @@ def analyze():
                     item["flow"]=saved_flow(con,symbol,expiry,today)
                     item["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings)
                     if not item["earnings"]["pass"]:item["reason"]=item["earnings"]["status"];continue
+                    if not d:item["reason"]="Direction unclear from technical context";continue
                     support=[r["strike"] for r in p["rows"] if r["kind"]==("p" if d==1 else "c") and r["oi"]>0 and d*(spot-r["strike"])>0]
-                    wall=p["put_wall" if d==1 else "call_wall"]
-                    if wall not in support:item["reason"]="Dominant protective-side OI wall not on protective side of spot";continue
+                    prefix="put" if d==1 else "call"
+                    choices=[p.get(prefix+"_"+metric+"_wall") for metric in ("gamma","delta")]+[p.get(prefix+"_wall")]
+                    choices=[k for k in choices if k in support and atr and abs(spot-k)<=2*atr]
+                    wall=min(choices,key=lambda k:abs(spot-k)) if choices else None
+                    if wall not in support:item["reason"]="No nearby protective OI/GEX/DEX wall";continue
                     if not atr or atr<=0:item["reason"]="ATR unavailable for risk buffer";continue
                     stop=wall-d*.25*atr
                     goal=targets(p["rows"],spot,atr,bias,1.0)
@@ -116,7 +126,7 @@ def analyze():
                 evidence=live.get(x["expiry"])
                 x["live_flow"]=evidence
                 x["flow_alignment"]="Unconfirmed"
-                if evidence and evidence.get("qualified"):
+                if d and evidence and evidence.get("qualified"):
                     net=number(evidence.get("delta"))
                     if net is not None:
                         x["flow_alignment"]="Supportive" if d*net>0 else "Conflicting" if d*net<0 else "Neutral"
