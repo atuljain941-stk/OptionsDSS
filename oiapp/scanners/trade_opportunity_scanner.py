@@ -617,28 +617,7 @@ def _pick_best_expiry(symbol: str, dte_min: int = DTE_MIN, dte_max: int = DTE_MA
 
 # ── Option price estimator ─────────────────────────────────────────────────
 
-def _bs_price(S: float, K: float, T_days: int, iv_pct: float, is_call: bool) -> float:
-    """Black-Scholes approximate price."""
-    try:
-        T = max(T_days, 1) / 252.0
-        sig = max(iv_pct / 100.0, 0.05)
-        sqT = math.sqrt(T)
-        d1 = (math.log(S / K) + 0.5 * sig * sig * T) / (sig * sqT)
-        d2 = d1 - sig * sqT
-
-        def cdf(x):
-            t = 1 / (1 + 0.2316419 * abs(x))
-            poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
-            p = 1 - 0.3989422803 * math.exp(-0.5 * x * x) * poly
-            return p if x >= 0 else 1 - p
-
-        if is_call:
-            return max(0.01, round(S * cdf(d1) - K * cdf(d2), 2))
-        else:
-            return max(0.01, round(K * cdf(-d2) - S * cdf(-d1), 2))
-    except Exception:
-        intrinsic = max(0.0, S - K if is_call else K - S)
-        return max(0.05, round(intrinsic + 0.5, 2))
+from ..services.option_models import trading_price as _bs_price
 
 
 def _spread_credit(S, sell_K, buy_K, dte, iv, is_call) -> Tuple[float, float]:
