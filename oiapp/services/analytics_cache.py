@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from ..config import DB_PATH
 
-VERSION = 1
+VERSION = 2
 CACHE_PATH = Path(DB_PATH).with_name("analytics_cache.db")
 
 def install_revision_tracking(con):
@@ -15,12 +15,15 @@ def install_revision_tracking(con):
         for event, refs in (("INSERT", ("NEW",)), ("DELETE", ("OLD",)), ("UPDATE", ("OLD","NEW"))):
             body = " ".join(f"INSERT INTO analytics_source_revision VALUES ({ref}.symbol,1) ON CONFLICT(symbol) DO UPDATE SET revision=revision+1;" for ref in refs)
             con.execute(f"CREATE TRIGGER IF NOT EXISTS analytics_rev_{table}_{event.lower()} AFTER {event} ON {table} BEGIN {body} END")
+    con.execute("CREATE TABLE IF NOT EXISTS analytics_source_identity(id TEXT NOT NULL)")
+    con.execute("INSERT INTO analytics_source_identity SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS (SELECT 1 FROM analytics_source_identity)")
     con.commit()
 
 def source_version(con, symbol):
     try:
         row = con.execute("SELECT revision FROM analytics_source_revision WHERE symbol=?", (symbol,)).fetchone()
-        return str(row[0] if row else 0)
+        identity = con.execute("SELECT id FROM analytics_source_identity LIMIT 1").fetchone()
+        return identity[0] + ":" + str(row[0] if row else 0) if identity else None
     except sqlite3.OperationalError:
         return None
 
@@ -32,7 +35,10 @@ def connect():
 def read(kind, symbols, cutoff, raw):
     if not CACHE_PATH.exists():
         return {}
-    con = connect()
+    try:
+        con = sqlite3.connect(str(CACHE_PATH), timeout=2)
+    except sqlite3.Error:
+        return {}
     try:
         out = {}
         for sym in symbols:
@@ -40,8 +46,13 @@ def read(kind, symbols, cutoff, raw):
             if source is None: continue
             row = con.execute("SELECT payload FROM summaries WHERE kind=? AND symbol=? AND cutoff=? AND version=? AND source=?", (kind,sym,cutoff,VERSION,source)).fetchone()
             if row is not None:
-                out[sym] = json.loads(row[0])
+                try:
+                    out[sym] = json.loads(row[0])
+                except (ValueError, TypeError):
+                    continue
         return out
+    except sqlite3.Error:
+        return {}
     finally:
         con.close()
 
