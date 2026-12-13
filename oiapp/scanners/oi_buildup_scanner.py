@@ -790,7 +790,7 @@ def _daily_iv_observation(rs):
     return iv_val
 
 
-def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str, compute=False) -> Dict[str, Dict[str, Any]]:
+def _load_option_iv_rank_contexts(con: sqlite3.Connection, symbols: Sequence[str], cutoff: str, compute=True) -> Dict[str, Dict[str, Any]]:
     """Compute IV rank from historical option IV snapshots when available.
 
     This is better than the historical-volatility proxy for the Seller Flow card.
