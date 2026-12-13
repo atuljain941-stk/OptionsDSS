@@ -4269,3 +4269,18 @@ def oi_change_history_api():
                                "oi": current.get((strike, side), 0)})
     return jsonify({"symbol": symbol, "expiration": expiration or "all",
                     "days": len(dates) - 1, "dates": dates, "points": points})
+
+
+@api_bp.route("/positioning_workspace", methods=["GET"])
+def api_positioning_workspace():
+    from ..services.positioning_workspace import workspace
+    try:
+        symbol = sanitize_symbol(request.args.get("symbol", "SPY"))
+        expiries = list(dict.fromkeys(request.args.getlist("expiry")))[:10]
+        strikes = sorted(set(float(v) for v in request.args.getlist("strike")))[:101]
+        days = max(2,min(30,request.args.get("days",5,type=int)))
+        if not symbol or not expiries or not strikes:
+            return jsonify({"error":"Symbol, expiries and strikes required"}),400
+        return jsonify(workspace(symbol,expiries,strikes,days,request.args.get("latest") or None,request.args.get("prior") or None))
+    except ValueError as exc:
+        return jsonify({"error":str(exc)}),422
