@@ -114,6 +114,15 @@ def scan():
                         from ..services.momentum_engine import detect
                         t=detect(frame,body)
                         if not t: continue
+                        t["oi_thresholds"]=[float(body.get(k,d)) for k,d in (("oi_build_pct",10),("oi_unwind_pct",10),("oi_stable_pct",5))]
+                        if any(not 0<x<=100 for x in t["oi_thresholds"]): raise ValueError("Invalid OI thresholds")
+                        try:
+                            from .scanner_builder import _ema
+                            weekly=history(symbol,"1w")
+                            if weekly is not None and len(weekly)>=50:
+                                gap_w=float(_ema(weekly.Close,13).iloc[-1]-_ema(weekly.Close,50).iloc[-1])
+                                t["weekly"]="aligned" if (gap_w>0)==(t["bias"]=="bullish") else "opposed"
+                        except ValueError: pass
                     else:
                         t=technical(frame,tf,threshold,stretch,gap,filters,logic)
                     if not t:
@@ -212,18 +221,15 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65):
     except ValueError:
         pass
     from ..services.mrt_positioning import evidence,score
-    ev=evidence(con,symbol,expiry,spot,bias,t["zones"],atr,t.get("event_date"))
+    ev=evidence(con,symbol,expiry,spot,bias,t["zones"],atr,t.get("event_date"),*t.get("oi_thresholds",[10,10,5]))
     if not ev:
         t["reason"]="Historical positioning unavailable";return
     t["historical_positioning"]=ev
     t["confluence"]=score(ev,bias,atr,min_score)
-    if t.get("event_date"):
-        event=ev.get("windows",{}).get("event",{})
-        supporting=(event.get("support") or {}).get("state")
-        opposing=(event.get("opposite") or {}).get("state")
-        t["confluence"]["qualified"]=bool(t["confluence"]["score"]>=min_score and not t["confluence"]["adverse"] and supporting in ("stable","build") and opposing in ("stable","unwind") and (supporting=="build" or opposing=="unwind"))
-        if not t["confluence"]["qualified"]:
-            t["reason"]="Event-relative OI expansion or unwinding not confirmed";return
+    if t.get("setup"):
+        from ..services.momentum_engine import momentum_score
+        t["confluence"]=momentum_score(ev,bias,atr,local_bias,t.get("weekly"),min_score,bool(t.get("event_date")))
+        t["classification"]="Momentum positioning aligned" if local_bias["confirmation"] else local_bias["classification"]
     if local_bias["contradiction"]:
         t["confluence"]["qualified"]=False
         t["status"]=local_bias["classification"]
@@ -289,6 +295,7 @@ for(const x of d.results){
    window.open(link.href,'_blank','popup,width=1450,height=900,noopener,noreferrer');
  });
  node('small',' / '+x.bias+(x.setup?' / '+x.setup:''),symbolCell);
+ if(x.setup)node('small',' · '+(x.matched_setups||[]).join(' OR ')+' · '+(x.trend_triggers||[]).join(' OR ')+' · Weekly '+fmt(x.weekly),symbolCell);
  [x.total_oi,x.expiry,x.earnings?.date||x.earnings?.status,(x.zones||[]).map(z=>z.tf+': '+fmt(z.lo)+'-'+fmt(z.hi)).join(' | '),x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
  for(const kind of ['c','p']){
   const td=node('td','',tr),p=x.positioning||{},prefix=kind==='c'?'call':'put';
