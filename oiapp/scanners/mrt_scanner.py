@@ -184,6 +184,10 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65):
     if not p:
         t["reason"]="Exact expiry missing from saved options";return
     t["positioning"]={k:v for k,v in p.items() if k!="rows"}
+    from ..services.mrt_positioning import classify_local
+    local_bias=classify_local(p["rows"],spot,bias)
+    t["local_positioning"]=local_bias
+    t["classification"]=local_bias["classification"]
     t["significant_oi"]={kind:sorted([row for row in p["rows"] if row["kind"]==kind],key=lambda row:row["oi"],reverse=True)[:3] for kind in ("c","p")}
     bullish=bias=="bullish"
     zone=t["zones"][0]
@@ -203,6 +207,15 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65):
         t["reason"]="Historical positioning unavailable";return
     t["historical_positioning"]=ev
     t["confluence"]=score(ev,bias,atr,min_score)
+    if local_bias["contradiction"]:
+        t["confluence"]["qualified"]=False
+        t["status"]=local_bias["classification"]
+        t["reason"]="Nearby opposing OI and aligned gamma/delta walls contradict MRT; evaluate continuation separately"
+        return
+    if not local_bias["confirmation"]:
+        t["confluence"]["qualified"]=False
+        t["reason"]="Local OI and Greek walls do not confirm MRT"
+        return
     if not t["confluence"]["qualified"]:
         t["reason"]="OI stability/unwinding or wall migration not confirmed";return
     local=ev.get("migration",{}).get("oi",{}).get("current")
@@ -267,6 +280,8 @@ for(const x of d.results){
  }
  const ev=x.historical_positioning||{}, w=ev.windows?.['5']||{};
  const pos=node('td','',tr);
+ node('div',x.classification||'Positioning unavailable',pos);
+ node('small','Local call/put OI '+fmt(x.local_positioning?.local_oi?.c)+' / '+fmt(x.local_positioning?.local_oi?.p),pos);
  node('div','Score '+fmt(x.confluence?.score)+' / 100',pos);
  node('small','Missing wall history: '+(x.confluence?.missing_migrations||[]).join(', '),pos);
  node('small','Support OI '+fmt(w.support?.state)+' '+fmt(w.support?.pct)+'% · Opposite OI '+fmt(w.opposite?.state)+' '+fmt(w.opposite?.pct)+'%',pos);
