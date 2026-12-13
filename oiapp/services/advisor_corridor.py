@@ -24,11 +24,11 @@ def corridor(rows,spot,atr,dte=None):
         result[label]=[r for r in candidates if r["strength"]>=25][:3]
     return result
 
-def condors(universe,spot,lower,upper,years,min_pop,min_rr,width):
-    from .mrt_engine import verticals
+def condors(universe,spot,lower,upper,years,min_pop,min_rr,width,policy=None,diagnostics=None):
+    from .advisor_spreads import verticals
     from ..scanners.greeks_strategy_scanner import _pop_between_breakevens
-    puts=verticals(universe,"bullish",spot,lower,years,min_pop=0,min_rr=0,max_width=width)
-    calls=verticals(universe,"bearish",spot,upper,years,min_pop=0,min_rr=0,max_width=width)
+    puts=verticals(universe,"bullish",spot,lower,years,min_pop=0,min_rr=0,max_width=width,policy=policy,diagnostics=diagnostics)
+    calls=verticals(universe,"bearish",spot,upper,years,min_pop=0,min_rr=0,max_width=width,policy=policy,diagnostics=diagnostics)
     out=[]
     for p in puts:
         for c in calls:
@@ -41,5 +41,5 @@ def condors(universe,spot,lower,upper,years,min_pop,min_rr,width):
             if None in ivs:continue
             pop=_pop_between_breakevens(spot,low,high,years,max(ivs))
             if pop is None or pop<min_pop or credit/risk<min_rr:continue
-            out.append(dict(put_short=p["short"],call_short=c["short"],strategy="iron condor",short=str(p["short"])+" P / "+str(c["short"])+" C",long=str(p["long"])+" P / "+str(c["long"])+" C",credit=credit,max_profit=credit*100,max_loss=risk*100,rr=credit/risk,pop=pop,breakeven=f"{low:.2f} – {high:.2f}",quote_date=universe["date"]))
+            out.append(dict(put_short=p["short"],call_short=c["short"],strategy="iron condor",short=str(p["short"])+" P / "+str(c["short"])+" C",long=str(p["long"])+" P / "+str(c["long"])+" C",credit=credit,mid_credit=p["mid_credit"]+c["mid_credit"],max_profit=credit*100,max_loss=risk*100,rr=credit/risk,pop=pop,breakeven=f"{low:.2f} – {high:.2f}",quote_date=universe["date"]))
     return sorted(out,key=lambda r:(r["rr"],r["pop"]),reverse=True)[:3]
