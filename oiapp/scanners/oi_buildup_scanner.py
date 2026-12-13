@@ -888,36 +888,30 @@ def _load_price_cache(con: sqlite3.Connection, symbols: Sequence[str], cutoff: s
                 if sym and close is not None and close > 0:
                     latest_by_sym[sym] = (dt, float(close))
                     out[(sym, dt)] = float(close)
-        # Option snapshots often contain the underlying price even when price_cache
-        # is missing.  Use that as a real spot fallback, before giving up.
-        try:
-            for ob in _load_option_underlying_bars(con, symbols, cutoff):
-                sym = str(ob.get("symbol") or "").upper()
-                dt = str(ob.get("date") or "")[:10]
-                close = _safe_float(ob.get("close"), None)
-                if not sym or not dt or close is None or close <= 0:
-                    continue
-                out.setdefault((sym, dt), float(close))
-                cur = latest_by_sym.get(sym)
-                if cur is None or str(dt) >= str(cur[0]):
-                    latest_by_sym[sym] = (dt, float(close))
-        except Exception:
-            pass
-        # Also consult Scanner Builder/backtest market_bars DB.  That store often has
-        # the freshest/longer OHLCV history and keeps Seller Flow aligned with Scanner Builder.
-        try:
-            for mb in _load_market_bars_rows(symbols, cutoff):
-                sym = str(mb.get("symbol") or "").upper()
-                dt = str(mb.get("date") or "")[:10]
-                close = _safe_float(mb.get("close"), None)
-                if not sym or not dt or close is None or close <= 0:
-                    continue
-                out[(sym, dt)] = float(close)
-                cur = latest_by_sym.get(sym)
-                if cur is None or str(dt) >= str(cur[0]):
-                    latest_by_sym[sym] = (dt, float(close))
-        except Exception:
-            pass
+        # Dedicated daily closes are authoritative. Other stores fill missing
+        # dates, but option snapshot dates are not underlying trading dates.
+        primary = set(latest_by_sym)
+        for mb in _load_market_bars_rows(symbols, cutoff):
+            sym = str(mb.get("symbol") or "").upper()
+            dt = str(mb.get("date") or "")[:10]
+            close = _safe_float(mb.get("close"), None)
+            if not sym or not dt or close is None or close <= 0:
+                continue
+            out.setdefault((sym, dt), float(close))
+            cur = latest_by_sym.get(sym)
+            if sym not in primary and (cur is None or dt > cur[0]):
+                latest_by_sym[sym] = (dt, float(close))
+        missing = [sym for sym in symbols if sym not in latest_by_sym]
+        for ob in _load_option_underlying_bars(con, missing, cutoff):
+            sym = str(ob.get("symbol") or "").upper()
+            dt = str(ob.get("date") or "")[:10]
+            close = _safe_float(ob.get("close"), None)
+            if not sym or not dt or close is None or close <= 0:
+                continue
+            out.setdefault((sym, dt), float(close))
+            cur = latest_by_sym.get(sym)
+            if cur is None or dt > cur[0]:
+                latest_by_sym[sym] = (dt, float(close))
         for sym, (dt, close) in latest_by_sym.items():
             out[(sym, "__latest__")] = close
             out[(sym, "__latest_date__")] = dt  # type: ignore[assignment]
@@ -1042,7 +1036,7 @@ def _load_price_bars(con: sqlite3.Connection, symbols: Sequence[str], cutoff: st
         sym = str(mb.get("symbol") or "").upper()
         dt = str(mb.get("date") or "")[:10]
         if sym and dt:
-            row_map[(sym, dt)] = {k: v for k, v in mb.items() if k != "symbol"}
+            row_map.setdefault((sym, dt), {k: v for k, v in mb.items() if k != "symbol"})
     coverage = defaultdict(list)
     for sym, dt in row_map:
         coverage[sym].append(dt)
@@ -1055,7 +1049,7 @@ def _load_price_bars(con: sqlite3.Connection, symbols: Sequence[str], cutoff: st
     for ob in _load_option_underlying_bars(con, missing, cutoff):
         sym = str(ob.get("symbol") or "").upper()
         dt = str(ob.get("date") or "")[:10]
-        if sym and dt and (sym, dt) not in row_map:
+        if sym and dt and (sym, dt) not in row_map and (not coverage[sym] or dt <= max(coverage[sym])):
             row_map[(sym, dt)] = {k: v for k, v in ob.items() if k != "symbol"}
 
     out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
