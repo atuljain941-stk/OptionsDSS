@@ -613,13 +613,8 @@ def _compute_uae(df, tf: str) -> Optional[Dict[str, Any]]:
         return None
 
     high, low, close = d["High"], d["Low"], d["Close"]
-    prev_close = close.shift(1)
-    tr = pd.concat([
-        (high - low).abs(),
-        (high - prev_close).abs(),
-        (low - prev_close).abs(),
-    ], axis=1).max(axis=1)
-    atrv = _rma(tr, atr_len)
+    from ..services.technical_primitives import atr_rma_series
+    tr, atrv = atr_rma_series(high, low, close, atr_len)
     atr_base = _ema(atrv, slow_len)
     safe_atr = atr_base.clip(lower=1e-6)
 
