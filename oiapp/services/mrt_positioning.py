@@ -1,13 +1,13 @@
 """MRT evidence, not inferred institutional trade direction."""
 from .positioning_access import _raw_positioning
 
-def evidence(con, symbol, expiry, spot, bias, zones, atr, event_date=None):
+def evidence(con, symbol, expiry, spot, bias, zones, atr, event_date=None, build_pct=10, unwind_pct=10, stable_pct=5):
     side = "p" if bias=="bullish" else "c"
     opposite = "c" if side=="p" else "p"
     lo=min(z["lo"] for z in zones)
     hi=max(z["hi"] for z in zones)
     stamps=con.execute("""SELECT date,MAX(fetch_ts) FROM options
-        WHERE symbol=? AND expiration=? GROUP BY date ORDER BY date DESC LIMIT 11""",(symbol,expiry)).fetchall()
+        WHERE symbol=? AND expiration=? GROUP BY date ORDER BY date DESC LIMIT 25""",(symbol,expiry)).fetchall()
     history=[]
     for day,stamp in reversed(stamps):
         rows={}
@@ -17,9 +17,9 @@ def evidence(con, symbol, expiry, spot, bias, zones, atr, event_date=None):
                 raise ValueError("Ambiguous contract identity")
             rows[key]=(oi,g,d)
         history.append((day,rows))
-    return summarize(history,spot,side,opposite,lo,hi,atr,event_date)
+    return summarize(history,spot,side,opposite,lo,hi,atr,event_date,build_pct,unwind_pct,stable_pct)
 
-def summarize(history,spot,side,opposite,lo,hi,atr,event_date=None):
+def summarize(history,spot,side,opposite,lo,hi,atr,event_date=None, build_pct=10, unwind_pct=10, stable_pct=5):
     def relevant(k,s):
         return lo-atr<=k<=hi+atr if s==side else abs(k-spot)<=atr
     def compare(old,new,s):
@@ -29,7 +29,7 @@ def summarize(history,spot,side,opposite,lo,hi,atr,event_date=None):
         a=sum(old[k][0] for k in keys); b=sum(new[k][0] for k in keys)
         if a<1000: return None
         pct=100*(b-a)/a
-        state="build" if pct>=10 and b-a>=100 else "unwind" if pct<=-10 and a-b>=100 else "stable" if abs(pct)<=5 else "mixed"
+        state="build" if pct>=build_pct and b-a>=100 else "unwind" if pct<=-unwind_pct and a-b>=100 else "stable" if abs(pct)<=stable_pct else "mixed"
         return dict(prior=a,current=b,change=b-a,pct=pct,state=state)
     def walls(rows):
         result={}
@@ -48,6 +48,9 @@ def summarize(history,spot,side,opposite,lo,hi,atr,event_date=None):
             windows['event']={'support':compare(before[-1][1],history[-1][1],side),'opposite':compare(before[-1][1],history[-1][1],opposite),'prior_date':before[-1][0],'latest_date':history[-1][0]}
     current=walls(history[-1][1]) if history else {}
     prior=walls(history[-6][1]) if len(history)>=6 else {}
+    if event_date:
+        before=[r for r in history if r[0]<event_date]
+        prior=walls(before[-1][1]) if before else {}
     migration={}
     for k,v in current.items():
         old=prior.get(k)
