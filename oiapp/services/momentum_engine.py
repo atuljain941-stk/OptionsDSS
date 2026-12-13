@@ -11,6 +11,8 @@ def detect(df, config):
     look=int(config.get("event_lookback",5))
     if not 1<=look<=20:raise ValueError("Invalid event lookback")
     setups=config.get("setups",["breakout","retest","trend","gap","candle"])
+    triggers=config.get("trend_indicators",["rsi","gap","pullback"])
+    if any(k not in ("rsi","gap","pullback") for k in triggers): raise ValueError("Invalid trend indicators")
     events=[]
     if not setups or any(k not in ("breakout","retest","trend","gap","candle") for k in setups): raise ValueError("Select valid momentum setups")
     for i in range(len(df)-look,len(df)):
@@ -25,6 +27,12 @@ def detect(df, config):
             prior=df.iloc[:i]
             ctx={"timeframes":{"1d":{"series":{k.lower():prior[k] for k in ("Open","High","Low","Close")}}}}
             zones=_tv_sr_channels(ctx,tf_default="1d") if rv>=float(config.get("rvol",1.5)) and ("breakout" in setups or "retest" in setups) else []
+            if rv>=float(config.get("rvol",1.5)) and ("breakout" in setups or "retest" in setups):
+                for tf,rule in (("1w","W-FRI"),("1m","ME")):
+                    higher=prior.resample(rule).agg({"Open":"first","High":"max","Low":"min","Close":"last"}).dropna().iloc[:-1]
+                    if len(higher)<20:continue
+                    ctx_h={"timeframes":{tf:{"series":{k.lower():higher[k] for k in ("Open","High","Low","Close")}}}}
+                    zones.extend(_tv_sr_channels(ctx_h,tf_default=tf))
             crossed=[float(z["hi"] if sign==1 else z["lo"]) for z in zones if sign*(prev-float(z["hi"] if sign==1 else z["lo"]))<=0 and sign*(closing-float(z["hi"] if sign==1 else z["lo"]))>0]
             if crossed: level=min(crossed,key=lambda x:abs(x-closing))
             boundary=float(l.iloc[i] if sign==1 else h.iloc[i])
@@ -43,9 +51,9 @@ def detect(df, config):
     if "trend" in setups:
         for sign,bias in ((1,"bullish"),(-1,"bearish")):
             hits=[]
-            if sign*t["rsidiff90"]>=float(config.get("rsi",10)):hits.append("RSIDiff90")
-            if sign*t["ema_gap"]>=float(config.get("gap",.75)):hits.append("EMA separation")
-            if 0<sign*t["stretch"]<=float(config.get("stretch",1.5)) and sign*(e.iloc[-1]-e.iloc[-6])>0:hits.append("EMA pullback")
+            if "rsi" in triggers and sign*t["rsidiff90"]>=float(config.get("rsi",10)):hits.append("RSIDiff90")
+            if "gap" in triggers and sign*t["ema_gap"]>=float(config.get("gap",.75)):hits.append("EMA separation")
+            if "pullback" in triggers and 0<sign*t["stretch"]<=float(config.get("stretch",1.5)) and sign*(e.iloc[-1]-e.iloc[-6])>0:hits.append("EMA pullback")
             if hits and sign*(c.iloc[-1]-e.iloc[-1])>0:trend_hits.append((bias,hits))
     directions={x[2] for x in events}|{x[0] for x in trend_hits}
     if len(directions)!=1:return None
