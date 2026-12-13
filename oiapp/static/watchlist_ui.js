@@ -261,6 +261,7 @@ function _wlRenderTable() {
         ${_scheduleStepRow(wl, 'schedule_price_oi_time', 'schedule_price_oi_last_date', wl.fetch_options_oi ? 'OI' : 'Price', wl.id, false)}
         ${_scheduleStepRow(wl, 'schedule_earnings_time', 'schedule_earnings_last_date', 'Earnings', wl.id, true)}
         ${_scheduleStepRow(wl, 'schedule_indicators_time', 'schedule_indicators_last_date', 'Indicators', wl.id, true)}
+        ${_scheduleStepRow(wl, 'schedule_analytics_time', 'schedule_analytics_last_date', 'OI Analytics', wl.id, false)}
         ${_scheduleStepRow(wl, 'schedule_corporate_events_time', 'schedule_corporate_events_last_date', 'Corp Events', wl.id, true)}
         ${_scheduleStepRow(wl, 'schedule_volume_profile_time', 'schedule_volume_profile_last_date', 'Vol Profile', wl.id, true)}
         ${_scheduleStepRow(wl, 'schedule_intraday_price_time', 'schedule_intraday_price_last_date', 'Intraday 2m', wl.id, false)}
@@ -302,6 +303,7 @@ function _wlRenderTable() {
             style="font-size:11px;padding:3px 10px;border-radius:4px;background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.25);color:#22c55e;cursor:pointer">
             ⏱ Backfill Intraday (1h/2h/4h)
           </button>
+          <button class="btn" onclick="_wlRunAnalytics(${wl.id})">Compute OI Analytics</button>
           <button onclick="_wlRunComputeIndicators(${wl.id},'${nm}')" id="wl-compute-${wl.id}"
             title="Precompute RSI/EMA/rsidiff90/MACD/ADX/DI+-/S-R for this watchlist (daily + weekly) into the technical_snapshot cache -- speeds up scanners/scoring that read from it instead of recomputing live"
             style="font-size:11px;padding:3px 10px;border-radius:4px;background:rgba(168,85,247,.1);border:1px solid rgba(168,85,247,.25);color:#a855f7;cursor:pointer">
@@ -773,6 +775,7 @@ const _WL_SCHEDULE_FIELD_LABELS = {
   schedule_price_oi_time: 'Price/OI',
   schedule_earnings_time: 'Earnings',
   schedule_indicators_time: 'Indicators',
+  schedule_analytics_time: 'OI Analytics',
   schedule_corporate_events_time: 'Corp Events',
   schedule_volume_profile_time: 'Vol Profile',
   schedule_intraday_price_time: 'Intraday 2m',
@@ -1023,3 +1026,19 @@ async function _wlRunIntradayPrice(id, name) {
   }
 }
 
+
+async function _wlRunAnalytics(id) {
+  const st = document.getElementById('wl-status-'+id);
+  try {
+    const d = await api('/watchlists/'+id+'/compute-analytics',{method:'POST'});
+    if (!d.ok) throw new Error(d.error || 'Unable to start');
+    if (st) st.textContent='Computing OI analytics…';
+    const poll=setInterval(async()=>{
+      try {
+        const s=await api('/watchlists/'+id+'/compute-analytics/status');
+        if(st) st.textContent=s.message;
+        if(!s.running) {clearInterval(poll);addNotif(s.ok?'ok':'error','OI Analytics',s.message,'Watchlists');}
+      } catch(e) {clearInterval(poll);if(st)st.textContent=e.message;}
+    },5000);
+  } catch(e) {if(st)st.textContent=e.message;}
+}
