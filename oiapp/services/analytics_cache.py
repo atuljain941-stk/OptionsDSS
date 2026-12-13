@@ -79,7 +79,10 @@ def _daily_batch(raw, symbols, cutoff, kind, calculate=None, compute=False):
         raw.execute("SELECT revision FROM analytics_oi_date_revision LIMIT 1")
         if not identity:
             return None
-        cache = connect() if compute else (sqlite3.connect(str(CACHE_PATH), timeout=2) if CACHE_PATH.exists() else None)
+        try:
+            cache = connect() if compute else (sqlite3.connect(str(CACHE_PATH), timeout=2) if CACHE_PATH.exists() else None)
+        except sqlite3.Error:
+            cache = None
         iv = kind == "iv_date"
         cols = {r[1] for r in raw.execute("PRAGMA table_info(options)")}
         underlying = "underlying" if "underlying" in cols else "NULL AS underlying"
@@ -130,15 +133,19 @@ def _daily_batch(raw, symbols, cutoff, kind, calculate=None, compute=False):
                 else:
                     fresh = {(row[0],row[1]):dict(row) for row in rows}
                 values.update(fresh)
-                if compute and fresh:
+                if compute and cache is not None and fresh:
                     current = {(sym,dt):identity[0]+":"+str(rev) for sym,dt,rev in raw.execute(
                         f"""WITH wanted(symbol,dt) AS (VALUES {placeholders})
                         SELECT w.symbol,w.dt,COALESCE(r.revision,0) FROM wanted w
                         LEFT JOIN analytics_oi_date_revision r ON r.symbol=w.symbol AND r.date=w.dt""",args)}
-                    cache.executemany("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)",
-                        [(kind,sym,dt,VERSION,revisions[sym,dt],json.dumps(value,allow_nan=False))
-                         for (sym,dt),value in fresh.items() if current.get((sym,dt))==revisions.get((sym,dt))])
-                    cache.commit()
+                    try:
+                        cache.executemany("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)",
+                            [(kind,sym,dt,VERSION,revisions[sym,dt],json.dumps(value,allow_nan=False))
+                             for (sym,dt),value in fresh.items() if current.get((sym,dt))==revisions.get((sym,dt))])
+                        cache.commit()
+                    except sqlite3.Error:
+                        cache.rollback()
+
         return values
     except (sqlite3.Error,ValueError,TypeError):
         return None
@@ -147,14 +154,14 @@ def _daily_batch(raw, symbols, cutoff, kind, calculate=None, compute=False):
             cache.close()
 
 
-def daily_oi_rows(raw, symbols, cutoff, compute=False):
+def daily_oi_rows(raw, symbols, cutoff, compute=True):
     values = _daily_batch(raw,symbols,cutoff,"oi_date",compute=compute)
     if values is None:
         return None
     return [values[key] for key in sorted(values,reverse=True) if values[key] is not None]
 
 
-def daily_iv_observations(raw, symbols, cutoff, calculate, compute=False):
+def daily_iv_observations(raw, symbols, cutoff, calculate, compute=True):
     values = _daily_batch(raw,symbols,cutoff,"iv_date",calculate,compute)
     if values is None:
         return None
@@ -163,3 +170,19 @@ def daily_iv_observations(raw, symbols, cutoff, calculate, compute=False):
         if value is not None:
             out.setdefault(sym,[]).append((dt,value))
     return out
+
+
+def prune_derived_history(today=None):
+    """Explicit maintenance only; remove expired derived daily observations."""
+    from datetime import date, timedelta
+    today = today or date.today()
+    cutoff = (today-timedelta(days=450)).isoformat()
+    if not CACHE_PATH.exists():
+        return 0
+    con = connect()
+    try:
+        cur = con.execute("DELETE FROM summaries WHERE kind IN ('oi_date','iv_date') AND cutoff<?", (cutoff,))
+        con.commit()
+        return cur.rowcount
+    finally:
+        con.close()
