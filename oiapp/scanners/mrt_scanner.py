@@ -228,7 +228,19 @@ const table=node('table','',root);const head=node('tr','',table);
 ['Symbol / Bias','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Positioning confirmation','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
 for(const x of d.results){
  const tr=node('tr','',table);
- [x.symbol+' / '+x.bias,x.total_oi,x.expiry,x.earnings?.date||x.earnings?.status,(x.zones||[]).map(z=>z.tf+': '+fmt(z.lo)+'-'+fmt(z.hi)).join(' | '),x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
+ const symbolCell=node('td','',tr);
+ const link=node('a',x.symbol,symbolCell);
+ link.href='/?'+new URLSearchParams({tab:'dashboard',oi_popup:'1',symbol:x.symbol,expiry:x.expiry||''});
+ link.target='_blank';link.rel='noopener noreferrer';
+ link.style.cssText='color:#60a5fa;font-weight:700;text-decoration:underline';
+ link.title='Open OI Viewer for '+x.symbol+' '+(x.expiry||'');
+ link.addEventListener('click',e=>{
+   if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+   e.preventDefault();
+   window.open(link.href,'_blank','popup,width=1450,height=900,noopener,noreferrer');
+ });
+ node('small',' / '+x.bias,symbolCell);
+ [x.total_oi,x.expiry,x.earnings?.date||x.earnings?.status,(x.zones||[]).map(z=>z.tf+': '+fmt(z.lo)+'-'+fmt(z.hi)).join(' | '),x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
  for(const kind of ['c','p']){
   const td=node('td','',tr),p=x.positioning||{},prefix=kind==='c'?'call':'put';
   for(const r of x.significant_oi?.[kind]||[])node('div',fmt(r.strike)+' : '+fmt(r.oi)+' OI · Δ '+fmt(r.oi_change),td);
