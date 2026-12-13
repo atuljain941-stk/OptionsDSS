@@ -450,12 +450,8 @@ def get_or_compute_technical_snapshot(symbol: str, timeframe: str = "1d") -> Opt
 
 
 def compute_and_store_for_symbol(symbol: str, timeframe: str = "1d") -> bool:
-    """Computes and persists the full primitive set for one symbol+timeframe,
-    using the SAME history source (_history()) that scanner_builder.py's
-    live computations already use -- including its backfill-queueing
-    behavior for thin-history symbols, so this benefits from and stays
-    consistent with the price backfill pipeline already built."""
-    from ..scanners.scanner_builder import _history
+    """Compute from completed local bars only; no ingestion side effects."""
+    from .market_data_access import history as _history
     df = _history(symbol, timeframe)
     if df is None or df.empty:
         return False
@@ -464,25 +460,7 @@ def compute_and_store_for_symbol(symbol: str, timeframe: str = "1d") -> bool:
         return False
 
     if timeframe == "1d":
-        # Score/confluence are only meaningful daily (Candle Context's
-        # own candle-detection gate is a daily-bar concept), and only
-        # get computed here -- not inside compute_technical_snapshot,
-        # which stays a pure price-only function with no symbol/OI
-        # dependency. Best-effort: a failure here shouldn't block the
-        # rest of the snapshot from being stored.
-        try:
-            from ..scanners.candle_context_scanner import DEFAULTS as _CCTX_DEFAULTS, _score_symbol_asof, _get_price_history
-            full_hist = _get_price_history(symbol, min_days=250)
-            if full_hist is not None and len(full_hist["close"]) >= 50:
-                result, _gate_passed, raw_score = _score_symbol_asof(symbol, dict(_CCTX_DEFAULTS), full_hist)
-                snap["candle_ctx_score"] = raw_score
-                if result is not None:
-                    conf = result.get("confluence") or {}
-                    snap["candle_ctx_confluence"] = conf.get("agreeing")
-                    snap["candle_ctx_confluence_total"] = conf.get("total")
-        except Exception as e:  # noqa: BLE001
-            print(f"[technical_snapshot] candle-context score failed for {symbol}: {type(e).__name__}: {e}")
-
+        # Candle-context scoring is a separate scanner operation.
         # RS vs SPY / SectorRS / SectorStrength -- same formulas
         # RelativeStrength()/SectorRS()/SectorStrength() use at query
         # time, computed once here per symbol per cycle instead of on
@@ -532,7 +510,7 @@ def run_technical_snapshot_batch(symbols: List[str], timeframes: Optional[List[s
     rate-limited) or the manual bulk-trigger endpoint (a full watchlist at
     once) -- same underlying function, different callers/batch sizes,
     matching the price-backfill pattern already established."""
-    timeframes = timeframes or ["1d", "1w"]
+    timeframes = timeframes or ["1d", "1w", "1h", "2h", "4h"]
     result = {"processed": 0, "succeeded": 0, "failed": 0}
     for symbol in symbols:
         for tf in timeframes:
@@ -638,7 +616,10 @@ def api_bulk_compute():
     if _bulk_lock is None:
         _bulk_lock = threading.Lock()
     payload = request.get_json(force=True) or {}
-    timeframes = payload.get("timeframes") or ["1d", "1w"]
+    timeframes = payload.get("timeframes") or ["1d", "1w", "1h", "2h", "4h"]
+    if not isinstance(timeframes, list) or any(tf not in ("1d","1w","1h","2h","4h") for tf in timeframes):
+        return jsonify({"error":"Unsupported technical timeframe"}), 400
+    timeframes = list(dict.fromkeys(timeframes))
     symbols = payload.get("symbols")
     force = bool(payload.get("force"))
     if not symbols:
