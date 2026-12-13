@@ -17,6 +17,10 @@ def install_revision_tracking(con):
             con.execute(f"CREATE TRIGGER IF NOT EXISTS analytics_rev_{table}_{event.lower()} AFTER {event} ON {table} BEGIN {body} END")
     con.execute("CREATE TABLE IF NOT EXISTS analytics_source_identity(id TEXT NOT NULL)")
     con.execute("INSERT INTO analytics_source_identity SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS (SELECT 1 FROM analytics_source_identity)")
+    con.execute("CREATE TABLE IF NOT EXISTS analytics_oi_date_revision(symbol TEXT NOT NULL, date TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(symbol,date))")
+    for event, refs in (("INSERT", ("NEW",)), ("DELETE", ("OLD",)), ("UPDATE", ("OLD","NEW"))):
+        body = " ".join(f"INSERT INTO analytics_oi_date_revision VALUES ({ref}.symbol,{ref}.date,1) ON CONFLICT(symbol,date) DO UPDATE SET revision=revision+1;" for ref in refs)
+        con.execute(f"CREATE TRIGGER IF NOT EXISTS analytics_oi_date_{event.lower()} AFTER {event} ON options WHEN " + ("OLD.date IS NOT NULL AND NEW.date IS NOT NULL" if event == "UPDATE" else f"{refs[0]}.date IS NOT NULL") + f" BEGIN {body} END")
     con.commit()
 
 def source_version(con, symbol):
@@ -64,3 +68,58 @@ def write(kind, values, cutoff, sources, raw):
         con.commit()
     finally:
         con.close()
+
+
+def daily_oi_rows(raw, symbols, cutoff, compute=False):
+    """Return cached daily aggregates and compute only missing/changed dates.
+    Returns None if revision tracking is unavailable, allowing legacy fallback.
+    """
+    if not symbols:
+        return []
+    try:
+        identity = raw.execute("SELECT id FROM analytics_source_identity LIMIT 1").fetchone()
+        raw.execute("SELECT revision FROM analytics_oi_date_revision LIMIT 1")
+        if not identity:
+            return None
+    except sqlite3.Error:
+        return None
+    cache = connect() if compute else None
+    if cache is None and CACHE_PATH.exists():
+        cache = sqlite3.connect(str(CACHE_PATH), timeout=2)
+    out = []
+    try:
+        for sym in symbols:
+            dates = raw.execute("""SELECT DISTINCT o.date, COALESCE(r.revision,0)
+                FROM options o LEFT JOIN analytics_oi_date_revision r
+                ON r.symbol=o.symbol AND r.date=o.date
+                WHERE o.symbol=? AND o.date>=? AND o.expiration>=o.date
+                ORDER BY o.date DESC""", (sym, cutoff)).fetchall()
+            for dt, revision in dates:
+                source = identity[0] + ":" + str(revision)
+                hit = cache.execute("SELECT payload FROM summaries WHERE kind='oi_date' AND symbol=? AND cutoff=? AND version=? AND source=?", (sym,dt,VERSION,source)).fetchone() if cache else None
+                if hit:
+                    out.append(json.loads(hit[0]))
+                    continue
+                row = raw.execute("""SELECT symbol,date,
+                    SUM(CASE WHEN LOWER(type) LIKE 'c%' THEN COALESCE(oi,0) ELSE 0 END) call_oi,
+                    SUM(CASE WHEN LOWER(type) LIKE 'p%' THEN COALESCE(oi,0) ELSE 0 END) put_oi,
+                    SUM(CASE WHEN LOWER(type) LIKE 'c%' THEN COALESCE(volume,0) ELSE 0 END) call_vol,
+                    SUM(CASE WHEN LOWER(type) LIKE 'p%' THEN COALESCE(volume,0) ELSE 0 END) put_vol
+                    FROM options WHERE symbol=? AND date=? AND expiration>=date
+                    GROUP BY symbol,date""", (sym,dt)).fetchone()
+                if row is None:
+                    continue
+                value = dict(row)
+                out.append(value)
+                if compute:
+                    current = raw.execute("SELECT revision FROM analytics_oi_date_revision WHERE symbol=? AND date=?", (sym,dt)).fetchone()
+                    if (current[0] if current else 0) == revision:
+                        cache.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)", ("oi_date",sym,dt,VERSION,source,json.dumps(value,allow_nan=False)))
+        if compute:
+            cache.commit()
+        return out
+    except (sqlite3.Error, ValueError):
+        return None
+    finally:
+        if cache:
+            cache.close()
