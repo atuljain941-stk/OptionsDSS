@@ -135,6 +135,8 @@ def scan():
             timings['technical']=round(time.monotonic()-started-timings['preload']-timings['oi_filter']-timings['earnings_filter'],3)
             candidates.sort(key=lambda r:max(abs(r[k])/limit for f,k,limit in (("rsi","rsidiff90",threshold),("close","stretch",stretch),("gap","ema_gap",gap)) if f in filters and r[k] is not None),reverse=True)
             results=[]
+            spread_candidates=[]
+            phase_started=time.monotonic()
             for t in candidates:
                 if time.monotonic()>=deadline:
                     timed_out=True
@@ -142,11 +144,20 @@ def scan():
                     results.append(t)
                     continue
                 try:
-                    analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days,min_score)
+                    analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days,min_score,defer_spreads=True)
+                    if t.get("spread_eligible"): spread_candidates.append(t)
                 except Exception as exc:
                     t.update(status="Analysis unavailable",reason=type(exc).__name__)
                 results.append(t)
-        timings['positioning_and_spreads']=round(time.monotonic()-started-sum(timings.values()),3)
+            timings["positioning"]=round(time.monotonic()-phase_started,3)
+            phase_started=time.monotonic()
+            for t in spread_candidates:
+                try:
+                    qualify_spreads(t,(date.fromisoformat(t["expiry"])-today).days,pop,rr)
+                except Exception as exc:
+                    t.update(status="Spread analysis unavailable",reason=type(exc).__name__)
+            timings["spreads"]=round(time.monotonic()-phase_started,3)
+        stage_counts=dict(watchlist=watchlist_size,oi=eligible_count,earnings=earnings_eligible,technical=len(candidates),positioning=len(spread_candidates),spreads=sum(bool(t.get("trades")) for t in results))
         if body.get("validate_live") is True and not timed_out and time.monotonic()+45<deadline:
             from ..services.mrt_live import validate
             requests=[(r["symbol"],r["expiry"],{k for trade in r["trades"] for k in (trade["short"],trade["long"])}) for r in results if r.get("trades")][:5]
@@ -165,7 +176,7 @@ def scan():
             except Exception as exc:
                 for r in results:r["live_error"]=type(exc).__name__
         results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
-        return jsonify(partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,earnings_eligible=earnings_eligible,earnings_flagged=rejected,target_dte=target_dte,shortlisted=len(candidates),analyzed=len(results),
+        return jsonify(stage_counts=stage_counts,partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,earnings_eligible=earnings_eligible,earnings_flagged=rejected,target_dte=target_dte,shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated MRT probability.")
     except (ValueError,KeyError,TypeError) as exc:
         return jsonify(error=str(exc)),400
@@ -193,7 +204,7 @@ def near_zones(symbol, daily, t, proximity):
             if distance<=proximity: zones.append(dict(tf=tf,lo=lo,hi=hi,distance_pct=distance))
     return sorted(zones,key=lambda z:z["distance_pct"])
 
-def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65):
+def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65,defer_spreads=False):
     symbol=t["symbol"]; bias=t["bias"]; spot=t["spot"]; atr=t["atr"]
     t.update(expiry=expiry,status="Watch only",trades=[],flow="Unconfirmed")
     t["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings_days)
@@ -245,6 +256,11 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65):
     if not local:
         t["reason"]="Local OI wall unavailable";return
     t["wall_distance_atr"]=abs(spot-local["strike"])/atr
+    t["spread_eligible"]=True
+    if not defer_spreads: qualify_spreads(t,dte,pop,rr)
+
+def qualify_spreads(t,dte,pop,rr):
+    symbol,expiry,bias,spot,stop=(t[k] for k in ("symbol","expiry","bias","spot","stop"))
     from .greeks_strategy_scanner import _strike_universe
     universe=_strike_universe(symbol,expiry)
     if not universe.get("date"):
@@ -266,7 +282,7 @@ fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w
 document.getElementById('mrt-save-schedule').onclick=async()=>{
  try{
    if(!form.reportValidity())return;
-   const config={...Object.fromEntries(new FormData(form)),setups:[...form.querySelectorAll('[name=setup]:checked')].map(e=>e.value),stretch_filters:[...form.querySelectorAll('[name=stretch_filter]:checked')].map(e=>e.value),validate_live:false};
+   const config={...Object.fromEntries(new FormData(form)),trend_indicators:[...form.querySelectorAll('[name=trend_indicator]:checked')].map(e=>e.value),setups:[...form.querySelectorAll('[name=setup]:checked')].map(e=>e.value),stretch_filters:[...form.querySelectorAll('[name=stretch_filter]:checked')].map(e=>e.value),validate_live:false};
    const time=document.getElementById('mrt-schedule-time').value;
    if(!time)throw Error('Select schedule time');
    const response=await fetch('/signal-notifier/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'mrt_scanner',label:(config.mode==='momentum'?'Momentum ':'MRT ')+config.watchlist,enabled:false,watchlist_id:config.watchlist,query_text:JSON.stringify(config),schedule_kind:'time',schedule_times:[time]})});
@@ -279,6 +295,7 @@ form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button'
 const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll("[name=stretch_filter]:checked")].map(e=>e.value),validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
 statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.earnings_eligible+' passed earnings policy · '+d.scanned+'/'+d.earnings_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+Object.entries(d.timings).map(([k,v])=>k.replaceAll('_',' ')+': '+v.toFixed(2)+'s').join(' · ');
+if(d.stage_counts)node('p',Object.entries(d.stage_counts).map(([k,v])=>k+': '+v).join(' → '),root);
 const table=node('table','',root);const head=node('tr','',table);
 ['Symbol / Bias','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Positioning confirmation','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
 for(const x of d.results){
