@@ -71,21 +71,9 @@ _SPY_CACHE_TTL_SEC = 600  # 10 minutes — plenty fresh for daily-bar RS calc
 
 
 def _get_spy_history_cached():
-    import time as _time
-    now = _time.time()
-    with _spy_history_lock:
-        if _spy_history_cache["df"] is not None and (now - _spy_history_cache["fetched_at"]) < _SPY_CACHE_TTL_SEC:
-            return _spy_history_cache["df"]
-    import yfinance as yf
-    df = _with_timeout(lambda: yf.Ticker("SPY").history(period="3mo"), default=None)
-    with _spy_history_lock:
-        if df is not None and not df.empty:
-            _spy_history_cache["df"] = df
-            _spy_history_cache["fetched_at"] = now
-        return _spy_history_cache["df"]
+    from ..services.market_data_access import history
+    return history("SPY","1d")
 
-
-# ── DB / helpers ───────────────────────────────────────────────────────────
 
 def _conn():
     c = sqlite3.connect(DB_PATH, timeout=20)
@@ -214,57 +202,18 @@ def _watchlists() -> List[Dict]:
 
 # ── Data collectors (lightweight — reuse journal_snapshot logic) ───────────
 
-def _batch_fetch_histories(symbols: List[str], period: str = "1y") -> Dict[str, Any]:
-    """Fetch daily history for ALL given symbols in one (or a few chunked)
-    yfinance calls instead of one HTTP request per symbol. This is the
-    single biggest lever on total scan time — N individual requests each
-    pay their own connection/auth overhead, and firing that many small
-    requests in a burst is also a plausible trigger for Yahoo's rate
-    limiting in the first place. Best-effort: any symbol that isn't in the
-    result (chunk failed, timed out, or wasn't returned) just falls back
-    to its own individual fetch inside _get_ta/_get_rs_vs_spy, so this can
-    only speed things up, never break a scan that would've worked before.
-    """
-    out: Dict[str, Any] = {}
-    symbols = [s for s in dict.fromkeys(s.upper() for s in symbols if s)]
-    if not symbols:
-        return out
-    try:
-        import yfinance as yf
-    except Exception:
-        return out
-
-    # SPX is an index alias, not a Yahoo equity ticker. Keep internal keys.
-    yahoo_symbol = lambda sym: "^GSPC" if sym == "SPX" else sym
-    CHUNK = 50  # keep each batched request a reasonable size
-    chunks = [symbols[i:i + CHUNK] for i in range(0, len(symbols), CHUNK)]
-    for chunk in chunks:
-        def _dl(syms=chunk):
-            return yf.download(
-                tickers=" ".join(yahoo_symbol(sym) for sym in syms), period=period, group_by="ticker",
-                threads=True, progress=False, auto_adjust=False,
-            )
-        data = _with_timeout(_dl, timeout=60, default=None)
-        if data is None or getattr(data, "empty", True):
+def _batch_fetch_histories(symbols, period="1y"):
+    from ..services.market_data_access import history
+    from .scanner_builder import _bulk_preload_daily_history, _is_history_fresh_enough
+    _bulk_preload_daily_history(symbols)
+    out={}
+    for symbol in symbols:
+        try:
+            frame=history(symbol,"1d")
+            if frame is not None and _is_history_fresh_enough(frame,"1d"):
+                out[symbol]=frame
+        except Exception:
             continue
-        for sym in chunk:
-            try:
-                ticker = yahoo_symbol(sym)
-                if ticker in getattr(data.columns, "levels", [[]])[0]:
-                    df = data[ticker]
-                elif len(chunk) == 1:
-                    # yf.download with a single ticker (or a chunk that
-                    # collapsed to one column set) doesn't build a
-                    # MultiIndex — treat the whole frame as that symbol's.
-                    df = data if len(chunk) == 1 else None
-                else:
-                    df = None
-                if df is not None and not df.empty:
-                    cleaned = df.dropna(how="all")
-                    if not cleaned.empty:
-                        out[sym] = cleaned
-            except Exception:
-                continue
     return out
 
 
@@ -287,8 +236,10 @@ def _get_ta(symbol: str, prefetched_df=None):
         if prefetched_df is not None and not prefetched_df.empty:
             df = prefetched_df
         else:
-            import yfinance as yf
-            df = _with_timeout(lambda: yf.Ticker("^GSPC" if symbol.upper() == "SPX" else symbol).history(period="1y"), default=None)
+            from ..services.market_data_access import history
+            df = history(symbol,"1d")
+        from .scanner_builder import _is_history_fresh_enough
+        if df is None or not _is_history_fresh_enough(df,"1d"): return None
         if df is None or df.empty or len(df) < 35:
             return None
         C = [float(c) for c in df["Close"].tolist() if c and _m.isfinite(c)]
@@ -346,8 +297,8 @@ def _get_ta(symbol: str, prefetched_df=None):
         # enough not to need this, or entangled with array-based slope
         # calculations that a single scalar override can't safely replace.
         try:
-            from ..services.technical_snapshot import get_or_compute_technical_snapshot
-            cached = get_or_compute_technical_snapshot(symbol, "1d")
+            from ..services.technical_snapshot import get_technical_snapshot
+            cached = get_technical_snapshot(symbol, "1d")
             if cached and cached.get("rsidiff90_trusted") and cached.get("rsi14") is not None:
                 rn = cached["rsi14"]
                 en = cached.get("ema_rsi14_90", en)
@@ -488,7 +439,8 @@ def _get_rs_vs_spy(symbol: str, prefetched_df=None) -> Optional[float]:
         if prefetched_df is not None and not prefetched_df.empty:
             sym_df = prefetched_df.tail(63)  # ~3 trading months out of the already-fetched 1y history
         else:
-            sym_df = _with_timeout(lambda: yf.Ticker("^GSPC" if symbol.upper() == "SPX" else symbol).history(period="3mo"), default=None)
+            from ..services.market_data_access import history
+            sym_df = history(symbol,"1d")
         spy_df = _get_spy_history_cached()
         if sym_df is None or spy_df is None or sym_df.empty or spy_df.empty or len(sym_df) < 20:
             return None
