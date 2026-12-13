@@ -1,0 +1,105 @@
+"""Read-only, per-symbol options advisor. No automatic execution or collection."""
+import re
+import time
+import json
+import threading
+from contextlib import closing
+from datetime import datetime,date,timedelta
+from flask import Blueprint,request,jsonify,render_template
+from .mrt_scanner import connection,history
+from ..services.delta_flow import ET,number
+from ..services.mrt_engine import positioning,verticals
+from ..services.mrt_quality import earnings_gate
+from ..services.tct_engine import targets
+
+advisor_bp=Blueprint("options_advisor",__name__,url_prefix="/options-advisor")
+LOCK=threading.Lock()
+
+@advisor_bp.route("/")
+def page():
+    return render_template("options_advisor.html")
+
+def saved_flow(con,symbol,expiry,today):
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='forward_flow_closing'").fetchone():
+        return None
+    row=con.execute("SELECT payload FROM forward_flow_closing WHERE symbol=? AND expiry=? AND day<=? ORDER BY day DESC,started DESC LIMIT 1",(symbol,expiry,today.isoformat())).fetchone()
+    if not row:return None
+    f=json.loads(row[0])
+    return dict(day=f.get("day"),window=f.get("window"),summary=f.get("summary"),status=f.get("status"))
+
+@advisor_bp.route("/api/analyze",methods=["POST"])
+def analyze():
+    if not LOCK.acquire(False):return jsonify(error="Advisor busy; retry after current symbol"),409
+    started=time.monotonic()
+    try:
+        b=request.get_json(silent=True) or {}
+        symbol=str(b.get("symbol","")).strip().upper()
+        bias=b.get("bias","bullish");thesis=b.get("thesis","reversal")
+        tf=b.get("tf","1d")
+        count=int(b.get("count",6));lo=int(b.get("min_dte",1));hi=int(b.get("max_dte",45))
+        pop=float(b.get("pop",65))/100;rr=float(b.get("rr",1));lookback=int(b.get("lookback",5))
+        earnings=int(b.get("earnings",30));width=float(b.get("width",10))
+        if not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",symbol) or bias not in ("bullish","bearish") or thesis not in ("trend","reversal") or tf not in ("1h","2h","4h","1d","1w"):
+            raise ValueError("Invalid symbol, bias, thesis or timeframe")
+        if not (2<=count<=6 and 1<=lo<=hi<=45 and 0<pop<1 and 0<rr<=10 and 1<=lookback<=20 and 0<=earnings<=90 and 0<width<=100):
+            raise ValueError("Invalid analysis thresholds")
+        today=datetime.now(ET).date();d=1 if bias=="bullish" else -1
+        with closing(connection()) as con:
+            con.set_progress_handler(lambda: int(time.monotonic()-started>45),10000)
+            # Latest saved underlying price, not an option last price.
+            row=con.execute("SELECT close,date FROM price_cache WHERE symbol=? AND close>0 AND date<=? ORDER BY date DESC LIMIT 1",(symbol,today.isoformat())).fetchone()
+            if not row:return jsonify(error="No saved underlying close"),404
+            spot=number(row[0]);price_date=str(row[1])
+            expiries=[r[0] for r in con.execute("SELECT DISTINCT expiration FROM options WHERE symbol=? AND expiration BETWEEN ? AND ? ORDER BY expiration LIMIT ?",(symbol,(today+timedelta(days=lo)).isoformat(),(today+timedelta(days=hi)).isoformat(),count))]
+            atr=ema13=ema50=None;technical_note=None
+            try:
+                from .scanner_builder import _atr_series,_ema
+                df=history(symbol,tf)
+                if df is not None and len(df)>=50:
+                    atr=number(_atr_series(df.High,df.Low,df.Close,14).iloc[-1])
+                    ema13=number(_ema(df.Close,13).iloc[-1]);ema50=number(_ema(df.Close,50).iloc[-1])
+                else:technical_note="Insufficient optional candle context"
+            except Exception as exc:technical_note=str(exc)
+            results=[]
+            for expiry in expiries:
+                if time.monotonic()-started>40:break
+                item=dict(expiry=expiry,dte=(date.fromisoformat(expiry)-today).days,trades=[],status="Watch only")
+                results.append(item)
+                try:
+                    p=positioning(con,symbol,expiry,spot,lookback)
+                    if not p:item["reason"]="No saved positioning snapshot";continue
+                    item["walls"]={k:v for k,v in p.items() if k!="rows"}
+                    item["oi"]={k:sorted([r for r in p["rows"] if r["kind"]==k],key=lambda r:r["oi"],reverse=True)[:3] for k in ("c","p")}
+                    item["flow"]=saved_flow(con,symbol,expiry,today)
+                    item["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings)
+                    if not item["earnings"]["pass"]:item["reason"]=item["earnings"]["status"];continue
+                    support=[r["strike"] for r in p["rows"] if r["kind"]==("p" if d==1 else "c") and r["oi"]>0 and d*(spot-r["strike"])>0]
+                    wall=p["put_wall" if d==1 else "call_wall"]
+                    if wall not in support:item["reason"]="Dominant protective-side OI wall not on protective side of spot";continue
+                    if not atr or atr<=0:item["reason"]="ATR unavailable for risk buffer";continue
+                    stop=wall-d*.25*atr
+                    goal=targets(p["rows"],spot,atr,bias,1.0)
+                    target=ema13 if thesis=="reversal" and ema13 is not None and d*(ema13-spot)>0 else (goal["wall"]-d*.1*atr if goal else None)
+                    if goal and target is not None and d*(target-goal["wall"])>0:target=goal["wall"]-d*.1*atr
+                    item.update(stop=stop,target=target,watch_zone=wall,entry_reference=spot)
+                    if target is None or d*(target-spot)<=0:item["reason"]="No directional target";continue
+                    item["underlying_rr"]=d*(target-spot)/abs(spot-stop)
+                    if item["underlying_rr"]<rr:item["reason"]="Insufficient room to target";continue
+                    flow=item["flow"] or {};summary=flow.get("summary") or {}
+                    net=number(summary.get("net_delta"))
+                    if flow.get("day")==today.isoformat() and summary.get("read") in ("positive observed delta","negative observed delta") and net is not None and d*net<0:
+                        item["reason"]="Observed archived flow conflicts with thesis";continue
+                    # Use one exact snapshot for both quotes and structural evidence.
+                    calls={};puts={}
+                    for kind,k,oi,bid,ask,iv in con.execute("SELECT type,strike,oi,bid,ask,iv FROM options WHERE symbol=? AND expiration=? AND fetch_ts=?",(symbol,expiry,p["fetch_ts"])):
+                        side=calls if str(kind).lower().startswith("c") else puts
+                        side[float(k)]=dict(oi=oi,bid=bid,ask=ask,iv=iv)
+                    item["trades"]=verticals(dict(date=p["fetch_ts"],calls=calls,puts=puts),bias,spot,stop,item["dte"]/365,min_pop=pop,min_rr=rr,max_width=width)
+                    item["status"]="Conditional spread candidates" if item["trades"] else "Watch only"
+                    item["reason"]="Reprice and confirm live flow and entry before trading" if item["trades"] else "No spread satisfies liquidity, strike, POP and R/R gates"
+                except Exception as exc:item["reason"]=str(exc);item["status"]="Analysis unavailable"
+            ranked=[dict(expiry=x["expiry"],dte=x["dte"],**t) for x in results for t in x["trades"]]
+            ranked.sort(key=lambda t:(t["rr"],t["pop"]),reverse=True)
+            return jsonify(symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=ranked[:3],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. No live flow confirmation.")
+    except Exception as exc:return jsonify(error=str(exc)),400
+    finally:LOCK.release()
