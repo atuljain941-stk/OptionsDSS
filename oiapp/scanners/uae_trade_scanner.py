@@ -246,25 +246,14 @@ def _resample_ohlcv(df, rule: str):
 
 
 def _yf_history(symbol: str, tf: str):
-    """Fetch just enough data for one symbol. Used as a fallback and for detail views."""
-    from ..services.market import get_history_cached
-
-    sym = symbol.upper().strip()
-    if tf == "1wk":
-        return _normalise_ohlcv(get_history_cached(sym, period="5y", interval="1wk"))
-    if tf == "1d":
-        return _normalise_ohlcv(get_history_cached(sym, period="2y", interval="1d"))
-    if tf == "4h":
-        # Yahoo has no stable 4h interval. Resample recent 1h bars.
-        one_h = _normalise_ohlcv(get_history_cached(sym, period="6mo", interval="1h"))
-        return _resample_ohlcv(one_h, "4h")
-    if tf == "1h":
-        return _normalise_ohlcv(get_history_cached(sym, period="6mo", interval="1h"))
-    if tf == "15m":
-        return _normalise_ohlcv(get_history_cached(sym, period="30d", interval="15m"))
-    if tf == "5m":
-        return _normalise_ohlcv(get_history_cached(sym, period="10d", interval="5m"))
-    return _normalise_ohlcv(get_history_cached(sym, period="1y", interval="1d"))
+    """Compatibility name; supported positional timeframes use local bars."""
+    from ..services.market_data_access import history
+    from .scanner_builder import _is_history_fresh_enough
+    canonical = "1w" if tf == "1wk" else tf
+    if canonical not in ("1d","1w","1h","2h","4h"):
+        return None
+    frame = history(symbol,canonical)
+    return frame if frame is not None and _is_history_fresh_enough(frame,canonical) else None
 
 
 def _cache_get(key: str) -> Optional[Dict[str, Any]]:
@@ -317,56 +306,19 @@ def _split_multi_download(df, symbols: List[str]) -> Dict[str, Any]:
     return out
 
 
-def _yf_history_many(symbols: List[str], tf: str) -> Dict[str, Any]:
-    """Batch fetch OHLCV for many symbols/timeframe.
-
-    This is the main speed fix: the scanner no longer calls yfinance once per
-    symbol per timeframe and no longer loads option chains during the first pass.
-    """
-    import yfinance as yf
-
-    syms = sorted({str(s).upper().strip() for s in symbols if s})
-    if not syms:
-        return {}
-    # 4H is derived from one batch 1H request.
-    dl_tf = "1h" if tf == "4h" else tf
-    if dl_tf == "1wk":
-        period, interval = "5y", "1wk"
-    elif dl_tf == "1d":
-        period, interval = "2y", "1d"
-    elif dl_tf == "1h":
-        period, interval = "6mo", "1h"
-    elif dl_tf == "15m":
-        period, interval = "30d", "15m"
-    elif dl_tf == "5m":
-        period, interval = "10d", "5m"
-    else:
-        period, interval = "1y", "1d"
-    key = "|".join([tf, period, interval, ",".join(syms)])
-    cached = _cache_get(key)
-    if cached is not None:
-        return cached
-    try:
-        df = yf.download(
-            tickers=" ".join(syms),
-            period=period,
-            interval=interval,
-            group_by="ticker",
-            auto_adjust=False,
-            actions=False,
-            progress=False,
-            threads=True,
-        )
-        frames = _split_multi_download(df, syms)
-        if tf == "4h":
-            frames = {sym: _resample_ohlcv(frame, "4h") if frame is not None and not frame.empty else frame for sym, frame in frames.items()}
-        return _cache_set(key, frames)
-    except Exception:
-        # Avoid a slow per-symbol fallback for large watchlists. For a single symbol,
-        # fallback is acceptable and makes detail/symbol scans resilient.
-        if len(syms) == 1:
-            return {syms[0]: _yf_history(syms[0], tf)}
-        return _cache_set(key, {sym: None for sym in syms})
+def _yf_history_many(symbols, tf):
+    from .scanner_builder import _bulk_preload_daily_history, _bulk_preload_intraday_history
+    if tf in ("1d","1w","1wk"):
+        _bulk_preload_daily_history(symbols)
+    elif tf in ("1h","2h","4h"):
+        _bulk_preload_intraday_history(symbols)
+    out={}
+    for sym in symbols:
+        try:
+            out[sym]=_yf_history(sym,tf)
+        except Exception:
+            out[sym]=None
+    return out
 
 
 def _build_indicator_cache(symbols: List[str], plan: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, str]], Dict[str, Dict[str, Any]]]:
