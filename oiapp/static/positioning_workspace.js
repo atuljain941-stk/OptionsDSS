@@ -43,6 +43,7 @@
    if(!status)return;
    for(const suffix of ['gamma','delta','heat']){const node=el(prefix+'-'+suffix);Plotly.purge(node);node._positionClick=false;node.textContent='Loading saved positioning…';}
    status.textContent='Loading saved snapshots…';
+   if(el(prefix+'-summary')) el(prefix+'-summary').textContent='';
    const q=new URLSearchParams({symbol:args.symbol,days:el(prefix+'-days').value});
    for(const exp of args.expiries||[])q.append('expiry',exp);
    for(const k of args.strikes||[])q.append('strike',k);
@@ -54,6 +55,7 @@
      if(!r.ok||d.error)throw Error(d.error||'Positioning unavailable');
      states[prefix].data=d;
      status.textContent=d.latest+' vs '+(d.prior||'no prior')+' · '+d.expiries.length+' expiry(s) · stored Greeks, standard 100 multiplier; call-positive/put-negative proxy; gaps = unavailable';
+     status.textContent += ' · '+Object.entries(d.coverage||{}).map(([k,v])=>k+' coverage '+v.available+'/'+v.total).join(' · ')+' · '+(d.cache_hits||0)+' cached snapshots';
      const summary=el(prefix+'-summary');
      if(summary) summary.textContent=Object.entries(d.summary||{}).map(([k,v])=>k.replaceAll('_',' ').toUpperCase()+': '+(v==null?'n/a':Number(v).toLocaleString(undefined,{maximumFractionDigits:2}))).join('  |  ');
      draw(prefix);
