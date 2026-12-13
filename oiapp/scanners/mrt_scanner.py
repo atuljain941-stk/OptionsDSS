@@ -220,6 +220,18 @@ const form=document.getElementById('scan'),statusEl=document.getElementById('sta
 function node(tag,text,parent){const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;}
 function fmt(v){return v==null?'—':typeof v==='number'?Number(v.toFixed(3)).toLocaleString():String(v);}
 fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w=>{const o=node('option',w.name,form.elements.watchlist);o.value=w.id;})).catch(e=>statusEl.textContent=e.message);
+document.getElementById('mrt-save-schedule').onclick=async()=>{
+ try{
+   if(!form.reportValidity())return;
+   const config={...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll('[name=stretch_filter]:checked')].map(e=>e.value),validate_live:false};
+   const time=document.getElementById('mrt-schedule-time').value;
+   if(!time)throw Error('Select schedule time');
+   const response=await fetch('/signal-notifier/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'mrt_scanner',label:'MRT '+config.watchlist,enabled:false,watchlist_id:config.watchlist,query_text:JSON.stringify(config),schedule_kind:'time',schedule_times:[time]})});
+   const data=await response.json();
+   if(!response.ok||!data.ok)throw Error(data.error||'Schedule save failed');
+   statusEl.textContent='Saved disabled schedule #'+data.source.id+'; enable it in Signal Notifier.';
+ }catch(e){statusEl.textContent=e.message;}
+};
 form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
 const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll("[name=stretch_filter]:checked")].map(e=>e.value),validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
