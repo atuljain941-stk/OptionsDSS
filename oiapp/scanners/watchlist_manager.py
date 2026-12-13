@@ -1405,24 +1405,7 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                     source="scheduler" if source == "scheduler" else "manual",
                     severity="error" if _oi_stats["errored"] > 0 else "info",
                 )
-                # Tied to this same watchlist OI fetch, not a separate manual
-                # step -- whenever this watchlist's yfinance-based OI fetch
-                # runs (manually or via the scheduled per-watchlist loop),
-                # the same symbol list gets seeded into the tastytrade
-                # backfill queue too, so real Greeks/OI stay in sync with
-                # whatever this app already considers "this watchlist's
-                # symbols" rather than needing a separate manual trigger.
-                # enqueue_watchlist() is a fast, local DB-insert-only call
-                # (INSERT OR IGNORE against an existing queue row) -- no
-                # tastytrade network call happens here, the actual fetch
-                # stays on the throttled background job's own schedule.
-                try:
-                    from ..services.tastytrade_options_backfill import enqueue_watchlist as _tt_enqueue
-                    _tt_result = _tt_enqueue(syms)
-                    print(f"[watchlist_manager] tastytrade backfill queue: "
-                          f"{_tt_result.get('newly_queued', 0)} newly queued (of {len(syms)} symbols in this watchlist)")
-                except Exception as e:
-                    print(f"[watchlist_manager] tastytrade backfill enqueue skipped: {e}")
+                # Explicit provider fetch only; do not enqueue a second provider.
         else:
             from ..services.daily_price_refresh import refresh_prices
             stats = refresh_prices(syms, DB_PATH, lambda **v: _set_fetch_progress(wl_id, **v))
@@ -1525,6 +1508,8 @@ def fetch_data_for_watchlist(wl_id):
     or query string.
     """
     body = request.get_json(silent=True) or {}
+    if body.get("fetch_mode") not in (None, "price", "oi"):
+        return jsonify({"error": "fetch_mode must be price or oi"}), 400
     oi_source = (body.get("oi_source") or request.args.get("oi_source") or "yfinance").strip().lower()
     if oi_source not in ("yfinance", "tastytrade"):
         oi_source = "yfinance"
