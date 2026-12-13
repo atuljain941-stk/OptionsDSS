@@ -189,7 +189,14 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days):
     confirmed=bool(last.Close>trigger if bullish else last.Close<trigger)
     t.update(entry=trigger,stop=stop,tp1=target,tp2=t["ema50"],entry_confirmed=confirmed,
              underlying_rr=reward/risk if risk else None,wall_distance_atr=abs(spot-wall)/atr)
-    t["confluence"]=confluence(t,p)
+    from ..services.mrt_positioning import evidence,score
+    ev=evidence(con,symbol,expiry,spot,bias,t["zones"],atr)
+    if not ev:
+        t["reason"]="Historical positioning unavailable";return
+    t["historical_positioning"]=ev
+    t["confluence"]=score(ev,bias,atr)
+    if not t["confluence"]["qualified"]:
+        t["reason"]="OI stability/unwinding or wall migration not confirmed";return
     zone=t["zones"][0]
     stop=min(stop,zone["lo"]-.25*atr) if bullish else max(stop,zone["hi"]+.25*atr)
     t["stop"]=stop
@@ -218,7 +225,7 @@ const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Typ
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
 statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.earnings_eligible+' passed earnings policy · '+d.scanned+'/'+d.earnings_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
 const table=node('table','',root);const head=node('tr','',table);
-['Symbol / Bias','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
+['Symbol / Bias','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Positioning confirmation','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
 for(const x of d.results){
  const tr=node('tr','',table);
  [x.symbol+' / '+x.bias,x.total_oi,x.expiry,x.earnings?.date||x.earnings?.status,(x.zones||[]).map(z=>z.tf+': '+fmt(z.lo)+'-'+fmt(z.hi)).join(' | '),x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
@@ -227,6 +234,11 @@ for(const x of d.results){
   for(const r of x.significant_oi?.[kind]||[])node('div',fmt(r.strike)+' : '+fmt(r.oi)+' OI · Δ '+fmt(r.oi_change),td);
   node('small','GEX '+fmt(p[prefix+'_gamma_wall'])+' / DEX '+fmt(p[prefix+'_delta_wall']),td);
  }
+ const ev=x.historical_positioning||{}, w=ev.windows?.['5']||{};
+ const pos=node('td','',tr);
+ node('div','Score '+fmt(x.confluence?.score)+' / 100',pos);
+ node('small','Support OI '+fmt(w.support?.state)+' '+fmt(w.support?.pct)+'% · Opposite OI '+fmt(w.opposite?.state)+' '+fmt(w.opposite?.pct)+'%',pos);
+ for(const [k,v] of Object.entries(ev.migration||{}))node('div',k+' wall '+fmt(v.prior?.strike)+' → '+fmt(v.current?.strike),pos);
  const trade=node('td','',tr);
  for(const v of x.trades||[]){node('div',v.strategy+' '+fmt(v.short)+' / '+fmt(v.long),trade);node('small',x.expiry+' · Credit '+fmt(v.credit)+' · POP '+fmt(v.pop*100)+'% · R/R '+fmt(v.rr)+' · Max loss '+fmt(v.max_loss),trade);}
  if(!x.trades?.length)node('div',x.status+' — '+(x.reason||'No qualifying spread'),trade);
