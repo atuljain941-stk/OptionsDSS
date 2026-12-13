@@ -9,11 +9,10 @@ from flask import Blueprint,request,jsonify,render_template
 from .mrt_scanner import connection,history
 from ..services.delta_flow import ET,number
 from ..services.mrt_engine import positioning
-from ..services.advisor_spreads import verticals
 from ..services.mrt_quality import earnings_gate
 from ..services.tct_engine import targets
-from ..services.advisor_corridor import corridor,condors,wall_weights
-from ..services.advisor_rank import expected_move,rank
+from ..services.advisor_corridor import corridor,wall_weights
+from ..services.advisor_rank import expected_move
 
 advisor_bp=Blueprint("options_advisor",__name__,url_prefix="/options-advisor")
 LOCK=threading.Lock()
@@ -40,14 +39,11 @@ def analyze():
         bias="undetermined";thesis=b.get("thesis","reversal")
         tf=b.get("tf","1d")
         count=int(b.get("count",6));lo=int(b.get("min_dte",1));hi=int(b.get("max_dte",45))
-        pop=float(b.get("pop",65))/100;rr=float(b.get("rr",1));lookback=int(b.get("lookback",5))
-        earnings=int(b.get("earnings",30));width=float(b.get("width",10))
-        if not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",symbol) or thesis not in ("trend","reversal") or tf not in ("1h","2h","4h","1d","1w"):
-            raise ValueError("Invalid symbol, bias, thesis or timeframe")
-        if not (2<=count<=6 and 1<=lo<=hi<=45 and 0<pop<1 and 0<rr<=10 and 1<=lookback<=20 and 0<=earnings<=90 and 0<width<=100):
+        lookback=int(b.get("lookback",5));earnings=int(b.get("earnings",30))
+        if not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",symbol) or tf not in ("1h","2h","4h","1d","1w"):
+            raise ValueError("Invalid symbol or timeframe")
+        if not (2<=count<=6 and 1<=lo<=hi<=45 and 1<=lookback<=20 and 0<=earnings<=90):
             raise ValueError("Invalid analysis thresholds")
-        policy=dict(short_oi=int(b.get("short_oi",25)),wing_oi=int(b.get("wing_oi",10)),relative=float(b.get("relative",25))/100,absolute=float(b.get("absolute",.1)))
-        if not (0<=policy["short_oi"]<=100000 and 0<=policy["wing_oi"]<=100000 and 0<=policy["relative"]<=1 and 0<=policy["absolute"]<=1):raise ValueError("Invalid liquidity settings")
         today=datetime.now(ET).date()
         with closing(connection()) as con:
             con.set_progress_handler(lambda: int(time.monotonic()-started>45),10000)
@@ -92,38 +88,16 @@ def analyze():
                     flow_requests.append((symbol,expiry,set(strikes)))
                     item["flow"]=saved_flow(con,symbol,expiry,today)
                     item["earnings"]=earnings_gate(con,symbol,today,date.fromisoformat(expiry),earnings)
-                    if not item["earnings"]["pass"]:item["reason"]=item["earnings"]["status"];continue
+                    item["reason"]=item["earnings"]["status"]
                     calls={};puts={}
                     for kind,k,oi,bid,ask,iv in con.execute("SELECT type,strike,oi,bid,ask,iv FROM options WHERE symbol=? AND expiration=? AND fetch_ts=?",(symbol,expiry,p["fetch_ts"])):
                         side=calls if str(kind).lower().startswith("c") else puts
                         side[float(k)]=dict(oi=oi,bid=bid,ask=ask,iv=iv)
                     universe=dict(date=p["fetch_ts"],calls=calls,puts=puts)
                     item["expected_move"]=expected_move(universe,spot,item["dte"])
-                    lower=item["corridor"]["support"];upper=item["corridor"]["resistance"]
-                    ideas=[]; diagnostics={}
-                    item["rejections"]=diagnostics
-                    for direction,zones,side_bias in ((1,lower,"bullish"),(-1,upper,"bearish")):
-                        if not zones:
-                            side=puts if direction==1 else calls
-                            eligible=[k for k in side if direction*(spot-k)>0]
-                            if eligible:
-                                k=min(eligible,key=lambda k:abs(k-spot))
-                                zones=[dict(strike=k,strength=0,oi=None,oi_change=None)]
-                        for zone in zones[:2]:
-                            candidates=verticals(universe,side_bias,spot,zone["strike"],item["dte"]/365,min_pop=0,min_rr=0,max_width=width,policy=policy,diagnostics=diagnostics)
-                            for t in candidates:
-                                t.update(direction=direction,wall=zone["strike"],wall_strength=zone["strength"],zones=[("support" if direction==1 else "resistance",zone,t["short"])])
-                                ideas.append(t)
-                    if lower and upper and min(lower[0]["strength"],upper[0]["strength"])>=40:
-                        for t in condors(universe,spot,lower[0]["strike"],upper[0]["strike"],item["dte"]/365,0,0,width,policy=policy,diagnostics=diagnostics):
-                            t.update(direction=0,wall_strength=min(lower[0]["strength"],upper[0]["strength"]),zones=[("support",lower[0],t["put_short"]),("resistance",upper[0],t["call_short"])])
-                            ideas.append(t)
-                    unique={}
-                    for t in ideas:
-                        key=(t["strategy"],t["short"],t["long"])
-                        if key not in unique or t["wall_strength"]>unique[key]["wall_strength"]:unique[key]=t
-                    item["ideas"]=list(unique.values())
-                    item["reason"]="No priced structure: "+", ".join(f"{k}: {v}" for k,v in diagnostics.items()) if not ideas else "Conditional saved-quote ideas"
+                    item["strikes"]=p["rows"]
+                    item["quotes"]=universe
+                    item["status"]="Positioning available"
                 except Exception as exc:item["reason"]=str(exc);item["status"]="Analysis unavailable"
             live={}
             live_error=None
@@ -137,22 +111,6 @@ def analyze():
                 x["live_flow"]=evidence
                 net=number(evidence.get("delta")) if evidence and evidence.get("qualified") else None
                 x["flow_alignment"]="Unconfirmed" if net is None else "Positive" if net>0 else "Negative" if net<0 else "Neutral"
-                for t in x.get("ideas",[]):
-                    direction=t["direction"]
-                    failures=[]
-                    if t["pop"]<pop:failures.append("POP below minimum")
-                    if t["rr"]<rr:failures.append("R/R below minimum")
-                    if net is not None and direction*net<0:failures.append("Conflicting live flow")
-                    if direction==0 and net is not None and net!=0:failures.append("Directional flow; range unconfirmed")
-                    t["failures"]=failures
-                    t["qualifies"]=not failures
-                    t["score"],t["score_components"]=rank(t,x,results,spot,d,net)
-                x["trades"]=sorted(x.pop("ideas",[]),key=lambda t:(t["qualifies"],t["score"]),reverse=True)[:2]
-                if x["trades"]:
-                    x["reason"]="Conditional ideas; failed thresholds shown per trade"
-                    x["status"]="Conditional" if any(t["qualifies"] for t in x["trades"]) else "Below thresholds"
-            ranked=[dict(expiry=x["expiry"],dte=x["dte"],migration_score=x.get("migration_score",0),flow_alignment=x["flow_alignment"],**t) for x in results for t in x["trades"] if t.get("qualifies")]
-            ranked.sort(key=lambda t:(t["score"],t["pop"],t["rr"]),reverse=True)
-            return jsonify(live_error=live_error,symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=ranked[:3],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. Live flow, if requested, is a bounded sample; quotes remain saved.")
+            return jsonify(live_error=live_error,symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=[],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. Live flow, if requested, is a bounded sample; quotes remain saved.")
     except Exception as exc:return jsonify(error=str(exc)),400
     finally:LOCK.release()
