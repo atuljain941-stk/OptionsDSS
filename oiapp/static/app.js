@@ -518,7 +518,13 @@ window.addEventListener('DOMContentLoaded', async () => {
   setupTabs();
   initSmartNavigation();
   initSqlSavedQueries();
-  const _qpTab = new URLSearchParams(window.location.search).get('tab');
+  const popupParams = new URLSearchParams(window.location.search);
+  if (popupParams.get('oi_popup') === '1') {
+    document.querySelector('[data-tab="dashboard"]')?.click();
+    await initDashboard();
+    return;
+  }
+  const _qpTab = popupParams.get('tab');
   if (_qpTab) setTimeout(() => document.querySelector(`[data-tab="${_qpTab}"]`)?.click(), 0);
 
   // ── Preload bootstrap data (single fast DB call, no yfinance) ──────────
@@ -749,7 +755,11 @@ async function initDashboard() {
   const sideEl = document.getElementById('per-side-input');
   if (!symEl||!expEl) return;
 
-  symEl.value = currentSymbol = 'SPY';
+  const params = new URLSearchParams(window.location.search);
+  const requested = (params.get('symbol') || 'SPY').trim().toUpperCase();
+  symEl.value = currentSymbol = /^[A-Z0-9.^=/-]{1,24}$/.test(requested) ? requested : 'SPY';
+  const requestedExpiry = params.get('expiry');
+  if (requestedExpiry && /^\d{4}-\d{2}-\d{2}$/.test(requestedExpiry)) expEl.dataset.preselect = requestedExpiry;
   uc(symEl);
 
   await _dashLoad(currentSymbol);
@@ -833,6 +843,10 @@ async function _dashLoad(symbol) {
 
   // Default to the nearest future expiry
   const want = (expEl.dataset.preselect||'').trim();
+  if (want && !exps.includes(want) && new URLSearchParams(window.location.search).get('oi_popup') === '1') {
+    expEl.add(new Option(want, want));
+    exps.push(want);
+  }
   if (want && exps.includes(want)) {
     currentExpiration = want;
   } else {
