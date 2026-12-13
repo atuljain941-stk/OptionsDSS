@@ -11,7 +11,8 @@ from ..services.delta_flow import ET,number
 from ..services.mrt_engine import positioning,verticals
 from ..services.mrt_quality import earnings_gate
 from ..services.tct_engine import targets
-from ..services.advisor_corridor import corridor,condors
+from ..services.advisor_corridor import corridor,condors,wall_weights
+from ..services.advisor_rank import expected_move,rank
 
 advisor_bp=Blueprint("options_advisor",__name__,url_prefix="/options-advisor")
 LOCK=threading.Lock()
@@ -75,7 +76,8 @@ def analyze():
                 try:
                     p=positioning(con,symbol,expiry,spot,lookback)
                     if not p:item["reason"]="No saved positioning snapshot";continue
-                    item["corridor"]=corridor(p["rows"],spot,atr)
+                    item["corridor"]=corridor(p["rows"],spot,atr,item["dte"])
+                    item["wall_weights"]=wall_weights(item["dte"])
                     item["walls"]={k:v for k,v in p.items() if k!="rows"}
                     item["oi"]={k:sorted([r for r in p["rows"] if r["kind"]==k],key=lambda r:r["oi"],reverse=True)[:3] for k in ("c","p")}
                     from ..services.advisor_migration import migration
@@ -93,42 +95,25 @@ def analyze():
                         side=calls if str(kind).lower().startswith("c") else puts
                         side[float(k)]=dict(oi=oi,bid=bid,ask=ask,iv=iv)
                     universe=dict(date=p["fetch_ts"],calls=calls,puts=puts)
+                    item["expected_move"]=expected_move(universe,spot,item["dte"])
                     lower=item["corridor"]["support"];upper=item["corridor"]["resistance"]
-                    if lower and upper and atr and min(lower[0]["strength"],upper[0]["strength"])>=40 and min(lower[0]["distance_atr"],upper[0]["distance_atr"])>=.5 and (not d or (ema13 is not None and ema50 is not None and abs(ema13-ema50)<.75*atr)):
-                        item["condors"]=condors(universe,spot,lower[0]["strike"],upper[0]["strike"],item["dte"]/365,pop,rr,width)
-                    if not d:
-                        item["trades"]=item.get("condors",[])
-                        item["reason"]="Range candidate; flow and regime confirmation required" if item["trades"] else "Direction unclear; no qualifying range spread"
-                        continue
-                    support=[r["strike"] for r in p["rows"] if r["kind"]==("p" if d==1 else "c") and r["oi"]>0 and d*(spot-r["strike"])>0]
-                    prefix="put" if d==1 else "call"
-                    choices=[p.get(prefix+"_"+metric+"_wall") for metric in ("gamma","delta")]+[p.get(prefix+"_wall")]
-                    choices=[k for k in choices if k in support and atr and abs(spot-k)<=2*atr]
-                    zones=lower if d==1 else upper
-                    near=[z for z in zones if z["distance_atr"] is not None and z["distance_atr"]<=2]
-                    wall=near[0]["strike"] if near else (min(choices,key=lambda k:abs(spot-k)) if choices else None)
-                    if wall not in support:item["reason"]="No nearby protective OI/GEX/DEX wall";continue
-                    if not atr or atr<=0:item["reason"]="ATR unavailable for risk buffer";continue
-                    stop=wall-d*.25*atr
-                    goal=targets(p["rows"],spot,atr,bias,1.0)
-                    target=ema13 if thesis=="reversal" and ema13 is not None and d*(ema13-spot)>0 else (goal["wall"]-d*.1*atr if goal else None)
-                    if goal and target is not None and d*(target-goal["wall"])>0:target=goal["wall"]-d*.1*atr
-                    item.update(stop=stop,target=target,watch_zone=wall,entry_reference=spot)
-                    if target is None or d*(target-spot)<=0:item["reason"]="No directional target";continue
-                    item["underlying_rr"]=d*(target-spot)/abs(spot-stop)
-                    if item["underlying_rr"]<float(b.get("underlying_rr",.5)):item["reason"]="Insufficient room to target";continue
-                    flow=item["flow"] or {};summary=flow.get("summary") or {}
-                    net=number(summary.get("net_delta"))
-                    if flow.get("day")==today.isoformat() and summary.get("read") in ("positive observed delta","negative observed delta") and net is not None and d*net<0:
-                        item["reason"]="Observed archived flow conflicts with thesis";continue
-                    # Use one exact snapshot for both quotes and structural evidence.
-                    calls={};puts={}
-                    for kind,k,oi,bid,ask,iv in con.execute("SELECT type,strike,oi,bid,ask,iv FROM options WHERE symbol=? AND expiration=? AND fetch_ts=?",(symbol,expiry,p["fetch_ts"])):
-                        side=calls if str(kind).lower().startswith("c") else puts
-                        side[float(k)]=dict(oi=oi,bid=bid,ask=ask,iv=iv)
-                    item["trades"]=verticals(dict(date=p["fetch_ts"],calls=calls,puts=puts),bias,spot,stop,item["dte"]/365,min_pop=pop,min_rr=rr,max_width=width)
-                    item["status"]="Conditional spread candidates" if item["trades"] else "Watch only"
-                    item["reason"]="Reprice and confirm live flow and entry before trading" if item["trades"] else "No spread satisfies liquidity, strike, POP and R/R gates"
+                    ideas=[]
+                    for direction,zones,side_bias in ((1,lower,"bullish"),(-1,upper,"bearish")):
+                        for zone in zones[:2]:
+                            candidates=verticals(universe,side_bias,spot,zone["strike"],item["dte"]/365,min_pop=0,min_rr=0,max_width=width)
+                            for t in candidates:
+                                t.update(direction=direction,wall=zone["strike"],wall_strength=zone["strength"],zones=[("support" if direction==1 else "resistance",zone,t["short"])])
+                                ideas.append(t)
+                    if lower and upper and min(lower[0]["strength"],upper[0]["strength"])>=40:
+                        for t in condors(universe,spot,lower[0]["strike"],upper[0]["strike"],item["dte"]/365,0,0,width):
+                            t.update(direction=0,wall_strength=min(lower[0]["strength"],upper[0]["strength"]),zones=[("support",lower[0],t["put_short"]),("resistance",upper[0],t["call_short"])])
+                            ideas.append(t)
+                    unique={}
+                    for t in ideas:
+                        key=(t["strategy"],t["short"],t["long"])
+                        if key not in unique or t["wall_strength"]>unique[key]["wall_strength"]:unique[key]=t
+                    item["ideas"]=list(unique.values())
+                    item["reason"]="No liquid priced structure at relevant walls" if not ideas else "Conditional saved-quote ideas"
                 except Exception as exc:item["reason"]=str(exc);item["status"]="Analysis unavailable"
             live={}
             live_error=None
@@ -140,23 +125,24 @@ def analyze():
             for x in results:
                 evidence=live.get(x["expiry"])
                 x["live_flow"]=evidence
-                x["flow_alignment"]="Unconfirmed"
-                if d and evidence and evidence.get("qualified"):
-                    net=number(evidence.get("delta"))
-                    if net is not None:
-                        x["flow_alignment"]="Supportive" if d*net>0 else "Conflicting" if d*net<0 else "Neutral"
-                if x["flow_alignment"]=="Conflicting" and x["trades"]:
-                    x["trades"]=[];x["status"]="Watch only";x["reason"]="Live observed delta conflicts with thesis"
-                elif x["trades"] and b.get("live_flow") is True and x["flow_alignment"]!="Supportive":
-                    x["reason"]="Live flow unconfirmed; saved spread candidates only"
-            for x in results:
-                if x.get("condors") and x["flow_alignment"]!="Conflicting" and not (x.get("live_flow") or {}).get("qualified"):
-                    existing=x.get("trades",[])
-                    x["trades"]=existing+[t for t in x["condors"] if t not in existing]
-            for x in results:
-                x["trades"]=sorted(x["trades"],key=lambda t:(t["rr"],t["pop"]),reverse=True)[:2]
-            ranked=[dict(expiry=x["expiry"],dte=x["dte"],migration_score=x.get("migration_score",0),flow_alignment=x["flow_alignment"],**t) for x in results for t in x["trades"]]
-            ranked.sort(key=lambda t:(t["flow_alignment"]=="Supportive",t["migration_score"],t["rr"],t["pop"]),reverse=True)
+                net=number(evidence.get("delta")) if evidence and evidence.get("qualified") else None
+                x["flow_alignment"]="Unconfirmed" if net is None else "Positive" if net>0 else "Negative" if net<0 else "Neutral"
+                for t in x.get("ideas",[]):
+                    direction=t["direction"]
+                    failures=[]
+                    if t["pop"]<pop:failures.append("POP below minimum")
+                    if t["rr"]<rr:failures.append("R/R below minimum")
+                    if net is not None and direction*net<0:failures.append("Conflicting live flow")
+                    if direction==0 and net is not None and net!=0:failures.append("Directional flow; range unconfirmed")
+                    t["failures"]=failures
+                    t["qualifies"]=not failures
+                    t["score"],t["score_components"]=rank(t,x,results,spot,d,net)
+                x["trades"]=sorted(x.pop("ideas",[]),key=lambda t:(t["qualifies"],t["score"]),reverse=True)[:2]
+                if x["trades"]:
+                    x["reason"]="Conditional ideas; failed thresholds shown per trade"
+                    x["status"]="Conditional" if any(t["qualifies"] for t in x["trades"]) else "Below thresholds"
+            ranked=[dict(expiry=x["expiry"],dte=x["dte"],migration_score=x.get("migration_score",0),flow_alignment=x["flow_alignment"],**t) for x in results for t in x["trades"] if t.get("qualifies")]
+            ranked.sort(key=lambda t:(t["score"],t["pop"],t["rr"]),reverse=True)
             return jsonify(live_error=live_error,symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=ranked[:3],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. Live flow, if requested, is a bounded sample; quotes remain saved.")
     except Exception as exc:return jsonify(error=str(exc)),400
     finally:LOCK.release()

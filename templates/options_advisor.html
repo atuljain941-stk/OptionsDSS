@@ -7,7 +7,7 @@
 <label>Technical context<select name="tf"><option>1d</option><option>1h</option><option>2h</option><option>4h</option><option>1w</option></select></label>
 <label>Expirations<select name="count"><option>2</option><option>3</option><option>4</option><option>5</option><option selected>6</option></select></label>
 <label>Min DTE<input type="number" step="any" required name="min_dte" value="1"></label><label>Max DTE<input type="number" step="any" required name="max_dte" value="45"></label><label>Min POP %<input type="number" step="any" required name="pop" value="65"></label><label>Min reward/risk<input type="number" step="any" required name="rr" value="1"></label><label>OI snapshot lookback<input type="number" step="any" required name="lookback" value="5"></label><label>Earnings exclusion days<input type="number" step="any" required name="earnings" value="30"></label><label>Max spread width<input type="number" step="any" required name="width" value="10"></label>
-<label class="wide" style="display:flex;align-items:center"><input style="width:auto" type="checkbox" name="live_flow"> Collect live delta and gamma flow (20-second sample per symbol)</label><label>Min underlying R/R<input name="underlying_rr" type="number" min="0" step=".1" value=".5"></label><div class="wide actions"><button id="run">Analyze symbols</button><button id="stop" type="button" disabled>Stop after current</button></div></form>
+<label class="wide" style="display:flex;align-items:center"><input style="width:auto" type="checkbox" name="live_flow"> Collect live delta and gamma flow (20-second sample per symbol)</label><div class="wide actions"><button id="run">Analyze symbols</button><button id="stop" type="button" disabled>Stop after current</button></div></form>
 <p id="status" role="status"></p><main id="results"></main>
 <script>
 const form=document.getElementById('form'),root=document.getElementById('results'),statusEl=document.getElementById('status'),run=document.getElementById('run'),stop=document.getElementById('stop');let cancelled=false;
@@ -17,17 +17,17 @@ function table(parent,headers,rows){const wrap=node('div','',parent);wrap.classN
 function render(d){const a=node('article','',root);node('h2',d.symbol+' · '+d.bias+' '+d.thesis,a);if(d.error){node('p',d.error,a);return;}
 node('p','Spot '+fmt(d.spot)+' · Price date '+d.price_date+' · EMA13 '+fmt(d.ema13)+' · EMA50 '+fmt(d.ema50)+' · ATR '+fmt(d.atr)+' · '+d.elapsed+'s'+(d.partial?' · Partial':''),a);
 if(d.technical_note)node('p',d.technical_note,a);
-node('h3','Top two trade ideas per expiration',a);
+node('h3','Top two trade ideas per expiration (qualifying first)',a);
 const wall=(x,k)=>{const w=x.corridor?.[k]?.[0];return w?fmt(w.strike)+' · '+Math.round(w.strength)+'/100 · '+fmt(w.distance_pct)+'% away':'—';};
 const oi=(x,k)=>(x.oi?.[k]||[]).slice(0,2).map(r=>fmt(r.strike)+': '+fmt(r.oi)+' (Δ '+fmt(r.oi_change)+')').join('; ');
 const rows=[];
 for(const x of d.expiries){
  const trades=x.trades||[];
  for(const t of trades.length?trades:[null]){
- rows.push([x.expiry+' / '+x.dte,t?t.strategy+' · Sell '+t.short+' / Buy '+t.long:'No qualifying trade',t?fmt(t.pop*100)+'%':'—',t?fmt(t.credit):'—',t?fmt(t.rr):'—',t?fmt(t.max_loss):'—',wall(x,'support'),wall(x,'resistance'),oi(x,'p'),oi(x,'c'),fmt(x.walls?.put_gamma_wall)+' / '+fmt(x.walls?.call_gamma_wall),fmt(x.walls?.put_delta_wall)+' / '+fmt(x.walls?.call_delta_wall),fmt(x.migration?.changes?.put_oi)+' / '+fmt(x.migration?.changes?.call_oi),x.flow_alignment||'Unconfirmed',x.reason||x.status]);
+ rows.push([x.expiry+' / '+x.dte+(x.wall_weights?' · O/G/D '+['oi','gamma','dex'].map(k=>Math.round(x.wall_weights[k]*100)).join('/'):'') ,t?t.strategy+' · Sell '+t.short+' / Buy '+t.long:'No qualifying trade',t?fmt(t.pop*100)+'%':'—',t?fmt(t.score)+'/100':'—',fmt(x.expected_move),t?fmt(t.credit):'—',t?fmt(t.rr):'—',t?fmt(t.max_loss):'—',wall(x,'support'),wall(x,'resistance'),oi(x,'p'),oi(x,'c'),fmt(x.walls?.put_gamma_wall)+' / '+fmt(x.walls?.call_gamma_wall),fmt(x.walls?.put_delta_wall)+' / '+fmt(x.walls?.call_delta_wall),fmt(x.migration?.changes?.put_oi)+' / '+fmt(x.migration?.changes?.call_oi),x.flow_alignment||'Unconfirmed',t?(t.qualifies?'Conditional · reprice before entry':'Below thresholds: '+(t.failures||[]).join('; ')):(x.reason||x.status)]);
  }
 }
-table(a,['Expiry / DTE','Trade idea','Model POP','Credit','R/R','Max loss','Support','Resistance','Put OI / buildup','Call OI / buildup','Gamma P/C','Delta P/C','OI migration P/C','Flow','Assessment'],rows);
+table(a,['Expiry / DTE (OI/GEX/DEX %)','Trade idea','Model POP','Score','Expected move ±','Credit','R/R','Max loss','Support','Resistance','Put OI / buildup','Call OI / buildup','Gamma P/C','Delta P/C','OI migration P/C','Flow','Assessment'],rows);
 node('p','Saved quotes; conditional ideas only. Wall strength is relative concentration, not POP.',a);
 if(d.live_error)node('p','Live flow unavailable: '+d.live_error,a);
 }
