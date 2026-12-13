@@ -2867,7 +2867,8 @@ def run_oi_buildup_screener(
         cached_oi = ac.read("oi", all_syms, cutoff, con)
         missing_oi = [sym for sym in all_syms if sym not in cached_oi]
         oi_rows = [r for rows in cached_oi.values() for r in rows]
-        oi_rows.extend(_raw_oi_summary(con, missing_oi, cutoff))
+        daily_rows = ac.daily_oi_rows(con, missing_oi, cutoff)
+        oi_rows.extend(daily_rows if daily_rows is not None else _raw_oi_summary(con, missing_oi, cutoff))
         logging.getLogger(__name__).info("OI summary cache %d/%d", len(cached_oi), len(all_syms))
 
         oi_by_sym: Dict[str, List[OiRow]] = defaultdict(list)
