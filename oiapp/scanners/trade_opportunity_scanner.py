@@ -375,7 +375,13 @@ def _get_ta(symbol: str, prefetched_df=None):
         _ivr_raw = (rv30/rv90) * 50 if rv90 else None
         ivr    = min(100, max(0, round(_ivr_raw))) if _ivr_raw is not None and _m.isfinite(_ivr_raw) else 40
 
+        from ..services.iv_context import option_iv_context
+        iv_ctx = option_iv_context(symbol)
+        observed_rank = iv_ctx.get("iv_rank")
         return {
+            "iv_rank_source": iv_ctx.get("iv_rank_source") if observed_rank is not None else "historical_volatility_proxy",
+            "iv_percentile": iv_ctx.get("iv_percentile"),
+            "iv_history_points": iv_ctx.get("iv_history_points", 0),
             "price":      round(C[n], 2),
             "prev_close": round(C[n-1], 2),
             "chg_pct":    round((C[n]-C[n-1])/C[n-1]*100, 2) if C[n-1] else 0,
@@ -395,7 +401,7 @@ def _get_ta(symbol: str, prefetched_df=None):
             "macd_hist_rising": macd_hist_rising,
             "atr":        round(atr, 2),
             "iv_est":     round(rv30, 1),
-            "iv_rank":    ivr,
+            "iv_rank":    observed_rank if observed_rank is not None else ivr,
             "trend":      trend,
             "momentum":   mom,
             "market_state": market_state,
