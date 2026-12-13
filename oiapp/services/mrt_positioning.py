@@ -1,7 +1,7 @@
 """MRT evidence, not inferred institutional trade direction."""
 from .positioning_access import _raw_positioning
 
-def evidence(con, symbol, expiry, spot, bias, zones, atr):
+def evidence(con, symbol, expiry, spot, bias, zones, atr, event_date=None):
     side = "p" if bias=="bullish" else "c"
     opposite = "c" if side=="p" else "p"
     lo=min(z["lo"] for z in zones)
@@ -17,9 +17,9 @@ def evidence(con, symbol, expiry, spot, bias, zones, atr):
                 raise ValueError("Ambiguous contract identity")
             rows[key]=(oi,g,d)
         history.append((day,rows))
-    return summarize(history,spot,side,opposite,lo,hi,atr)
+    return summarize(history,spot,side,opposite,lo,hi,atr,event_date)
 
-def summarize(history,spot,side,opposite,lo,hi,atr):
+def summarize(history,spot,side,opposite,lo,hi,atr,event_date=None):
     def relevant(k,s):
         return lo-atr<=k<=hi+atr if s==side else abs(k-spot)<=atr
     def compare(old,new,s):
@@ -42,6 +42,10 @@ def summarize(history,spot,side,opposite,lo,hi,atr):
         for n in (1,3,5,10):
             if len(history)>n:
                 windows[str(n)]={"support":compare(history[-n-1][1],history[-1][1],side),"opposite":compare(history[-n-1][1],history[-1][1],opposite)}
+    if event_date and history:
+        before=[r for r in history if r[0]<event_date]
+        if before and history[-1][0]>event_date:
+            windows['event']={'support':compare(before[-1][1],history[-1][1],side),'opposite':compare(before[-1][1],history[-1][1],opposite),'prior_date':before[-1][0],'latest_date':history[-1][0]}
     current=walls(history[-1][1]) if history else {}
     prior=walls(history[-6][1]) if len(history)>=6 else {}
     migration={}
