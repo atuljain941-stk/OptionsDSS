@@ -80,7 +80,7 @@ def list_patterns():
     })
 
 
-def _compute_trade_levels(watchlist_id, symbols, timeframe):
+def _compute_trade_levels(watchlist_id, symbols, timeframe, bar_offset=0):
     """For every matched symbol, pulls current price + nearest
     Resistance(20)/Support(20) in ONE pass (via the columns feature on
     the existing run engine, not a separate call per symbol), then
@@ -100,7 +100,9 @@ def _compute_trade_levels(watchlist_id, symbols, timeframe):
     try:
         with current_app.test_client() as client:
             resp = client.post("/scanner-builder/api/run", json={
-                "query_text": "1 > 0",
+                "query_text": f"close[{timeframe}] > 0",
+                "pattern_timeframe": timeframe,
+                "pattern_bar_offset": bar_offset,
                 "watchlist_id": watchlist_id,
                 "symbol": ",".join(symbols),
                 "columns": [
@@ -120,7 +122,8 @@ def _compute_trade_levels(watchlist_id, symbols, timeframe):
     levels = {}
     for row in (data.get("results") or []):
         sym = row.get("symbol")
-        close, res, sup = row.get("close"), row.get("resistance"), row.get("support")
+        cols = row.get("_result_columns") or {}
+        close, res, sup = cols.get("close"), cols.get("resistance"), cols.get("support")
         if sym is None or close is None or res is None or sup is None or res <= sup:
             continue
         levels[sym] = {"close": close, "resistance": res, "support": sup}
@@ -164,7 +167,7 @@ def _trade_plan_for(levels, direction):
     return {"target": round(target, 2), "stop": round(stop, 2), "rr": rr, "pop_pct": pop}
 
 
-def run_pattern_scan(watchlist_id, pattern_keys, timeframe):
+def run_pattern_scan(watchlist_id, pattern_keys, timeframe, bar_offset=0):
     """For each selected pattern, runs its query expression against the
     watchlist via the existing /scanner-builder/api/run engine (an
     internal self-call, not a new evaluation path), then merges
@@ -183,6 +186,9 @@ def run_pattern_scan(watchlist_id, pattern_keys, timeframe):
             with current_app.test_client() as client:
                 resp = client.post("/scanner-builder/api/run", json={
                     "query_text": query_text,
+                    "pattern_timeframe": timeframe,
+                    "pattern_bar_offset": bar_offset,
+                    "columns": [{"label": "pattern_close", "expr": f"close[{timeframe}]"}],
                     "watchlist_id": watchlist_id,
                 })
                 data = resp.get_json() or {}
@@ -193,7 +199,7 @@ def run_pattern_scan(watchlist_id, pattern_keys, timeframe):
                 sym = row.get("symbol")
                 if not sym:
                     continue
-                entry = by_symbol.setdefault(sym, {"symbol": sym, "patterns": [], "price": row.get("price") or row.get("close")})
+                entry = by_symbol.setdefault(sym, {"symbol": sym, "patterns": [], "price": (row.get("_result_columns") or {}).get("pattern_close"), "bar_time": row.get("pattern_bar_time"), "bar_offset": bar_offset})
                 entry["patterns"].append({"key": key, "label": pat["label"], "category": pat["category"], "direction": pat["direction"]})
         except Exception as e:
             errors.append({"pattern": pat["label"], "error": str(e)})
@@ -201,13 +207,15 @@ def run_pattern_scan(watchlist_id, pattern_keys, timeframe):
     results = sorted(by_symbol.values(), key=lambda r: -len(r["patterns"]))
 
     matched_symbols = [r["symbol"] for r in results]
-    levels_by_symbol = _compute_trade_levels(watchlist_id, matched_symbols, timeframe)
+    levels_by_symbol = _compute_trade_levels(watchlist_id, matched_symbols, timeframe, bar_offset)
     for r in results:
         direction = _direction_for_matches(r["patterns"])
         levels = levels_by_symbol.get(r["symbol"])
+        if levels:
+            r["price"] = levels["close"]
         r["trade_plan"] = _trade_plan_for(levels, direction) if (levels and direction) else None
 
-    return {"results": results, "timeframe": timeframe, "patterns_run": len(pattern_keys), "errors": errors}
+    return {"results": results, "timeframe": timeframe, "patterns_run": len(pattern_keys), "bar_offset": bar_offset, "errors": errors}
 
 
 @pattern_scanner_bp.route("/run", methods=["POST"])
@@ -223,7 +231,10 @@ def run_route():
     if not watchlist_id:
         return jsonify({"error": "watchlist_id is required"}), 400
     try:
-        result = run_pattern_scan(watchlist_id, pattern_keys, timeframe)
+        bar_offset = int(payload.get("bar_offset", 0))
+        if not 0 <= bar_offset <= 100:
+            return jsonify({"error": "Bar offset must be 0–100"}), 400
+        result = run_pattern_scan(watchlist_id, pattern_keys, timeframe, bar_offset)
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
