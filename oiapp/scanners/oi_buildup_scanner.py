@@ -2901,7 +2901,8 @@ def run_oi_buildup_screener(
         # UAE v5 context is display/action guidance only.  It reuses Scanner Builder
         # primitives against local cached bars when available, then falls back to a
         # local price-cache UAE-lite calculation so rows do not show blank context.
-        uae_context_by_sym = _load_uae_contexts(all_syms)
+        uae_context_by_sym = {sym: {**ctx, "uae_source": "price_cache_fallback"} for sym, ctx in uae_fallback_by_sym.items()}
+        logging.getLogger(__name__).info("OI UAE context reused for %d/%d symbols (lite)", len(uae_context_by_sym), len(all_syms))
 
         mark("uae_and_earnings")
         rows_out: List[Dict[str, Any]] = []
