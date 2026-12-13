@@ -1,7 +1,14 @@
 """Structural concentration scores, not calibrated support probabilities."""
 from .delta_flow import number
 
-def corridor(rows,spot,atr):
+def wall_weights(dte):
+    if dte<=7:return {"oi":.30,"gamma":.55,"dex":.15}
+    if dte<15:return {"oi":.35,"gamma":.45,"dex":.20}
+    if dte<=30:return {"oi":.50,"gamma":.25,"dex":.25}
+    return {"oi":.55,"gamma":.15,"dex":.30}
+
+def corridor(rows,spot,atr,dte=None):
+    weights=wall_weights(dte) if dte is not None else {"oi":.4,"gamma":.4,"dex":.2}
     result={}
     for kind,label,d in (("p","support",1),("c","resistance",-1)):
         side=[r for r in rows if r["kind"]==kind]
@@ -11,7 +18,7 @@ def corridor(rows,spot,atr):
             distance=d*(spot-r["strike"])
             if distance<=0:continue
             ratios={k:(r[k]/peaks[k] if peaks[k] and r.get(k) is not None else None) for k in peaks}
-            strength=100*sum(w*(ratios[k] or 0) for k,w in (("oi",.4),("gamma",.4),("dex",.2)))
+            strength=100*sum(w*(ratios[k] or 0) for k,w in weights.items())
             candidates.append(dict(strike=r["strike"],oi=r["oi"],gamma=r.get("gamma"),dex=r.get("dex"),oi_change=r.get("oi_change"),relative=ratios,strength=strength,distance=distance,distance_pct=100*distance/spot,distance_atr=distance/atr if atr and atr>0 else None))
         candidates.sort(key=lambda r:r["strength"]/(1+(r["distance_atr"] if r["distance_atr"] is not None else r["distance_pct"])),reverse=True)
         result[label]=[r for r in candidates if r["strength"]>=25][:3]
