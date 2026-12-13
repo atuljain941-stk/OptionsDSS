@@ -47,7 +47,7 @@ _WATCHER_STARTED = False
 _WATCHER_LOCK = threading.Lock()
 _WATCHER_TICK_SEC = 30  # how often the background loop wakes up to check sources
 
-SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning")
+SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner")
 
 
 # ── DB helpers ──────────────────────────────────────────────────────────
@@ -1209,6 +1209,8 @@ def run_source(source: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]:
                 source_id=sid,
                 source_label=label,
             )
+        elif kind == "mrt_scanner":
+            result = _run_mrt_source(source, dry_run)
         elif kind == "dashboard_tile":
             query_text, watchlist_id, title = _resolve_dashboard_tile(
                 int(source.get("dashboard_id")), str(source.get("tile_id"))
@@ -1928,3 +1930,41 @@ def api_backtest_export_csv():
     fname = f"signal_notifier_backtest_{date_from or 'all'}_{date_to or 'all'}.csv"
     return Response(buf.getvalue(), mimetype="text/csv",
                      headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+def _run_mrt_source(source, dry_run):
+    from flask import current_app
+    from .mrt_scanner import scan
+    from ..services.telegram_alerts import send_telegram_message, telegram_configured
+    config = json.loads(source.get("query_text") or "{}")
+    config["watchlist"] = source.get("watchlist_id") or config.get("watchlist")
+    with current_app.test_request_context("/mrt-scanner/api/scan", method="POST", json=config):
+        response = current_app.make_response(scan())
+        data = response.get_json()
+    if response.status_code != 200:
+        return {"ok":False,"error":data.get("error","MRT scan failed")}
+    sent=[]
+    for row in data.get("results",[]):
+        if not row.get("trades") or not row.get("confluence",{}).get("qualified"):
+            continue
+        t=row["trades"][0]
+        symbol=row["symbol"]
+        expiry=row["expiry"]
+        legs=f'{t["short"]}/{t["long"]}'
+        if _is_duplicate_recommendation(symbol,expiry,legs):
+            continue
+        w=row.get("historical_positioning",{}).get("windows",{}).get("5",{})
+        msg=(f'MRT {symbol} | {t["strategy"]} {legs} | {expiry}\n'
+             f'Credit {t["credit"]:.2f} | POP {t["pop"]:.0%} | R/R {t["rr"]:.2f}\n'
+             f'RSI diff {row["rsidiff90"]:.1f} | Stretch {row["stretch"]:.1f} ATR\n'
+             f'OI: support { (w.get("support") or {}).get("state")}, opposite {(w.get("opposite") or {}).get("state")} | Score {row["confluence"]["score"]}\n'
+             'Saved quotes; verify before entry.')
+        opp=dict(row,trade_type="PS" if row["bias"]=="bullish" else "CS",legs=legs,score=row["confluence"]["score"],pop=t["pop"]*100,sell_strike=t["short"],buy_strike=t["long"],est_credit=t["credit"],max_loss=t["max_loss"],rationale=msg)
+        ok=False
+        if not dry_run:
+            if telegram_configured():
+                try: ok=bool(send_telegram_message(msg).get("ok"))
+                except Exception: pass
+            _log_alert(symbol,"MEAN_REVERSION",opp,ok,source_id=source.get("id"),source_kind="mrt_scanner",source_label=source.get("label") or "MRT",message=msg)
+        sent.append({"symbol":symbol,"message":msg,"telegram_ok":ok})
+    return {"ok":True,"sent":len(sent),"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
