@@ -613,64 +613,16 @@ def _compute_uae(df, tf: str) -> Optional[Dict[str, Any]]:
         return None
 
     high, low, close = d["High"], d["Low"], d["Close"]
-    from ..services.technical_primitives import atr_rma_series
-    tr, atrv = atr_rma_series(high, low, close, atr_len)
-    atr_base = _ema(atrv, slow_len)
-    safe_atr = atr_base.clip(lower=1e-6)
+    from ..services.uae_engine import compute_series
+    bundle = compute_series(close, high, low, tf, p, trade_legacy=True)
+    atrv, slow_ema, fast_ema = bundle["atr"], bundle["slow_ema"], bundle["fast_ema"]
+    macd_line, signal_line, hist = bundle["macd"], bundle["signal"], bundle["hist"]
+    hist_thresh, is_strong_hist = bundle["hist_threshold"], bundle["strong_hist"]
+    rsi_val, rsi_ema_val, rsi_diff = bundle["rsi"], bundle["rsi_ema"], bundle["rsidiff"]
+    adx_val, ema_slope, is_trending = bundle["adx"], bundle["ema_slope"], bundle["trending"]
 
-    slow_ema = _ema(close, slow_len)
-    fast_ema = _ema(close, fast_len)
-    trend_pos = (close - slow_ema) / safe_atr
-    # Pine uses nz(trendPos[rocLen]), so warm-up shifted values are zero.
-    trend_mom = trend_pos - trend_pos.shift(roc_len).fillna(0.0)
-    vol_amp = (atrv / safe_atr).clip(lower=0.1)
-    raw_sig = trend_mom * (vol_amp ** vol_mult)
-
-    macd_line = _ema(raw_sig, fast_len)
-    signal_line = _ema(macd_line, signal_len)
-    hist = macd_line - signal_line
-    hist_abs = hist.abs()
-    # Match Pine ta.percentile_linear_interpolation(abs(hist), 100, 60): no partial-window threshold.
-    hist_thresh = hist_abs.rolling(hist_lookback, min_periods=hist_lookback).quantile(hist_pct_thr / 100.0)
-    is_strong_hist = hist_abs > hist_thresh
-
-    rsi_val = _rsi(close, rsi_len)
-    rsi_ema_val = _ema(rsi_val, rsi_ema_len)
-    rsi_diff = rsi_val - rsi_ema_val
-
-    up_move = high - high.shift(1)
-    dn_move = low.shift(1) - low
-    plus_dm = up_move.where((up_move > dn_move) & (up_move > 0), 0.0)
-    minus_dm = dn_move.where((dn_move > up_move) & (dn_move > 0), 0.0)
-    sm_tr = _rma(tr, adx_len).clip(lower=1e-6)
-    pdi = 100 * _rma(plus_dm, adx_len) / sm_tr
-    mdi = 100 * _rma(minus_dm, adx_len) / sm_tr
-    di_sum = (pdi + mdi).clip(lower=1e-6)
-    adx_raw = 100 * _rma((pdi - mdi).abs() / di_sum, adx_len)
-    adx_val = _ema(adx_raw, adx_smooth_len)
-
-    ema_slope = (slow_ema - slow_ema.shift(slope_len)) / max(1, slope_len) / safe_atr
-    # Align with AJ Trend/Vol Analyzer v5 Pine: RSIdiff threshold is the primary trend gate,
-    # with smoothed ADX as the secondary backup.
-    is_trending = (rsi_diff > rsi_trend_thr) | (rsi_diff < -rsi_trend_thr) | (adx_val > adx_thr)
-    is_bull_slope = ema_slope > min_slope_thr
-    is_bear_slope = ema_slope < -min_slope_thr
-
-    reg_bull = is_trending & is_bull_slope & (hist > 0)
-    reg_weak_bull = is_trending & is_bull_slope & (hist <= 0)
-    reg_bear = is_trending & is_bear_slope & (hist < 0)
-    reg_weak_bear = is_trending & is_bear_slope & (hist >= 0)
-
-    def _regime_at(i: int) -> str:
-        if bool(reg_bull.iloc[i]):
-            return "BULL"
-        if bool(reg_weak_bull.iloc[i]):
-            return "WEAK_BULL"
-        if bool(reg_bear.iloc[i]):
-            return "BEAR"
-        if bool(reg_weak_bear.iloc[i]):
-            return "WEAK_BEAR"
-        return "SIDEWAYS"
+    def _regime_at(i):
+        return str(bundle["regime"].iloc[i])
 
     i = len(d) - 1
     j = len(d) - 2
@@ -681,16 +633,14 @@ def _compute_uae(df, tf: str) -> Optional[Dict[str, Any]]:
     trending0 = bool(is_trending.iloc[i]) if not pd.isna(is_trending.iloc[i]) else False
     rdiff0 = _safe_float(rsi_diff.iloc[i], 0.0)
     rdiff1 = _safe_float(rsi_diff.iloc[j], 0.0)
-    fade_sell = (rdiff1 >= rsi_ob_thr) and (rdiff0 < rsi_ob_thr)
-    fade_buy = (rdiff1 <= rsi_os_thr) and (rdiff0 > rsi_os_thr)
-    fade_any = fade_sell or fade_buy
-
-    bull_triangle = (m1 <= 0 < m0) and trending0 and strong0 and not fade_any
-    bear_triangle = (m1 >= 0 > m0) and trending0 and strong0 and not fade_any
-    bull_circle = (h1 <= 0 < h0) and trending0
-    bear_circle = (h1 >= 0 > h0) and trending0
-    bull_diamond = strong0 and h0 > 0 and trending0
-    bear_diamond = strong0 and h0 < 0 and trending0
+    fade_sell = bool(bundle["bear_fade_arrow"].iloc[i])
+    fade_buy = bool(bundle["bull_fade_arrow"].iloc[i])
+    bull_triangle = bool(bundle["bull_triangle_strong"].iloc[i])
+    bear_triangle = bool(bundle["bear_triangle_strong"].iloc[i])
+    bull_circle = bool(bundle["bull_circle"].iloc[i])
+    bear_circle = bool(bundle["bear_circle"].iloc[i])
+    bull_diamond = bool(bundle["bull_diamond"].iloc[i])
+    bear_diamond = bool(bundle["bear_diamond"].iloc[i])
 
     # Momentum direction includes both strong triangle/circle and continuation diamond.
     bull_confluence = int(bull_triangle) + int(bull_circle) + int(bull_diamond)
@@ -772,14 +722,14 @@ def _cached_trade_uae(symbol, df, tf):
     raw = None
     try:
         raw = connection()
-        hit = ac.read("uae_trade_v1", [symbol], key, raw)
+        hit = ac.read("uae_trade_v2", [symbol], key, raw)
         if symbol in hit:
             return hit[symbol]
         revision = ac.source_version(raw, symbol)
         value = _compute_uae(df, tf)
         if value is not None and revision is not None:
             try:
-                ac.write("uae_trade_v1", {symbol: _sanitize(value)}, key,
+                ac.write("uae_trade_v2", {symbol: _sanitize(value)}, key,
                          {symbol: revision}, raw)
             except Exception:
                 pass
