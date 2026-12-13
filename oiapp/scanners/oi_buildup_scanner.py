@@ -1437,15 +1437,17 @@ def _load_context_enrichments(con: sqlite3.Connection, symbols: Sequence[str], s
     # IV rank is enrichment, not a prerequisite for core OI/flow analysis.
     # Preserve exact IV calculation for completed batches and explicitly label
     # the existing HV fallback for symbols not reached within the budget.
-    option_iv_by_sym = {}
+    from ..services import analytics_cache as ac
+    option_iv_by_sym = ac.read("iv", syms, hist_cutoff, con)
+    missing_iv = [sym for sym in syms if sym not in option_iv_by_sym]
     iv_deadline = min(phase + 12.0, deadline) if deadline is not None else phase + 12.0
     try:
         con.set_progress_handler(lambda: int(time.perf_counter() >= iv_deadline), 10000)
-        for offset in range(0, len(syms), 4):
+        for offset in range(0, len(missing_iv), 4):
             if time.perf_counter() >= iv_deadline:
                 break
             try:
-                option_iv_by_sym.update(_load_option_iv_rank_contexts(con, syms[offset:offset+4], hist_cutoff))
+                option_iv_by_sym.update(_load_option_iv_rank_contexts(con, missing_iv[offset:offset+4], hist_cutoff))
             except sqlite3.OperationalError as exc:
                 if time.perf_counter() < iv_deadline:
                     raise
@@ -2738,6 +2740,28 @@ def _seller_reason(row: Dict[str, Any]) -> str:
 # Scanner
 # ---------------------------------------------------------------------------
 
+def _raw_oi_summary(con, symbols, cutoff):
+    if not symbols: return []
+    ph = ','.join('?' for _ in symbols)
+    return con.execute(
+            f"""
+            SELECT symbol, date,
+                   SUM(CASE WHEN LOWER(type) LIKE 'c%' THEN COALESCE(oi,0) ELSE 0 END) AS call_oi,
+                   SUM(CASE WHEN LOWER(type) LIKE 'p%' THEN COALESCE(oi,0) ELSE 0 END) AS put_oi,
+                   SUM(CASE WHEN LOWER(type) LIKE 'c%' THEN COALESCE(volume,0) ELSE 0 END) AS call_vol,
+                   SUM(CASE WHEN LOWER(type) LIKE 'p%' THEN COALESCE(volume,0) ELSE 0 END) AS put_vol
+            FROM options
+            WHERE date >= ?
+              AND symbol IN ({ph})
+              AND expiration >= date
+            GROUP BY symbol, date
+            ORDER BY symbol, date DESC
+            """,
+            [cutoff] + list(symbols),
+        ).fetchall()
+
+
+
 def run_oi_buildup_screener(
     st_days: int = 3,
     mt_days: int = 10,
@@ -2839,22 +2863,12 @@ def run_oi_buildup_screener(
         mark("universe")
         cutoff = (date.today() - timedelta(days=max_rows + 4)).isoformat()
         placeholders = ",".join(["?"] * len(all_syms))
-        oi_rows = con.execute(
-            f"""
-            SELECT symbol, date,
-                   SUM(CASE WHEN LOWER(type) LIKE 'c%' THEN COALESCE(oi,0) ELSE 0 END) AS call_oi,
-                   SUM(CASE WHEN LOWER(type) LIKE 'p%' THEN COALESCE(oi,0) ELSE 0 END) AS put_oi,
-                   SUM(CASE WHEN LOWER(type) LIKE 'c%' THEN COALESCE(volume,0) ELSE 0 END) AS call_vol,
-                   SUM(CASE WHEN LOWER(type) LIKE 'p%' THEN COALESCE(volume,0) ELSE 0 END) AS put_vol
-            FROM options
-            WHERE date >= ?
-              AND symbol IN ({placeholders})
-              AND expiration >= date
-            GROUP BY symbol, date
-            ORDER BY symbol, date DESC
-            """,
-            [cutoff] + all_syms,
-        ).fetchall()
+        from ..services import analytics_cache as ac
+        cached_oi = ac.read("oi", all_syms, cutoff, con)
+        missing_oi = [sym for sym in all_syms if sym not in cached_oi]
+        oi_rows = [r for rows in cached_oi.values() for r in rows]
+        oi_rows.extend(_raw_oi_summary(con, missing_oi, cutoff))
+        logging.getLogger(__name__).info("OI summary cache %d/%d", len(cached_oi), len(all_syms))
 
         oi_by_sym: Dict[str, List[OiRow]] = defaultdict(list)
         for r in oi_rows:
@@ -2889,7 +2903,10 @@ def run_oi_buildup_screener(
         stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym, deadline=deadline)
 
         mark("context_enrichment")
-        flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff, price_cache, deadline=deadline)
+        flow_by_sym = ac.read("flow", all_syms, cutoff, con)
+        missing_flow = [sym for sym in all_syms if sym not in flow_by_sym]
+        flow_by_sym.update(_load_flow_snapshots(con, missing_flow, cutoff, price_cache, deadline=deadline))
+        logging.getLogger(__name__).info("OI flow cache %d/%d", len(all_syms)-len(missing_flow), len(all_syms))
         mark("historical_flow")
         latest_context_by_sym = _load_latest_wall_contexts(con, all_syms, cutoff, price_cache)
         mark("latest_walls")

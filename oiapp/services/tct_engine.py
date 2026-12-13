@@ -16,10 +16,10 @@ def respect(close,high,low,ema,atr,direction,lookback=20,tolerance=.3,bounce=.5,
     return tests,wins,wins/tests if tests else 0
 
 def technical(df,tf,cfg):
-    from ..scanners.scanner_builder import _prepare_snapshot,_atr_series
+    from .technical_access import technical_series
     if df is None or len(df)<(515 if cfg["use_rsi"] else 250):return None
-    s=_prepare_snapshot(df,None,tf)["series"]
-    a=_atr_series(s["high"],s["low"],s["close"],14)
+    s,atr=technical_series(df,tf)
+    a=atr
     p,e,f,r,v=[number(x.iloc[-1]) for x in (s["close"],s["ema13"],s["ema50"],s["rsi_diff_90"],a)]
     if None in (p,e,f,v) or v<=0 or e==f:return None
     d=1 if e>f else -1

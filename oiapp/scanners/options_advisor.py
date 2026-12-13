@@ -6,7 +6,7 @@ import threading
 from contextlib import closing
 from datetime import datetime,date,timedelta
 from flask import Blueprint,request,jsonify,render_template
-from .mrt_scanner import connection,history
+from ..services.market_data_access import connection,history
 from ..services.delta_flow import ET,number
 from ..services.mrt_engine import positioning
 from ..services.mrt_quality import earnings_gate
