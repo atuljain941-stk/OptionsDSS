@@ -1429,7 +1429,7 @@ def _compute_uae_lite_context(bars: Sequence[Dict[str, Any]], timeframe: str = "
     }
 
 
-def _load_context_enrichments(con: sqlite3.Connection, symbols: Sequence[str], sector_map: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+def _load_context_enrichments(con: sqlite3.Connection, symbols: Sequence[str], sector_map: Dict[str, Dict[str, Any]], deadline: Optional[float] = None) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     syms = sorted({str(s or "").strip().upper() for s in symbols if str(s or "").strip()})
     etfs = sorted({str((sector_map.get(s) or {}).get("sector_etf") or "").upper() for s in syms if str((sector_map.get(s) or {}).get("sector_etf") or "").strip()})
     all_price_syms = sorted(set(syms + etfs))
@@ -1438,7 +1438,25 @@ def _load_context_enrichments(con: sqlite3.Connection, symbols: Sequence[str], s
     bars_by_sym = _load_price_bars(con, all_price_syms, hist_cutoff)
     logging.getLogger(__name__).info("OI context price bars %.3fs", time.perf_counter() - phase)
     phase = time.perf_counter()
-    option_iv_by_sym = _load_option_iv_rank_contexts(con, syms, hist_cutoff)
+    # IV rank is enrichment, not a prerequisite for core OI/flow analysis.
+    # Preserve exact IV calculation for completed batches and explicitly label
+    # the existing HV fallback for symbols not reached within the budget.
+    option_iv_by_sym = {}
+    iv_deadline = min(phase + 12.0, deadline) if deadline is not None else phase + 12.0
+    try:
+        con.set_progress_handler(lambda: int(time.perf_counter() >= iv_deadline), 10000)
+        for offset in range(0, len(syms), 4):
+            if time.perf_counter() >= iv_deadline:
+                break
+            try:
+                option_iv_by_sym.update(_load_option_iv_rank_contexts(con, syms[offset:offset+4], hist_cutoff))
+            except sqlite3.OperationalError as exc:
+                if time.perf_counter() < iv_deadline:
+                    raise
+                break
+    finally:
+        con.set_progress_handler(lambda: int(time.perf_counter() >= deadline), 10000) if deadline is not None else con.set_progress_handler(None, 0)
+    logging.getLogger(__name__).info("OI IV coverage %d/%d; remaining symbols use labelled HV proxy", len(option_iv_by_sym), len(syms))
     logging.getLogger(__name__).info("OI context IV history %.3fs", time.perf_counter() - phase)
     stock_ctx: Dict[str, Dict[str, Any]] = {}
     sector_ctx: Dict[str, Dict[str, Any]] = {}
@@ -1453,6 +1471,8 @@ def _load_context_enrichments(con: sqlite3.Connection, symbols: Sequence[str], s
             iv.update(opt_iv)
         elif opt_iv and iv.get("iv_rank") is None:
             iv.update(opt_iv)
+        if sym not in option_iv_by_sym:
+            iv["iv_note"] = (iv.get("iv_note") or "") + " Option IV history unavailable or deferred by scan budget."
         px = _compute_price_action_context(bars, "")
         weekly_bars = _resample_weekly_bars(bars)
         weekly_px = _compute_price_action_context(weekly_bars, "weekly_") if weekly_bars else {}
@@ -2870,7 +2890,7 @@ def run_oi_buildup_screener(
             points.sort(key=lambda x: x[0])
 
         mark("price_history")
-        stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym)
+        stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym, deadline=deadline)
 
         mark("context_enrichment")
         flow_by_sym = _load_flow_snapshots(con, all_syms, cutoff, price_cache, deadline=deadline)
