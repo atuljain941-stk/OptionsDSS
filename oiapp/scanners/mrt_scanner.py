@@ -1,6 +1,8 @@
 """MRT beta: read-only watchlist scan, conditional plans, no execution."""
 import sqlite3
 import threading
+import time
+from contextlib import closing
 from datetime import datetime,date
 from flask import Blueprint,jsonify,request,render_template
 from ..config import DB_PATH
@@ -27,7 +29,7 @@ def page():
 
 @mrt_bp.route("/api/watchlists")
 def watchlists():
-    with connection() as con:
+    with closing(connection()) as con:
         return jsonify([dict(id=r[0],name=r[1]) for r in con.execute("SELECT id,name FROM watchlists ORDER BY name")])
 
 @mrt_bp.route("/api/scan",methods=["POST"])
@@ -35,6 +37,8 @@ def scan():
     if not LOCK.acquire(blocking=False):
         return jsonify(error="MRT scan already running"),409
     try:
+        started=time.monotonic()
+        timings={}
         body=request.get_json(silent=True) or {}
         tf=body.get("tf","2h")
         entry_tf=body.get("entry_tf","1h")
@@ -54,9 +58,13 @@ def scan():
             raise ValueError("Invalid thresholds")
         earnings_days=int(body.get("earnings_days",30))
         if not 0<=earnings_days<=90: raise ValueError("Invalid earnings buffer")
-        with connection() as con:
+        with closing(connection()) as con:
             symbols=[r[0] for r in con.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(int(body["watchlist"]),))]
             if len(symbols)>250: raise ValueError("Watchlist limit is 250 symbols")
+            from .scanner_builder import _bulk_preload_daily_history,_bulk_preload_intraday_history
+            if tf in ('1d','1w'):_bulk_preload_daily_history(symbols)
+            else:_bulk_preload_intraday_history(symbols)
+            timings['preload']=round(time.monotonic()-started,3)
             candidates=[]; skipped=[]
             for symbol in symbols:
                 try:
@@ -67,6 +75,7 @@ def scan():
                         continue
                     if t["bias"]: candidates.append(dict(symbol=symbol,**t))
                 except Exception as exc: skipped.append(dict(symbol=symbol,reason=type(exc).__name__))
+            timings['technical']=round(time.monotonic()-started-timings['preload'],3)
             candidates.sort(key=lambda r:max(abs(r[k])/limit for f,k,limit in (("rsi","rsidiff90",threshold),("close","stretch",stretch),("gap","ema_gap",gap)) if f in filters and r[k] is not None),reverse=True)
             results=[]
             for t in candidates[:15]:
@@ -75,6 +84,7 @@ def scan():
                 except Exception as exc:
                     t.update(status="Analysis unavailable",reason=type(exc).__name__)
                 results.append(t)
+        timings['positioning_and_spreads']=round(time.monotonic()-started-sum(timings.values()),3)
         if body.get("validate_live") is True:
             from ..services.mrt_live import validate
             requests=[(r["symbol"],r["expiry"],{k for trade in r["trades"] for k in (trade["short"],trade["long"])}) for r in results if r.get("trades")][:5]
@@ -93,7 +103,7 @@ def scan():
             except Exception as exc:
                 for r in results:r["live_error"]=type(exc).__name__
         results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
-        return jsonify(results=results,skipped=skipped,scanned=len(symbols),shortlisted=len(candidates),analyzed=len(results),
+        return jsonify(timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=len(symbols),shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated MRT probability.")
     except (ValueError,KeyError,TypeError) as exc:
         return jsonify(error=str(exc)),400
@@ -148,7 +158,7 @@ fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w
 form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
 const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll("[name=stretch_filter]:checked")].map(e=>e.value),validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
-statusEl.textContent=d.scanned+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable';
+statusEl.textContent=d.scanned+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
 for(const x of d.results){const a=node('article','',root);node('h2',x.symbol+' · '+x.bias+' · '+x.status,a);node('p',x.reason||'',a);
 node('p',['spot','rsidiff90','stretch','ema_gap','ema13','ema50','bar','expiry','entry','stop','tp1','tp2','underlying_rr','entry_confirmed','flow'].map(k=>k+': '+fmt(x[k])).join(' | '),a);
 if(x.live_validation||x.live_error)node('pre',JSON.stringify(x.live_validation||x.live_error,null,2),a);
