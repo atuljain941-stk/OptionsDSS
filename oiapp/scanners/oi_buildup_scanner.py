@@ -2915,7 +2915,21 @@ def run_oi_buildup_screener(
         # primitives against local cached bars when available, then falls back to a
         # local price-cache UAE-lite calculation so rows do not show blank context.
         uae_context_by_sym = {sym: {**ctx, "uae_source": "price_cache_fallback"} for sym, ctx in uae_fallback_by_sym.items()}
-        logging.getLogger(__name__).info("OI UAE context reused for %d/%d symbols (lite)", len(uae_context_by_sym), len(all_syms))
+        from ..services.uae_access import seller_context
+        full_count = 0
+        for sym in all_syms:
+            if time.perf_counter() >= deadline - 5:
+                break
+            try:
+                full = seller_context(con,sym)
+                if full:
+                    full["uae_daily_marker_label"] = _uae_marker_label(full.get("uae_daily_marker"))
+                    full["uae_weekly_marker_label"] = _uae_marker_label(full.get("uae_weekly_marker"))
+                    uae_context_by_sym[sym] = full
+                    full_count += 1
+            except Exception:
+                logging.getLogger(__name__).debug("UAE cache unavailable for %s",sym,exc_info=True)
+        logging.getLogger(__name__).info("OI UAE full cache %d/%d; remaining lite", full_count,len(all_syms))
 
         mark("uae_and_earnings")
         rows_out: List[Dict[str, Any]] = []
