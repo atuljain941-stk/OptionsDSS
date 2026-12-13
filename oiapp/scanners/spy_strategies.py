@@ -478,8 +478,8 @@ def _compute_ta(symbol):
         n=len(C)-1
         rsi14=_rsi(C,14); ema90rsi=_ema(rsi14,90); ema20=_ema(C,20); ema50=_ema(C,50)
         rn=rsi14[n]; en=ema90rsi[n]; diff=rn-en
-        tr=[H[i]-L[i] if i==0 else max(H[i]-L[i],abs(H[i]-C[i-1]),abs(L[i]-C[i-1])) for i in range(len(C))]
-        atr=_ema(tr,14)[n]
+        from ..services.technical_primitives import atr_ema
+        atr=atr_ema(H,L,C,14)[n]
         sl=C[n-19:n+1]; mean=sum(sl)/20; std=math.sqrt(sum((x-mean)**2 for x in sl)/20)
         bbu=mean+2*std; bbl=mean-2*std
         bbp=((C[n]-bbl)/(bbu-bbl)*100) if bbu!=bbl else 50
@@ -1191,15 +1191,9 @@ def _safe_last(seq, default=None):
 
 
 def _macd_series(closes):
+    from ..services.technical_primitives import macd
     closes = [_finite_number(x, 0.0) or 0.0 for x in (closes or [])]
-    if not closes:
-        return [], [], []
-    ema12 = _series_ema(closes, 12)
-    ema26 = _series_ema(closes, 26)
-    macd = [a - b for a, b in zip(ema12, ema26)]
-    signal = _series_ema(macd, 9)
-    hist = [a - b for a, b in zip(macd, signal)]
-    return macd, signal, hist
+    return macd(closes)
 
 
 def _adx_last(highs, lows, closes, period=14):
@@ -1754,9 +1748,7 @@ def api_weekly():
 
     def macd_hist(closes):
         if len(closes) < 35: return 0.0
-        ef = ema_s(closes, 12); es = ema_s(closes, 26)
-        ml = [f-s for f,s in zip(ef,es)]
-        return round(ml[-1] - ema_s(ml, 9)[-1], 4)
+        return round(_macd_series(closes)[2][-1], 4)
 
     def norm_cdf(x):
         if x < 0: return 1 - norm_cdf(-x)
