@@ -249,27 +249,7 @@ def _get_ta(symbol: str, prefetched_df=None):
             return None
         n = len(C) - 1
 
-        def _ema_s(series, p):
-            k = 2 / (p + 1)
-            out = list(series)
-            for i in range(1, len(out)):
-                out[i] = series[i] * k + out[i - 1] * (1 - k)
-            return out
-
-        def _rsi_s(closes, p=14):
-            out = [50.0] * len(closes)
-            if len(closes) < p + 1:
-                return out
-            gains  = [max(closes[i] - closes[i-1], 0) for i in range(1, len(closes))]
-            losses = [max(closes[i-1] - closes[i], 0) for i in range(1, len(closes))]
-            ag = sum(gains[:p]) / p
-            al = sum(losses[:p]) / p
-            for i in range(p, len(closes)):
-                if i > p:
-                    ag = (ag * (p - 1) + gains[i-1]) / p
-                    al = (al * (p - 1) + losses[i-1]) / p
-                out[i] = (100 - 100 / (1 + ag / al)) if al > 0 else 100
-            return out
+        from ..services.technical_primitives import ema as _ema_s, rsi as _rsi_s
 
         # Core indicators
         rsi14_s  = _rsi_s(C, 14)
