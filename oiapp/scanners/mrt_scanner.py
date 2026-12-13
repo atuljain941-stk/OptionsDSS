@@ -55,13 +55,36 @@ def scan():
             raise ValueError("Invalid thresholds")
         earnings_days=int(body.get("earnings_days",30))
         if not 0<=earnings_days<=90: raise ValueError("Invalid earnings buffer")
+        min_total_oi=int(body.get("min_total_oi",5000))
+        if min_total_oi<0: raise ValueError("Minimum total OI must be nonnegative")
         with closing(connection()) as con:
             symbols=[r[0] for r in con.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(int(body["watchlist"]),))]
             if len(symbols)>250: raise ValueError("Watchlist limit is 250 symbols")
+            watchlist_size=len(symbols)
+            totals={}
+            if symbols:
+                ph=",".join("?" for _ in symbols)
+                rows=con.execute(f"""WITH latest_day AS (
+                    SELECT symbol,MAX(date) AS day FROM options
+                    WHERE expiration=? AND symbol IN ({ph}) GROUP BY symbol
+                ), latest_stamp AS (
+                    SELECT o.symbol,d.day,MAX(o.fetch_ts) AS stamp
+                    FROM latest_day d JOIN options o ON o.symbol=d.symbol AND o.date=d.day
+                    WHERE o.expiration=? GROUP BY o.symbol,d.day
+                )
+                SELECT o.symbol,SUM(o.oi) FROM latest_stamp s JOIN options o
+                ON o.symbol=s.symbol AND o.date=s.day AND o.fetch_ts IS s.stamp
+                WHERE o.expiration=? AND lower(o.type) IN ('call','put','c','p')
+                GROUP BY o.symbol""",(expiry.isoformat(),*symbols,expiry.isoformat(),expiry.isoformat())).fetchall()
+                totals={r[0]:r[1] for r in rows if r[1] is not None}
+            symbols=[sym for sym in symbols if sym in totals and totals[sym]>=min_total_oi]
+            eligible_count=len(symbols)
+            timings['oi_filter']=round(time.monotonic()-started,3)
             from .scanner_builder import _bulk_preload_daily_history,_bulk_preload_intraday_history
-            if tf in ('1d','1w'):_bulk_preload_daily_history(symbols)
-            else:_bulk_preload_intraday_history(symbols)
-            timings['preload']=round(time.monotonic()-started,3)
+            if symbols:
+                if tf in ('1d','1w'):_bulk_preload_daily_history(symbols)
+                else:_bulk_preload_intraday_history(symbols)
+            timings['preload']=round(time.monotonic()-started-timings['oi_filter'],3)
             candidates=[]; skipped=[]; processed=0
             for symbol in symbols:
                 if time.monotonic()>=deadline-25:
@@ -73,9 +96,9 @@ def scan():
                     if not t:
                         skipped.append(dict(symbol=symbol,reason="Missing or insufficient completed indicator history",bars=0 if frame is None else len(frame),latest=None if frame is None or frame.empty else str(frame.index[-1])))
                         continue
-                    if t["bias"]: candidates.append(dict(symbol=symbol,**t))
+                    if t["bias"]: candidates.append(dict(symbol=symbol,total_oi=totals[symbol],**t))
                 except Exception as exc: skipped.append(dict(symbol=symbol,reason=str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
-            timings['technical']=round(time.monotonic()-started-timings['preload'],3)
+            timings['technical']=round(time.monotonic()-started-timings['preload']-timings['oi_filter'],3)
             candidates.sort(key=lambda r:max(abs(r[k])/limit for f,k,limit in (("rsi","rsidiff90",threshold),("close","stretch",stretch),("gap","ema_gap",gap)) if f in filters and r[k] is not None),reverse=True)
             results=[]
             for t in candidates[:15]:
@@ -108,7 +131,7 @@ def scan():
             except Exception as exc:
                 for r in results:r["live_error"]=type(exc).__name__
         results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
-        return jsonify(partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=len(symbols),shortlisted=len(candidates),analyzed=len(results),
+        return jsonify(partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated MRT probability.")
     except (ValueError,KeyError,TypeError) as exc:
         return jsonify(error=str(exc)),400
@@ -165,12 +188,12 @@ fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w
 form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
 const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll("[name=stretch_filter]:checked")].map(e=>e.value),validate_live:form.elements.validate_live.checked})});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
-statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.scanned+'/'+d.watchlist_size+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
+statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.scanned+'/'+d.oi_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+JSON.stringify(d.timings);
 const table=node('table','',root);const head=node('tr','',table);
-['Symbol / Bias','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
+['Symbol / Bias','Total OI','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
 for(const x of d.results){
  const tr=node('tr','',table);
- [x.symbol+' / '+x.bias,x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
+ [x.symbol+' / '+x.bias,x.total_oi,x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
  for(const kind of ['c','p']){
   const td=node('td','',tr),p=x.positioning||{},prefix=kind==='c'?'call':'put';
   for(const r of x.significant_oi?.[kind]||[])node('div',fmt(r.strike)+' : '+fmt(r.oi)+' OI · Δ '+fmt(r.oi_change),td);
