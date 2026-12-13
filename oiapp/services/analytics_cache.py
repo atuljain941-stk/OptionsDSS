@@ -19,8 +19,8 @@ def install_revision_tracking(con):
     con.execute("INSERT INTO analytics_source_identity SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS (SELECT 1 FROM analytics_source_identity)")
     con.execute("CREATE TABLE IF NOT EXISTS analytics_oi_date_revision(symbol TEXT NOT NULL, date TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(symbol,date))")
     for event, refs in (("INSERT", ("NEW",)), ("DELETE", ("OLD",)), ("UPDATE", ("OLD","NEW"))):
-        body = " ".join(f"INSERT INTO analytics_oi_date_revision VALUES ({ref}.symbol,{ref}.date,1) ON CONFLICT(symbol,date) DO UPDATE SET revision=revision+1;" for ref in refs)
-        con.execute(f"CREATE TRIGGER IF NOT EXISTS analytics_oi_date_{event.lower()} AFTER {event} ON options WHEN " + ("OLD.date IS NOT NULL AND NEW.date IS NOT NULL" if event == "UPDATE" else f"{refs[0]}.date IS NOT NULL") + f" BEGIN {body} END")
+        body = " ".join(f"INSERT INTO analytics_oi_date_revision SELECT {ref}.symbol,{ref}.date,1 WHERE {ref}.symbol IS NOT NULL AND {ref}.date IS NOT NULL ON CONFLICT(symbol,date) DO UPDATE SET revision=revision+1;" for ref in refs)
+        con.execute(f"CREATE TRIGGER IF NOT EXISTS analytics_oi_date_v2_{event.lower()} AFTER {event} ON options BEGIN {body} END")
     con.commit()
 
 def source_version(con, symbol):
