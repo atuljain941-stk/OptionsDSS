@@ -222,8 +222,29 @@ def _oib_saved_days():
     }
 
 
+import threading as _topbar_threading
+import time as _topbar_time
+_topbar_lock = _topbar_threading.Lock()
+_topbar_cache = {}
+
 @api_bp.route("/topbar_context")
 def api_topbar_context():
+    key = tuple(sorted((k,tuple(request.args.getlist(k))) for k in request.args if k != "force_news"))
+    force = str(request.args.get("force_news","0")).lower() in ("1","true","yes","y")
+    with _topbar_lock:
+        now = _topbar_time.monotonic()
+        entry = _topbar_cache.get(key)
+        if entry and now-entry[0] < (2 if force else 60):
+            return jsonify(entry[1])
+        response = _build_topbar_context()
+        payload = response.get_json()
+        if payload and payload.get("ok"):
+            if len(_topbar_cache) >= 64:
+                _topbar_cache.pop(min(_topbar_cache,key=lambda k:_topbar_cache[k][0]),None)
+            _topbar_cache[key] = (_topbar_time.monotonic(),payload)
+        return response
+
+def _build_topbar_context():
     """Top-bar market context: active symbol spot, VIX, macro reminders, and live headlines."""
     t = sanitize_symbol(request.args.get("symbol", "SPY")) or "SPY"
     try:
