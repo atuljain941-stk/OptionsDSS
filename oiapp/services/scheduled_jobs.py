@@ -628,7 +628,8 @@ def _watchlist_schedule_loop(app) -> None:
                         SELECT id, name, schedule_price_oi_time, schedule_earnings_time, schedule_indicators_time,
                                schedule_corporate_events_time, schedule_volume_profile_time, schedule_intraday_price_time,
                                schedule_price_oi_last_date, schedule_earnings_last_date, schedule_indicators_last_date,
-                               schedule_corporate_events_last_date, schedule_volume_profile_last_date, schedule_intraday_price_last_date
+                               schedule_corporate_events_last_date, schedule_volume_profile_last_date, schedule_intraday_price_last_date,
+                               schedule_analytics_time, schedule_analytics_last_date
                         FROM watchlists
                     """).fetchall()
                 finally:
@@ -636,7 +637,16 @@ def _watchlist_schedule_loop(app) -> None:
 
                 for row in rows:
                     try:
-                        _process_watchlist_schedule_row(row, today, hh_mm)
+                        _process_watchlist_schedule_row(row[:14], today, hh_mm)
+                        t_analytics, d_analytics = row[14:]
+                        if _dt.date.fromisoformat(today).weekday() < 5 and t_analytics and hh_mm >= t_analytics and d_analytics != today:
+                            from .analytics_jobs import start
+                            result = start(row[0], blocking=True)
+                            if result.get("ok"):
+                                _set_watchlist_schedule_date(row[0], "schedule_analytics_last_date", today)
+                            elif not result.get("error"):
+                                _set_watchlist_schedule_date(row[0], "schedule_analytics_last_date", today)
+                                _notify_job("WATCHLIST_ANALYTICS", "Analytics failed", result.get("message", ""), severity="error")
                     except Exception as e:
                         print(f"[watchlist_schedule] error processing watchlist row {row}: {e}")
         except Exception as e:
