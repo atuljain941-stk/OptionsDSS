@@ -24,6 +24,14 @@ def compute(watchlist, days=30):
             iv=scan._load_option_iv_rank_contexts(con,batch,iv_cutoff)
             for kind,values,start in (("oi",oi,cutoff),("flow",flow,cutoff),("iv",iv,iv_cutoff)):
                 ac.write(kind,values,start,sources,con)
+            from oiapp.services.positioning_access import precompute
+            for sym in batch:
+                expiries=con.execute("SELECT DISTINCT expiration FROM options WHERE symbol=? AND expiration BETWEEN ? AND ? ORDER BY expiration",(sym,date.today().isoformat(),(date.today()+timedelta(days=45)).isoformat())).fetchall()
+                for exp in expiries:
+                    try:
+                        precompute(con,sym,exp[0])
+                    except ValueError as exc:
+                        print(f"Positioning skipped {sym} {exp[0]}: {exc}",flush=True)
             print(f"Computed {min(offset+8,len(symbols))}/{len(symbols)} symbols",flush=True)
     finally:
         con.close()
