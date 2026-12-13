@@ -8,29 +8,36 @@ from ..config import DB_PATH
 VERSION = 1
 CACHE_PATH = Path(DB_PATH).with_name("analytics_cache.db")
 
-def source_version():
-    # Include WAL: a committed write need not touch the main file immediately.
-    result = []
-    for name in (str(DB_PATH), str(DB_PATH)+"-wal"):
-        try:
-            st = os.stat(name)
-            result.append((st.st_size, st.st_mtime_ns))
-        except FileNotFoundError:
-            result.append(None)
-    return json.dumps(result)
+def install_revision_tracking(con):
+    """Explicit maintenance/precompute only. Tracks all raw writes, not app_cache."""
+    con.execute("CREATE TABLE IF NOT EXISTS analytics_source_revision(symbol TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
+    for table in ("options", "price_cache"):
+        for event, refs in (("INSERT", ("NEW",)), ("DELETE", ("OLD",)), ("UPDATE", ("OLD","NEW"))):
+            body = " ".join(f"INSERT INTO analytics_source_revision VALUES ({ref}.symbol,1) ON CONFLICT(symbol) DO UPDATE SET revision=revision+1;" for ref in refs)
+            con.execute(f"CREATE TRIGGER IF NOT EXISTS analytics_rev_{table}_{event.lower()} AFTER {event} ON {table} BEGIN {body} END")
+    con.commit()
+
+def source_version(con, symbol):
+    try:
+        row = con.execute("SELECT revision FROM analytics_source_revision WHERE symbol=?", (symbol,)).fetchone()
+        return str(row[0] if row else 0)
+    except sqlite3.OperationalError:
+        return None
 
 def connect():
     con = sqlite3.connect(str(CACHE_PATH), timeout=15)
     con.execute("CREATE TABLE IF NOT EXISTS summaries(kind TEXT, symbol TEXT, cutoff TEXT, version INTEGER, source TEXT, payload TEXT, PRIMARY KEY(kind,symbol,cutoff,version))")
     return con
 
-def read(kind, symbols, cutoff, source):
+def read(kind, symbols, cutoff, raw):
     if not CACHE_PATH.exists():
         return {}
     con = connect()
     try:
         out = {}
         for sym in symbols:
+            source = source_version(raw, sym)
+            if source is None: continue
             row = con.execute("SELECT payload FROM summaries WHERE kind=? AND symbol=? AND cutoff=? AND version=? AND source=?", (kind,sym,cutoff,VERSION,source)).fetchone()
             if row is not None:
                 out[sym] = json.loads(row[0])
@@ -38,12 +45,11 @@ def read(kind, symbols, cutoff, source):
     finally:
         con.close()
 
-def write(kind, values, cutoff, source):
-    if source_version() != source:
-        raise RuntimeError("Source database changed during analytics computation; rerun")
+def write(kind, values, cutoff, sources, raw):
+    values = {sym: value for sym,value in values.items() if sources.get(sym) is not None and source_version(raw,sym)==sources[sym]}
     con = connect()
     try:
-        con.executemany("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)", [(kind,sym,cutoff,VERSION,source,json.dumps(value,allow_nan=False)) for sym,value in values.items()])
+        con.executemany("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)", [(kind,sym,cutoff,VERSION,sources[sym],json.dumps(value,allow_nan=False)) for sym,value in values.items()])
         con.commit()
     finally:
         con.close()
