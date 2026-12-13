@@ -27,6 +27,7 @@ times its score changes intraday. Once logged today, it's skipped.
 from __future__ import annotations
 
 import json
+from contextlib import closing
 import sqlite3
 import threading
 import time
@@ -1954,7 +1955,7 @@ def _run_mrt_source(source, dry_run):
         expiry=row["expiry"]
         legs=f'{t["short"]}/{t["long"]}'
         if not dry_run:
-            with _conn() as db:
+            with closing(_conn()) as db:
                 duplicate=db.execute("SELECT 1 FROM signal_notifier_alerts WHERE source_id=? AND alert_date=? AND symbol=? AND expiry=? AND legs=? AND telegram_ok=1 LIMIT 1",(source.get("id"),_today(),symbol,expiry,legs)).fetchone()
             if duplicate: continue
         windows=row.get("historical_positioning",{}).get("windows",{})
@@ -1965,12 +1966,15 @@ def _run_mrt_source(source, dry_run):
              f'RSI diff {row["rsidiff90"]:.1f} | Stretch {row["stretch"]:.1f} ATR\n'
              f'OI: support { (w.get("support") or {}).get("state")}, opposite {(w.get("opposite") or {}).get("state")} | Score {row["confluence"]["score"]}\n'
              'Saved quotes; verify before entry.')
-        opp=dict(row,dte=(__import__("datetime").date.fromisoformat(expiry)-__import__("datetime").date.fromisoformat(_today())).days,trade_type="PS" if row["bias"]=="bullish" else "CS",legs=legs,score=row["confluence"]["score"],pop=t["pop"]*100,sell_strike=t["short"],buy_strike=t["long"],est_credit=t["credit"],max_loss=t["max_loss"],rationale=msg)
+        opp=dict(row,dte=(date.fromisoformat(expiry)-date.fromisoformat(_today())).days,trade_type="PS" if row["bias"]=="bullish" else "CS",legs=legs,score=row["confluence"]["score"],pop=t["pop"]*100,sell_strike=t["short"],buy_strike=t["long"],est_credit=t["credit"],max_loss=t["max_loss"],rationale=msg)
         ok=False
         if not dry_run:
             if telegram_configured():
                 try: ok=bool(send_telegram_message(msg).get("ok"))
                 except Exception: pass
-            _log_alert(symbol,"TRENDING" if mode=="Momentum" else "MEAN_REVERSION",opp,ok,source_id=source.get("id"),source_kind="mrt_scanner",source_label=source.get("label") or "MRT",message=msg)
+            if ok:
+                _log_alert(symbol,"TRENDING" if mode=="Momentum" else "MEAN_REVERSION",opp,True,source_id=source.get("id"),source_kind="mrt_scanner",source_label=source.get("label") or "MRT",message=msg)
+            else:
+                print(f"[signal_notifier] {mode} {symbol}: Telegram delivery failed or unavailable; not saved as sent alert")
         sent.append({"symbol":symbol,"message":msg,"telegram_ok":ok})
-    return {"ok":True,"sent":len(sent),"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
+    return {"ok":True,"sent":sum(a["telegram_ok"] for a in sent),"candidates":len(sent),"delivery_failed":0 if dry_run else sum(not a["telegram_ok"] for a in sent),"preview":dry_run,"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
