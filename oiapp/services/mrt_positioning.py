@@ -1,0 +1,68 @@
+"""MRT evidence, not inferred institutional trade direction."""
+from .positioning_access import _raw_positioning
+
+def evidence(con, symbol, expiry, spot, bias, zones, atr):
+    p = _raw_positioning(con,symbol,expiry,spot,5)
+    if not p:
+        return None
+    side = "p" if bias=="bullish" else "c"
+    opposite = "c" if side=="p" else "p"
+    lo=min(z["lo"] for z in zones)
+    hi=max(z["hi"] for z in zones)
+    stamps=con.execute("""SELECT date,MAX(fetch_ts) FROM options
+        WHERE symbol=? AND expiration=? GROUP BY date ORDER BY date DESC LIMIT 11""",(symbol,expiry)).fetchall()
+    history=[]
+    for day,stamp in reversed(stamps):
+        rows={}
+        for typ,k,oi,g,d in con.execute("SELECT type,strike,oi,gamma,delta FROM options WHERE symbol=? AND expiration=? AND date=? AND fetch_ts IS ?",(symbol,expiry,day,stamp)):
+            key=(str(typ).lower()[:1],float(k))
+            if key in rows:
+                raise ValueError("Ambiguous contract identity")
+            rows[key]=(oi,g,d)
+        history.append((day,rows))
+    return summarize(history,spot,side,opposite,lo,hi,atr)
+
+def summarize(history,spot,side,opposite,lo,hi,atr):
+    def relevant(k,s):
+        return lo-atr<=k<=hi+atr if s==side else abs(k-spot)<=atr
+    def compare(old,new,s):
+        keys={k for k in old.keys()|new.keys() if k[0]==s and relevant(k[1],s)}
+        if not keys or any(k not in old or k not in new or old[k][0] is None or new[k][0] is None for k in keys):
+            return None
+        a=sum(old[k][0] for k in keys); b=sum(new[k][0] for k in keys)
+        if a<1000: return None
+        pct=100*(b-a)/a
+        state="build" if pct>=10 and b-a>=100 else "unwind" if pct<=-10 and a-b>=100 else "stable" if abs(pct)<=5 else "mixed"
+        return dict(prior=a,current=b,change=b-a,pct=pct,state=state)
+    def walls(rows):
+        result={}
+        for name,index in (("oi",0),("gamma",1),("delta",2)):
+            valid=[(k[1],v[0] if index==0 else v[0]*abs(v[index])) for k,v in rows.items() if k[0]==side and relevant(k[1],side) and v[0] is not None and v[index] is not None and v[0]>0]
+            result[name]=dict(strike=max(valid,key=lambda x:x[1])[0],strength=max(v for k,v in valid)) if valid else None
+        return result
+    windows={}
+    if history:
+        for n in (1,3,5,10):
+            if len(history)>n:
+                windows[str(n)]={"support":compare(history[-n-1][1],history[-1][1],side),"opposite":compare(history[-n-1][1],history[-1][1],opposite)}
+    current=walls(history[-1][1]) if history else {}
+    prior=walls(history[-6][1]) if len(history)>=6 else {}
+    migration={}
+    for k,v in current.items():
+        old=prior.get(k)
+        migration[k]=dict(current=v,prior=old,shift=v["strike"]-old["strike"] if v and old else None)
+    return dict(windows=windows,migration=migration,sessions=len(history),zone=[lo,hi],note="Fixed strike bands; missing contracts are unknown; wall strengths use OI-weighted stored Greeks.")
+    
+def score(e,bias,atr):
+    w=e.get("windows",{}).get("5",{})
+    support=w.get("support") or {}; opposite=w.get("opposite") or {}
+    parts={"technical":40,"support_oi":15 if support.get("state") in ("stable","build") else 0,"opposite_unwind":15 if opposite.get("state")=="unwind" else 0}
+    adverse=False
+    for name,weight in (("oi",10),("gamma",10),("delta",10)):
+        m=e.get("migration",{}).get(name,{})
+        shift=m.get("shift")
+        good=shift is not None and (shift>=-atr*.5 if bias=="bullish" else shift<=atr*.5)
+        parts[name+"_migration"]=weight if good else 0
+        if shift is not None and not good: adverse=True
+    qualified=bool(support.get("state") in ("stable","build") and opposite.get("state")=="unwind" and not adverse and all(parts[k+"_migration"] for k in ("oi","gamma","delta")))
+    return dict(score=sum(parts.values()),components=parts,qualified=qualified,note="Heuristic confluence, not probability of profit")
