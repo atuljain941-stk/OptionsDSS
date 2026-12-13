@@ -74,6 +74,12 @@
       <label class="regime-check"><input type="checkbox" name="regime" value="WEAK_BEAR"/> Weak Bear</label>
       <label class="regime-check"><input type="checkbox" name="regime" value="SIDEWAYS"/> Sideways</label>
     </div>
+    <div class="regime-checks">
+      <label class="regime-check"><input type="checkbox" id="ema13-cross" onchange="document.getElementById('ema13-lookback').disabled=!this.checked"/> Require recent EMA13 crossover</label>
+      <label for="ema13-lookback">Lookback (bars)</label>
+      <input id="ema13-lookback" type="number" min="1" max="100" value="5" disabled/>
+      <span class="tiny muted">Bull: above · Bear: below · Sideways unaffected</span>
+    </div>
     <div id="status" class="status-line">Default filter is Weak Bull + Bear. Enter a symbol to test one ticker, or leave symbol blank to scan the selected watchlist/all symbols.</div>
   </div>
 
@@ -127,6 +133,8 @@ function payload(){
     symbol: $('symbol').value.trim().toUpperCase(),
     timeframe: $('timeframe').value,
     regimes: checkedRegimes(),
+    require_ema13_cross: $('ema13-cross').checked,
+    ema13_lookback: Number($('ema13-lookback').value || 5),
     min_score: Number($('min-score').value || 0),
     max_symbols: Number($('max-symbols').value || 100),
     limit: Number($('limit').value || 100)
@@ -201,6 +209,7 @@ function renderCard(r){
       ${metric('Strong hist',r.is_strong_hist?'Yes':'No')}
       ${metric('Changed',r.regime_changed?`Yes, from ${r.prev_regime||'prior'}`:'No')}
       ${metric('Last bar',r.last_time||'—')}
+      ${r.ema13_cross_age!=null?metric('EMA13 crossover',r.ema13_cross_direction+' · '+r.ema13_cross_age+' bars ago'):''}
     </div>
     <div class="note"><b>${esc(r.action)}</b><br>${esc(notes)}</div>
   </div>`;

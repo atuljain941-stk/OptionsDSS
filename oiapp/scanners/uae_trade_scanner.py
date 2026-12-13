@@ -2214,6 +2214,26 @@ def _make_regime_match(symbol: str, tf: str, ind: Dict[str, Any]) -> Dict[str, A
     }
 
 
+def _recent_ema13_cross(frame, bull: bool, lookback: int):
+    """Use the same last available bar as the regime scanner; age zero is latest."""
+    if frame is None or frame.empty:
+        return None
+    close = frame.dropna(subset=["Open", "High", "Low", "Close"])["Close"].astype(float)
+    if len(close) < 14:
+        return None
+    ema = _ema(close, 13)
+    gap = close - ema
+    if not (gap.iloc[-1] > 0 if bull else gap.iloc[-1] < 0):
+        return None
+    crossed = ((gap > 0) & (gap.shift(1) <= 0)) if bull else ((gap < 0) & (gap.shift(1) >= 0))
+    for age in range(min(lookback, len(close)-13)):
+        if bool(crossed.iloc[-1-age]):
+            return {"ema13": float(ema.iloc[-1]), "ema13_cross_age": age,
+                    "ema13_cross_time": str(close.index[-1-age]),
+                    "ema13_cross_direction": "Above" if bull else "Below"}
+    return None
+
+
 def _parse_regime_filters(raw: Any) -> List[str]:
     if isinstance(raw, str):
         items = [x.strip().upper() for x in raw.split(",") if x.strip()]
@@ -2262,6 +2282,8 @@ def api_scan():
     limit = max(1, min(250, int(payload.get("limit") or 100)))
     max_symbols = max(1, min(MAX_SCAN_SYMBOLS_HARD_CAP, int(payload.get("max_symbols") or 100)))
     min_score = max(0, min(100, int(payload.get("min_score") or 0)))
+    require_cross = payload.get("require_ema13_cross") is True
+    cross_lookback = max(1, min(100, _safe_int(payload.get("ema13_lookback"), 5)))
 
     if symbol_override:
         symbols = [symbol_override]
@@ -2319,6 +2341,14 @@ def api_scan():
                 "score": row["score"],
             })
             continue
+        if require_cross and row["regime"] != "SIDEWAYS":
+            frame = (_frames.get(sym) or {}).get(timeframe)
+            bull = row["regime"] in ("BULL", "WEAK_BULL")
+            cross = _recent_ema13_cross(frame, bull, cross_lookback)
+            if cross is None:
+                filtered.append({"symbol": sym, "filter_reason": "No recent aligned EMA13 crossover", "regime": row["regime"], "score": row["score"]})
+                continue
+            row.update(cross)
         matches.append(row)
 
     matches.sort(key=lambda r: (r.get("score", 0), r.get("symbol", "")), reverse=True)
