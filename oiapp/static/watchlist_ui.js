@@ -267,7 +267,7 @@ function _wlRenderTable() {
       </td>
       <td style="padding:8px 10px;vertical-align:top">
         <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
-          <button onclick="_wlRunFetch(${wl.id},'${nm}')" id="wl-run-${wl.id}"
+          <button onclick="_wlRunFetch(${wl.id},'${nm}','${wl.fetch_options_oi ? "oi" : "price"}')" id="wl-run-${wl.id}"
             title="${wl.fetch_options_oi?'Fetch Options OI chain → options table':'Fetch OHLCV → price_cache table'}"
             style="font-size:11px;padding:3px 10px;border-radius:4px;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3);color:#22c55e;cursor:pointer;white-space:nowrap">
             ${wl.fetch_options_oi?'📊 Fetch OI':'💰 Fetch Price'}
@@ -355,7 +355,7 @@ async function _wlRunFetch(id, name, fetchMode=null) {
   const st = document.getElementById('wl-status-'+id);
   const btn = document.getElementById('wl-run-'+id);
   const sourceEl = document.getElementById('wl-oi-source-'+id);
-  const oiSource = sourceEl ? sourceEl.value : 'tastytrade';
+  const oiSource = fetchMode === 'price' ? 'yfinance' : (sourceEl ? sourceEl.value : 'tastytrade');
   if (btn) btn.disabled = true;
   if (st) st.textContent = oiSource === 'tastytrade' ? '⏳ Starting tastytrade fetch (this runs long -- off-hours use)…' : '⏳ Starting fetch…';
   try {
