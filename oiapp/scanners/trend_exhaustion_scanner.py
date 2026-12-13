@@ -67,19 +67,23 @@ def _one(sym: str) -> Optional[dict]:
 
 def run_trend_exhaustion_scan(symbols=None, watchlist_id: Optional[int] = None, workers: int = 18):
     if symbols is None:
-        symbols = _wl_symbols(watchlist_id) or _symbols_from_db()
-    if not symbols:
+        symbols = (_wl_symbols(watchlist_id) or []) if watchlist_id else _symbols_from_db()
+    if symbols is None:
         symbols = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "META", "TSLA", "AMD", "AMZN", "GOOGL"]
 
     results: List[dict] = []
+    processed = 0
+    skipped = []
     ex = ThreadPoolExecutor(max_workers=workers)
     try:
-        futs = {ex.submit(_one, sym): sym for sym in symbols[:120]}
+        futs = {ex.submit(_one, sym): sym for sym in symbols}
         from ..services.bounded_wait import bounded_as_completed
         for fut, sym in bounded_as_completed(futs, timeout=60,
                 on_timeout=lambda ks: print(f"[trend_exhaustion_scanner] {len(ks)} symbol(s) timed out: {ks[:20]}")):
             if fut is None:
+                skipped.append(sym)
                 continue
+            processed += 1
             try:
                 r = fut.result()
                 if r:
@@ -92,6 +96,9 @@ def run_trend_exhaustion_scan(symbols=None, watchlist_id: Optional[int] = None, 
     results.sort(key=lambda x: (-x.get("score", 0), -x.get("edge_score", 0), x.get("symbol", "")))
     return {
         "count": len(results),
+        "symbols_requested": len(symbols),
+        "symbols_processed": processed,
+        "timed_out_symbols": skipped,
         "results": results,
         "completed_at": __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "params": {"watchlist_id": watchlist_id, "workers": workers},
