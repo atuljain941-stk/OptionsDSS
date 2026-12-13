@@ -629,7 +629,7 @@ def _watchlist_schedule_loop(app) -> None:
                                schedule_corporate_events_time, schedule_volume_profile_time, schedule_intraday_price_time,
                                schedule_price_oi_last_date, schedule_earnings_last_date, schedule_indicators_last_date,
                                schedule_corporate_events_last_date, schedule_volume_profile_last_date, schedule_intraday_price_last_date,
-                               schedule_analytics_time, schedule_analytics_last_date
+                               schedule_analytics_time, schedule_analytics_last_date, schedule_price_only_time, schedule_price_only_last_date, schedule_oi_only_time, schedule_oi_only_last_date
                         FROM watchlists
                     """).fetchall()
                 finally:
@@ -637,8 +637,15 @@ def _watchlist_schedule_loop(app) -> None:
 
                 for row in rows:
                     try:
+                        if _dt.date.fromisoformat(today).weekday() < 5:
+                            from ..scanners.watchlist_manager import _fetch_data_for_watchlist_core
+                            for mode, t, d in (("price",row[16],row[17]),("oi",row[18],row[19])):
+                                if t and hh_mm >= t and d != today:
+                                    code, result = _fetch_data_for_watchlist_core(row[0], source="scheduler", blocking=True, fetch_mode=mode)
+                                    if code != 409:
+                                        _set_watchlist_schedule_date(row[0], f"schedule_{mode}_only_last_date", today)
                         _process_watchlist_schedule_row(row[:14], today, hh_mm)
-                        t_analytics, d_analytics = row[14:]
+                        t_analytics, d_analytics = row[14:16]
                         if _dt.date.fromisoformat(today).weekday() < 5 and t_analytics and hh_mm >= t_analytics and d_analytics != today:
                             from .analytics_jobs import start
                             result = start(row[0], blocking=True)
