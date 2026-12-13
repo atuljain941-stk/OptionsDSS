@@ -21,3 +21,30 @@ def rsi(C, p=14):
         out[i] = 100 if al==0 else 100-100/(1+ag/al)
     return out
 
+
+
+def macd(closes, fast=12, slow=26, signal=9):
+    """Conventional MACD; UAE volatility-adjusted oscillator is distinct."""
+    ef, es = ema(closes, fast), ema(closes, slow)
+    line = [a-b for a,b in zip(ef,es)]
+    sig = ema(line, signal)
+    return line, sig, [a-b for a,b in zip(line,sig)]
+
+
+def atr_ema(highs, lows, closes, period=14, include_first=True):
+    """Legacy EMA-smoothed true range, with explicit first-bar convention."""
+    if not (len(highs) == len(lows) == len(closes)):
+        raise ValueError("OHLC lengths differ")
+    tr = [highs[0]-lows[0]] if include_first and len(closes) else []
+    tr.extend(max(highs[i]-lows[i], abs(highs[i]-closes[i-1]),
+                  abs(lows[i]-closes[i-1])) for i in range(1,len(closes)))
+    return ema(tr, period)
+
+
+def atr_rma_series(high, low, close, period=14):
+    """Preserve UAE pandas RMA approximation and first-bar true range."""
+    import pandas as pd
+    prev = close.shift(1)
+    tr = pd.concat([(high-low).abs(), (high-prev).abs(),
+                    (low-prev).abs()], axis=1).max(axis=1)
+    return tr, tr.ewm(alpha=1.0/max(1,int(period)), adjust=False).mean()
