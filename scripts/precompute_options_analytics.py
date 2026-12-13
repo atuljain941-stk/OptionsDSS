@@ -36,6 +36,8 @@ def compute(watchlist, days=30):
                 for exp in expiries:
                     try:
                         precompute(con,sym,exp[0])
+                        from oiapp.services.daily_expiry_access import daily_expiry_rows
+                        daily_expiry_rows(con,sym,exp[0],compute=True)
                     except ValueError as exc:
                         print(f"Positioning skipped {sym} {exp[0]}: {exc}",flush=True)
             from oiapp.services.uae_access import cached_context, TIMEFRAMES
