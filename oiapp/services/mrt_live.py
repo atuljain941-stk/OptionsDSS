@@ -4,14 +4,18 @@ import time
 from .delta_flow import number, classify, signed_delta
 from .tastytrade_feed import feed
 
-async def collect(session, requests, seconds=12):
+async def collect(session, requests, seconds=12, by_expiry=False):
     from tastytrade import DXLinkStreamer
     from tastytrade.dxfeed import Quote, Greeks, TimeAndSale
     from tastytrade.instruments import get_option_chain
     meta={}; results={}; underlying={}
-    for symbol,expiry,strikes in requests[:5]:
-        results[symbol]={"quotes":{},"tape":0,"classified":0,"delta":0,"greeks":0,"underlying":0}
-        chain=await get_option_chain(session,symbol)
+    chains={}; keys_by_symbol={}
+    for symbol,expiry,strikes in requests[:6 if by_expiry else 5]:
+        key=expiry if by_expiry else symbol
+        keys_by_symbol.setdefault(symbol,[]).append(key)
+        results[key]={"quotes":{},"tape":0,"classified":0,"delta":0,"greeks":0,"underlying":0}
+        if symbol not in chains:chains[symbol]=await get_option_chain(session,symbol)
+        chain=chains[symbol]
         for day,options in chain.items():
             if str(day)[:10]!=expiry: continue
             for o in options:
@@ -19,7 +23,7 @@ async def collect(session, requests, seconds=12):
                 kind=str(getattr(o.option_type,"value",o.option_type)).upper()
                 if k not in strikes or kind not in ("C","P","CALL","PUT"): continue
                 if number(getattr(o,"shares_per_contract",None))!=100: continue
-                meta[o.streamer_symbol]=(symbol,k,"call" if kind in ("C","CALL") else "put")
+                meta[o.streamer_symbol]=(key,k,"call" if kind in ("C","CALL") else "put")
     if not meta or len(meta)>200: return results
     gs={}; seen=set()
     def stamp(e):
@@ -28,7 +32,7 @@ async def collect(session, requests, seconds=12):
     async with DXLinkStreamer(session) as stream:
         await stream.subscribe(Quote,list(meta))
         await stream.subscribe(Greeks,list(meta))
-        await stream.subscribe(TimeAndSale,list(meta)+list(results))
+        await stream.subscribe(TimeAndSale,list(meta)+list(keys_by_symbol))
         async def quotes():
             while True:
                 e=await stream.get_event(Quote)
@@ -45,14 +49,16 @@ async def collect(session, requests, seconds=12):
                 e=await stream.get_event(Greeks)
                 if e.event_symbol in meta:
                     s,_,_=meta[e.event_symbol];results[s]["greeks"]+=1
-                    gs[e.event_symbol]=(stamp(e),number(e.delta),number(getattr(e,"volatility",None)))
+                    gs[e.event_symbol]=(stamp(e),number(e.delta),number(getattr(e,"volatility",None)),number(getattr(e,"gamma",None)))
         async def tape():
             while True:
                 e=await stream.get_event(TimeAndSale);t=stamp(e);name=e.event_symbol
                 if not t or not 0<=time.time()-t<=15: continue
-                if name in results:
+                if name in keys_by_symbol:
                     p=number(e.price)
-                    if p and p>0: underlying[name]=(t,p);results[name]["underlying"]+=1
+                    if p and p>0:
+                        for key in keys_by_symbol[name]:
+                            underlying[key]=(t,p);results[key]["underlying"]+=1
                     continue
                 if name not in meta: continue
                 s,k,kind=meta[name];r=results[s];r["tape"]+=1
@@ -65,7 +71,14 @@ async def collect(session, requests, seconds=12):
                 if not g or not u or not g[0] or not 0<=t-g[0]<=10 or not 0<=t-u[0]<=10: continue
                 sign,_=classify(getattr(e,"aggressor_side",None),e.price,getattr(e,"bid_price",None),getattr(e,"ask_price",None))
                 v=signed_delta(sign,e.size,100,g[1],u[1],kind)
-                if v is not None: r["classified"]+=1;r["delta"]+=v
+                if v is not None:
+                    r["classified"]+=1;r["delta"]+=v
+                    r[kind+"_delta"]=r.get(kind+"_delta",0)+v
+                    from .next_session_flow import gamma_notional
+                    gamma=gamma_notional(sign,e.size,100,g[3],u[1])
+                    if gamma is not None:
+                        r["gamma"]=r.get("gamma",0)+gamma
+                        r["gamma_count"]=r.get("gamma_count",0)+1
         tasks=[asyncio.create_task(f()) for f in (quotes,greeks,tape)]
         try:
             done,_=await asyncio.wait(tasks,timeout=seconds,return_when=asyncio.FIRST_EXCEPTION)
@@ -79,6 +92,6 @@ async def collect(session, requests, seconds=12):
         r["qualified"]=r["classified"]>=10 and r["coverage"]>=.7 and bool(r["underlying"])
     return results
 
-def validate(requests):
+def validate(requests,by_expiry=False,seconds=12):
     session=feed.get_session()
-    return feed.run_coro(collect(session,requests),timeout=45)
+    return feed.run_coro(collect(session,requests,seconds=seconds,by_expiry=by_expiry),timeout=60)
