@@ -769,6 +769,7 @@
         <label>Max DTE</label><input type="number"  id="param_max_dte" value="60"   style="width:58px"/>
         <label>PCR Thr%</label><input type="number" id="param_pcr_thr" value="10"   style="width:58px"/>
         <div style="width:1px;height:24px;background:var(--border);margin:0 4px"></div>
+        <label>Watchlist</label><select id="options-scanner-watchlist" style="min-width:150px" onfocus="loadOptionsScannerWatchlists()" onchange="localStorage.setItem('optionsScannerWatchlist',this.value)"><option value="">All symbols</option></select>
         <label>Sector</label>
         <select id="scanner-sector-filter" style="min-width:130px" onchange="">
           <option value="">All Sectors</option>
@@ -3618,7 +3619,7 @@
   })();
 </script>
 <script src="/static/market_structure.js"></script>
-<script src="/static/app.js?v=20261206-lazy-tabs"></script>
+<script src="/static/app.js?v=20261213-scanner-watchlist"></script>
 <script src="/static/weekly_intelligence.js?v=weekly-auto-4"></script>
 <script src="/static/watchlist_ui.js"></script>
 <script src="/static/trade_analyzer_ui.js"></script>
