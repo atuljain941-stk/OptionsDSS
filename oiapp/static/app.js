@@ -738,7 +738,7 @@ async function initDashboard() {
   uc(symEl);
 
   await _dashLoad(currentSymbol);
-  setTimeout(_loadDashFutures, 350);
+  if (document.getElementById("pos-futures")?.open) setTimeout(_loadDashFutures, 350);
 
   symEl.addEventListener('change', async()=>{
     currentSymbol = symEl.value.trim().toUpperCase()||'SPY';
@@ -812,7 +812,7 @@ async function _dashLoad(symbol) {
     expEl.innerHTML = '<option value="">No data — run Scheduler first</option>';
     currentExpiration = null;
     _updateSpotBadge(symbol);
-    loadHistory(symbol);
+    if(document.getElementById("pos-price")?.open) loadHistory(symbol);
     return;
   }
 
@@ -828,7 +828,7 @@ async function _dashLoad(symbol) {
   if (want) delete expEl.dataset.preselect;
 
   _updateSpotBadge(symbol);
-  loadHistory(symbol);
+  if(document.getElementById("pos-price")?.open) loadHistory(symbol);
   await dashRefresh();
 }
 
@@ -1448,12 +1448,12 @@ async function initAggregateTab() {
     const side=+document.getElementById('agg-strikes').value||10;
     await Promise.all([
       loadAggChart(sym,exp,cnt),
-      loadOptionsAgg(sym,exp,side),
+      ...(document.getElementById("pos-single")?.open?[loadOptionsAgg(sym,exp,side)]:[]),
       _updateAggSpotBadge(sym),
-      loadPCRChart(sym),
+      ...(document.getElementById("pos-pcr")?.open?[loadPCRChart(sym)]:[]),
     ]);
     // Load cumulative futures OI after main data
-    setTimeout(_loadCumulativeOi, 200);
+    if(document.getElementById("pos-cumulative")?.open) setTimeout(_loadCumulativeOi, 200);
   };
 
   symEl.addEventListener('change',async()=>{
@@ -1578,7 +1578,7 @@ function _bindAggPCRStrikeClick(chartId, sym) {
     if (x == null || x === '') return;
     const n = Number(x);
     strikeEl.value = Number.isFinite(n) ? String(n) : String(x);
-    loadPCRChart(sym).catch(err => console.warn('[agg pcr strike click]', err));
+    if(document.getElementById('pos-pcr')?.open) loadPCRChart(sym).catch(err => console.warn('[agg pcr strike click]', err));
   });
 }
 
@@ -19226,4 +19226,16 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('[data-ps-ov], [data-ps-pane]').forEach(cb => {
     cb.addEventListener('change', () => { if (_psActiveChartRow) _psShowChart(_psActiveChartRow); });
   });
+});
+
+document.addEventListener('DOMContentLoaded',()=>{
+  const bind=(id,fn)=>document.getElementById(id)?.addEventListener('toggle',e=>{if(e.target.open) Promise.resolve().then(fn).catch(console.warn);});
+  const sym=()=>document.getElementById('agg-symbol').value.trim().toUpperCase();
+  bind('pos-legacy',()=>_loadOiBuildupTrend());
+  bind('pos-futures',()=>_loadDashFutures());
+  bind('pos-intel',()=>runOIIntelligence());
+  bind('pos-price',()=>loadHistory(document.getElementById('symbol-input').value.trim().toUpperCase()));
+  bind('pos-single',()=>loadOptionsAgg(sym(),document.getElementById('agg-expiration').value,+document.getElementById('agg-strikes').value||10));
+  bind('pos-pcr',()=>loadPCRChart(sym()));
+  bind('pos-cumulative',()=>_loadCumulativeOi());
 });
