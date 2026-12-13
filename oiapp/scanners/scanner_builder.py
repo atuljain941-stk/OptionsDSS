@@ -7624,7 +7624,11 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
     bench_last_1d = None
     pattern_bar_time = None
     for tf in tfs:
-        df = _history(symbol, tf)
+        if tf == pattern_tf and tf in ("1d", "1w"):
+            daily = _price_cache_daily_history(symbol)
+            df = _resample_ohlcv(daily, "W-FRI") if tf == "1w" and daily is not None else daily
+        else:
+            df = _history(symbol, tf)
         if df is None or len(df) < 25:
             raise ValueError(f"insufficient {tf} history")
         bench_df = _history(benchmark, tf)
@@ -7659,7 +7663,7 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
                 if bench_df is not None:
                     bench_df = bench_df.loc[bench_df.index <= df.index[-1]]
             pattern_bar_time = str(df.index[-1])
-            timeframes[tf] = _prepare_snapshot(df, bench_df, tf, symbol=symbol) if bar_offset else _prepare_snapshot_cached(df, bench_df, tf, symbol=symbol)
+            timeframes[tf] = _prepare_snapshot(df, bench_df, tf, symbol=symbol)
         else:
             timeframes[tf] = _prepare_snapshot_cached(df, bench_df, tf, symbol=symbol)
 
