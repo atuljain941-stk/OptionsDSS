@@ -5521,6 +5521,9 @@ def _uae_series_bundle(ctx: Dict[str, Any], tf: str = "1d") -> Optional[Dict[str
     snap = ctx.get("timeframes", {}).get(tf)
     if not snap:
         return None
+    cached = snap.get("_uae_bundle")
+    if cached is not None:
+        return cached
     series = snap.get("series", {})
     try:
         close = pd.to_numeric(series.get("close"), errors="coerce")
@@ -5641,7 +5644,7 @@ def _uae_series_bundle(ctx: Dict[str, Any], tf: str = "1d") -> Optional[Dict[str
     accel_component = (adx_rising.astype(float) * 7.5) + (hist_growing.astype(float) * 7.5)
     regime_score = (adx_component + slope_component + hist_component + accel_component).clip(lower=0.0, upper=100.0)
 
-    return {
+    result = {
         "tf": tf,
         "params": params,
         "close": close,
@@ -5673,6 +5676,9 @@ def _uae_series_bundle(ctx: Dict[str, Any], tf: str = "1d") -> Optional[Dict[str
         "bear_fade_arrow": fade_sell,
         "marker_kind": marker_kind,
     }
+    snap["_uae_bundle"] = result
+    return result
+
 
 
 def _uae_series_value(bundle: Optional[Dict[str, Any]], key: str, shift: int = 0) -> Any:
