@@ -660,7 +660,7 @@ def create_app():
         return api_sr_breakout_age()
     @app.route("/")
     def index():
-        return render_template("index.html")
+        return render_template("oi_viewer_popup.html" if request.args.get("oi_popup")=="1" else "index.html")
 
     # Database-independent request diagnostics; no payloads or query strings.
     import time as perf_time

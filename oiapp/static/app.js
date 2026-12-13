@@ -515,15 +515,15 @@ async function loadExpSelect(selId, symbol, {futureOnly=false, defaultToFuture=t
 // BOOT — all wiring inside DOMContentLoaded
 
 window.addEventListener('DOMContentLoaded', async () => {
-  setupTabs();
-  initSmartNavigation();
-  initSqlSavedQueries();
   const popupParams = new URLSearchParams(window.location.search);
   if (popupParams.get('oi_popup') === '1') {
     document.querySelector('[data-tab="dashboard"]')?.click();
     await initDashboard();
     return;
   }
+  setupTabs();
+  initSmartNavigation();
+  initSqlSavedQueries();
   const _qpTab = popupParams.get('tab');
   if (_qpTab) setTimeout(() => document.querySelector(`[data-tab="${_qpTab}"]`)?.click(), 0);
 

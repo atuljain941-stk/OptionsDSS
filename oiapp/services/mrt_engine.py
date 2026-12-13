@@ -18,12 +18,15 @@ def match_stretch(r,x,y,threshold,stretch,gap,filters=("rsi","close","gap"),logi
 
 
 def technical(df, tf, threshold=20, stretch=2, gap=1.5, filters=("rsi","close","gap"),logic="all"):
-    from .technical_access import technical_series
+    from ..scanners.scanner_builder import _ema, _rsi, _atr_series
     if df is None or len(df)<(515 if 'rsi' in filters else 250):
         return None
-    s,atr=technical_series(df,tf)
-    p,e,f,r=[number(s[k].iloc[-1]) for k in ("close","ema13","ema50","rsi_diff_90")]
-    a=number(atr.iloc[-1])
+    close=df["Close"].astype(float)
+    rsi=_rsi(close,14)
+    diff=rsi-_ema(rsi,90) if rsi.notna().sum()>=500 else None
+    p,e,f=map(number,(close.iloc[-1],_ema(close,13).iloc[-1],_ema(close,50).iloc[-1]))
+    r=number(diff.iloc[-1]) if diff is not None else None
+    a=number(_atr_series(df["High"].astype(float),df["Low"].astype(float),close,14).iloc[-1])
     if None in (p,e,f,a) or a<=0:
         return None
     x,y=(p-e)/a,(e-f)/a
