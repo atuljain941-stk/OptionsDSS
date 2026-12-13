@@ -287,10 +287,8 @@ def _get_ta(symbol: str, prefetched_df=None):
             pass  # fall through to the locally-computed values above
 
         # MACD (12/26/9)
-        ema12 = _ema_s(C, 12)
-        ema26 = _ema_s(C, 26)
-        macd_line = [ema12[i] - ema26[i] for i in range(len(C))]
-        signal_line = _ema_s(macd_line, 9)
+        from ..services.technical_primitives import macd, atr_ema
+        macd_line, signal_line, _ = macd(C)
         macd_hist_v = macd_line[n] - signal_line[n]
         macd_hist_prev = macd_line[max(0,n-1)] - signal_line[max(0,n-1)]
         macd_cross_bull = macd_hist_prev < 0 <= macd_hist_v  # histogram just turned positive
@@ -341,8 +339,7 @@ def _get_ta(symbol: str, prefetched_df=None):
         else:               market_state = "RANGE"
 
         # ATR
-        tr = [max(H[i]-L[i], abs(H[i]-C[i-1]), abs(L[i]-C[i-1])) for i in range(1, len(C))]
-        atr = _ema_s(tr, 14)[-1]
+        atr = atr_ema(H, L, C, 14, include_first=False)[-1]
 
         # IV rank proxy (30d vs 90d HV)
         # Same NaN-guard fix as the duplicated copies of this calc in
