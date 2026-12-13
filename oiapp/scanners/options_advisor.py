@@ -153,6 +153,8 @@ def analyze():
                 if x.get("condors") and x["flow_alignment"]!="Conflicting" and not (x.get("live_flow") or {}).get("qualified"):
                     existing=x.get("trades",[])
                     x["trades"]=existing+[t for t in x["condors"] if t not in existing]
+            for x in results:
+                x["trades"]=sorted(x["trades"],key=lambda t:(t["rr"],t["pop"]),reverse=True)[:2]
             ranked=[dict(expiry=x["expiry"],dte=x["dte"],migration_score=x.get("migration_score",0),flow_alignment=x["flow_alignment"],**t) for x in results for t in x["trades"]]
             ranked.sort(key=lambda t:(t["flow_alignment"]=="Supportive",t["migration_score"],t["rr"],t["pop"]),reverse=True)
             return jsonify(live_error=live_error,symbol=symbol,bias=bias,thesis=thesis,spot=spot,price_date=price_date,atr=atr,ema13=ema13,ema50=ema50,technical_note=technical_note,expiries=results,best=ranked[:3],partial=len(results)<len(expiries),elapsed=round(time.monotonic()-started,2),note="Saved snapshots only; gross exposure estimates, not dealer inventory. Live flow, if requested, is a bounded sample; quotes remain saved.")
