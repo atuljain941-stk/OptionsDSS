@@ -70,103 +70,96 @@ def write(kind, values, cutoff, sources, raw):
         con.close()
 
 
-def daily_oi_rows(raw, symbols, cutoff, compute=False):
-    """Return cached daily aggregates and compute only missing/changed dates.
-    Returns None if revision tracking is unavailable, allowing legacy fallback.
-    """
-    if not symbols:
-        return []
-    try:
-        identity = raw.execute("SELECT id FROM analytics_source_identity LIMIT 1").fetchone()
-        raw.execute("SELECT revision FROM analytics_oi_date_revision LIMIT 1")
-        if not identity:
-            return None
-    except sqlite3.Error:
-        return None
-    cache = connect() if compute else None
-    if cache is None and CACHE_PATH.exists():
-        cache = sqlite3.connect(str(CACHE_PATH), timeout=2)
-    out = []
-    try:
-        for sym in symbols:
-            dates = raw.execute("""SELECT DISTINCT o.date, COALESCE(r.revision,0)
-                FROM options o LEFT JOIN analytics_oi_date_revision r
-                ON r.symbol=o.symbol AND r.date=o.date
-                WHERE o.symbol=? AND o.date>=? AND o.expiration>=o.date
-                ORDER BY o.date DESC""", (sym, cutoff)).fetchall()
-            for dt, revision in dates:
-                source = identity[0] + ":" + str(revision)
-                hit = cache.execute("SELECT payload FROM summaries WHERE kind='oi_date' AND symbol=? AND cutoff=? AND version=? AND source=?", (sym,dt,VERSION,source)).fetchone() if cache else None
-                if hit:
-                    out.append(json.loads(hit[0]))
-                    continue
-                row = raw.execute("""SELECT symbol,date,
-                    SUM(CASE WHEN LOWER(type) LIKE 'c%' THEN COALESCE(oi,0) ELSE 0 END) call_oi,
-                    SUM(CASE WHEN LOWER(type) LIKE 'p%' THEN COALESCE(oi,0) ELSE 0 END) put_oi,
-                    SUM(CASE WHEN LOWER(type) LIKE 'c%' THEN COALESCE(volume,0) ELSE 0 END) call_vol,
-                    SUM(CASE WHEN LOWER(type) LIKE 'p%' THEN COALESCE(volume,0) ELSE 0 END) put_vol
-                    FROM options WHERE symbol=? AND date=? AND expiration>=date
-                    GROUP BY symbol,date""", (sym,dt)).fetchone()
-                if row is None:
-                    continue
-                value = dict(row)
-                out.append(value)
-                if compute:
-                    current = raw.execute("SELECT revision FROM analytics_oi_date_revision WHERE symbol=? AND date=?", (sym,dt)).fetchone()
-                    if (current[0] if current else 0) == revision:
-                        cache.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)", ("oi_date",sym,dt,VERSION,source,json.dumps(value,allow_nan=False)))
-        if compute:
-            cache.commit()
-        return out
-    except (sqlite3.Error, ValueError):
-        return None
-    finally:
-        if cache:
-            cache.close()
-
-
-def daily_iv_observations(raw, symbols, cutoff, calculate, compute=False):
-    """Cache independent IV observations; rank is derived from the requested window."""
+def _daily_batch(raw, symbols, cutoff, kind, calculate=None, compute=False):
+    """Bulk revision/cache reads and bounded batches of missing raw dates."""
+    from itertools import groupby
     cache = None
     try:
         identity = raw.execute("SELECT id FROM analytics_source_identity LIMIT 1").fetchone()
         raw.execute("SELECT revision FROM analytics_oi_date_revision LIMIT 1")
         if not identity:
             return None
+        cache = connect() if compute else (sqlite3.connect(str(CACHE_PATH), timeout=2) if CACHE_PATH.exists() else None)
+        iv = kind == "iv_date"
         cols = {r[1] for r in raw.execute("PRAGMA table_info(options)")}
         underlying = "underlying" if "underlying" in cols else "NULL AS underlying"
-        cache = connect() if compute else (sqlite3.connect(str(CACHE_PATH), timeout=2) if CACHE_PATH.exists() else None)
-        out = {}
-        for sym in symbols:
-            dates = raw.execute("""SELECT DISTINCT date FROM options
-                WHERE symbol=? AND date>=? AND iv>0 ORDER BY date""", (sym,cutoff)).fetchall()
-            # Legacy timestamp-shaped dates need the original grouped calculation.
-            if any(len(r[0]) != 10 for r in dates):
+        condition = "o.iv>0" if iv else "o.expiration>=o.date"
+        values = {}
+        symbols = sorted(set(symbols))
+        for offset in range(0,len(symbols),32):
+            batch = symbols[offset:offset+32]
+            ph = ",".join("?" for _ in batch)
+            dates = raw.execute(f"""SELECT DISTINCT o.symbol,o.date,COALESCE(r.revision,0)
+                FROM options o LEFT JOIN analytics_oi_date_revision r
+                ON r.symbol=o.symbol AND r.date=o.date
+                WHERE o.symbol IN ({ph}) AND o.date>=? AND {condition}""", (*batch,cutoff)).fetchall()
+            if iv and any(len(row[1]) != 10 for row in dates):
                 return None
-            pairs = []
-            for (dt,) in dates:
-                row = raw.execute("SELECT revision FROM analytics_oi_date_revision WHERE symbol=? AND date=?", (sym,dt)).fetchone()
-                revision = row[0] if row else 0
-                source = identity[0] + ":" + str(revision)
-                hit = cache.execute("SELECT payload FROM summaries WHERE kind='iv_date' AND symbol=? AND cutoff=? AND version=? AND source=?", (sym,dt,VERSION,source)).fetchone() if cache else None
-                if hit:
-                    value = json.loads(hit[0])
+            revisions = {(sym,dt): identity[0]+":"+str(rev) for sym,dt,rev in dates}
+            if cache:
+                for sym,dt,source,payload in cache.execute(f"""SELECT symbol,cutoff,source,payload
+                    FROM summaries WHERE kind=? AND version=? AND symbol IN ({ph}) AND cutoff>=?""",
+                    (kind,VERSION,*batch,cutoff)):
+                    if revisions.get((sym,dt)) == source:
+                        try:
+                            values[sym,dt] = json.loads(payload)
+                        except (ValueError,TypeError):
+                            pass
+            missing = [key for key in revisions if key not in values]
+            for start in range(0,len(missing),200):
+                keys = missing[start:start+200]
+                placeholders = ",".join("(?,?)" for _ in keys)
+                args = [v for key in keys for v in key]
+                if iv:
+                    query = f"""SELECT o.symbol,o.date,LOWER(o.type) AS type,o.strike,o.iv,o.oi,{underlying}
+                        FROM options o JOIN wanted w ON w.symbol=o.symbol AND w.dt=o.date
+                        WHERE o.iv>0 ORDER BY o.symbol,o.date,o.strike"""
                 else:
-                    rows = raw.execute(f"""SELECT symbol,date,LOWER(type) AS type,strike,iv,oi,{underlying}
-                        FROM options WHERE symbol=? AND date=? AND iv>0 ORDER BY strike""", (sym,dt)).fetchall()
-                    value = calculate(rows)
-                    if compute:
-                        current = raw.execute("SELECT revision FROM analytics_oi_date_revision WHERE symbol=? AND date=?", (sym,dt)).fetchone()
-                        if (current[0] if current else 0) == revision:
-                            cache.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)", ("iv_date",sym,dt,VERSION,source,json.dumps(value,allow_nan=False)))
-                if value is not None:
-                    pairs.append((dt,value))
-            out[sym] = pairs
-        if compute:
-            cache.commit()
-        return out
-    except (sqlite3.Error, ValueError, TypeError):
+                    query = """SELECT o.symbol,o.date,
+                        SUM(CASE WHEN LOWER(o.type) LIKE 'c%' THEN COALESCE(o.oi,0) ELSE 0 END) call_oi,
+                        SUM(CASE WHEN LOWER(o.type) LIKE 'p%' THEN COALESCE(o.oi,0) ELSE 0 END) put_oi,
+                        SUM(CASE WHEN LOWER(o.type) LIKE 'c%' THEN COALESCE(o.volume,0) ELSE 0 END) call_vol,
+                        SUM(CASE WHEN LOWER(o.type) LIKE 'p%' THEN COALESCE(o.volume,0) ELSE 0 END) put_vol
+                        FROM options o JOIN wanted w ON w.symbol=o.symbol AND w.dt=o.date
+                        WHERE o.expiration>=o.date GROUP BY o.symbol,o.date"""
+                rows = raw.execute(f"WITH wanted(symbol,dt) AS (VALUES {placeholders}) "+query,args)
+                fresh = {}
+                if iv:
+                    for key,group in groupby(rows,key=lambda row:(row[0],row[1])):
+                        fresh[key] = calculate(list(group))
+                else:
+                    fresh = {(row[0],row[1]):dict(row) for row in rows}
+                values.update(fresh)
+                if compute and fresh:
+                    current = {(sym,dt):identity[0]+":"+str(rev) for sym,dt,rev in raw.execute(
+                        f"""WITH wanted(symbol,dt) AS (VALUES {placeholders})
+                        SELECT w.symbol,w.dt,COALESCE(r.revision,0) FROM wanted w
+                        LEFT JOIN analytics_oi_date_revision r ON r.symbol=w.symbol AND r.date=w.dt""",args)}
+                    cache.executemany("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)",
+                        [(kind,sym,dt,VERSION,revisions[sym,dt],json.dumps(value,allow_nan=False))
+                         for (sym,dt),value in fresh.items() if current.get((sym,dt))==revisions.get((sym,dt))])
+                    cache.commit()
+        return values
+    except (sqlite3.Error,ValueError,TypeError):
         return None
     finally:
         if cache is not None:
             cache.close()
+
+
+def daily_oi_rows(raw, symbols, cutoff, compute=False):
+    values = _daily_batch(raw,symbols,cutoff,"oi_date",compute=compute)
+    if values is None:
+        return None
+    return [values[key] for key in sorted(values,reverse=True) if values[key] is not None]
+
+
+def daily_iv_observations(raw, symbols, cutoff, calculate, compute=False):
+    values = _daily_batch(raw,symbols,cutoff,"iv_date",calculate,compute)
+    if values is None:
+        return None
+    out = {}
+    for (sym,dt),value in sorted(values.items()):
+        if value is not None:
+            out.setdefault(sym,[]).append((dt,value))
+    return out
