@@ -1036,23 +1036,27 @@ def _load_price_bars(con: sqlite3.Connection, symbols: Sequence[str], cutoff: st
                 "source": "price_cache",
             }
 
-    # Fall back to the underlying price stored with option-chain snapshots.
-    # Do not override a real price_cache/market_bars OHLC row; use it only to
-    # prevent Price/UAE/IVR context from being blank for option-only symbols.
-    for ob in _load_option_underlying_bars(con, syms, cutoff):
-        sym = str(ob.get("symbol") or "").upper()
-        dt = str(ob.get("date") or "")[:10]
-        if sym and dt and (sym, dt) not in row_map:
-            row_map[(sym, dt)] = {k: v for k, v in ob.items() if k != "symbol"}
-
-    # Merge richer long-history market_bars rows.  They intentionally override
-    # price_cache/underlying fallback for the same symbol/date when available
-    # because market_bars is the Scanner Builder/backtest source used for UAE validation.
+    # Prefer dedicated OHLC stores. Only reconstruct option-underlying
+    # history for symbols with sparse or stale dedicated history.
     for mb in _load_market_bars_rows(syms, cutoff):
         sym = str(mb.get("symbol") or "").upper()
         dt = str(mb.get("date") or "")[:10]
         if sym and dt:
             row_map[(sym, dt)] = {k: v for k, v in mb.items() if k != "symbol"}
+    coverage = defaultdict(list)
+    for sym, dt in row_map:
+        coverage[sym].append(dt)
+    span = max(1, (date.today() - date.fromisoformat(cutoff)).days)
+    minimum = max(1, int(span * .55))
+    recent = (date.today() - timedelta(days=7)).isoformat()
+    missing = [sym for sym in syms if len(coverage[sym]) < minimum
+               or max(coverage[sym], default="") < recent]
+    logging.getLogger(__name__).info("OI price fallback: %d/%d symbols", len(missing), len(syms))
+    for ob in _load_option_underlying_bars(con, missing, cutoff):
+        sym = str(ob.get("symbol") or "").upper()
+        dt = str(ob.get("date") or "")[:10]
+        if sym and dt and (sym, dt) not in row_map:
+            row_map[(sym, dt)] = {k: v for k, v in ob.items() if k != "symbol"}
 
     out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for (sym, _dt), row in row_map.items():
@@ -2845,7 +2849,14 @@ def run_oi_buildup_screener(
         sector_etfs = sorted({str(v.get("sector_etf") or "").upper() for v in sector_map_by_sym.values() if str(v.get("sector_etf") or "").strip()})
         price_symbols = sorted(set(all_syms + sector_etfs))
         price_cache = _load_price_cache(con, price_symbols, cutoff)
-        spot_by_sym = _load_price_points(con, price_symbols, cutoff)
+        spot_by_sym = defaultdict(list)
+        for (sym, dt), val in price_cache.items():
+            if not str(dt).startswith("__"):
+                close = _safe_float(val, None)
+                if close is not None and close > 0:
+                    spot_by_sym[sym].append((dt, close))
+        for points in spot_by_sym.values():
+            points.sort(key=lambda x: x[0])
 
         mark("price_history")
         stock_enrich_by_sym, sector_ctx_by_etf, uae_fallback_by_sym = _load_context_enrichments(con, all_syms, sector_map_by_sym)
@@ -3131,6 +3142,7 @@ def run_oi_buildup_screener(
             ],
         }
     except Exception as exc:
+        logging.getLogger(__name__).exception("OI buildup failed; completed phases=%s", timings)
         return {
             "ok": False,
             "model": "seller_flow_pcr_oi_skew_maxpain",
