@@ -23,6 +23,10 @@ from ..services.market_data_access import connection, history
 def page():
     return render_template("mrt_scanner.html")
 
+@mrt_bp.route("/momentum")
+def momentum_page():
+    return render_template("momentum_scanner.html")
+
 @mrt_bp.route("/api/watchlists")
 def watchlists():
     with closing(connection()) as con:
@@ -38,6 +42,7 @@ def scan():
         deadline=float("inf")
         timed_out=False
         body=request.get_json(silent=True) or {}
+        momentum=body.get("mode")=="momentum"
         tf="1d"
         entry_tf=body.get("entry_tf","1h")
         if tf not in ("1h","2h","4h","1d","1w") or entry_tf not in ("1h","2h","4h","1d"):
@@ -105,12 +110,17 @@ def scan():
                 processed+=1
                 try:
                     frame=history(symbol,tf)
-                    t=technical(frame,tf,threshold,stretch,gap,filters,logic)
+                    if momentum:
+                        from ..services.momentum_engine import detect
+                        t=detect(frame,body)
+                        if not t: continue
+                    else:
+                        t=technical(frame,tf,threshold,stretch,gap,filters,logic)
                     if not t:
                         skipped.append(dict(symbol=symbol,reason="Missing or insufficient completed indicator history",bars=0 if frame is None else len(frame),latest=None if frame is None or frame.empty else str(frame.index[-1])))
                         continue
                     if t["bias"]:
-                        zones=near_zones(symbol,frame,t,proximity)
+                        zones=[dict(tf="event" if t.get("event_date") else "ema13",lo=t["level"],hi=t["level"],distance_pct=abs(t["spot"]-t["level"])/t["spot"]*100)] if momentum else near_zones(symbol,frame,t,proximity)
                         if zones: candidates.append(dict(symbol=symbol,total_oi=totals[symbol],expiry=expiries[symbol],earnings=earnings[symbol],zones=zones,**t))
                 except Exception as exc: skipped.append(dict(symbol=symbol,reason=str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
             timings['technical']=round(time.monotonic()-started-timings['preload']-timings['oi_filter']-timings['earnings_filter'],3)
@@ -202,11 +212,18 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65):
     except ValueError:
         pass
     from ..services.mrt_positioning import evidence,score
-    ev=evidence(con,symbol,expiry,spot,bias,t["zones"],atr)
+    ev=evidence(con,symbol,expiry,spot,bias,t["zones"],atr,t.get("event_date"))
     if not ev:
         t["reason"]="Historical positioning unavailable";return
     t["historical_positioning"]=ev
     t["confluence"]=score(ev,bias,atr,min_score)
+    if t.get("event_date"):
+        event=ev.get("windows",{}).get("event",{})
+        supporting=(event.get("support") or {}).get("state")
+        opposing=(event.get("opposite") or {}).get("state")
+        t["confluence"]["qualified"]=bool(t["confluence"]["score"]>=min_score and not t["confluence"]["adverse"] and supporting in ("stable","build") and opposing in ("stable","unwind") and (supporting=="build" or opposing=="unwind"))
+        if not t["confluence"]["qualified"]:
+            t["reason"]="Event-relative OI expansion or unwinding not confirmed";return
     if local_bias["contradiction"]:
         t["confluence"]["qualified"]=False
         t["status"]=local_bias["classification"]
@@ -243,10 +260,10 @@ fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w
 document.getElementById('mrt-save-schedule').onclick=async()=>{
  try{
    if(!form.reportValidity())return;
-   const config={...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll('[name=stretch_filter]:checked')].map(e=>e.value),validate_live:false};
+   const config={...Object.fromEntries(new FormData(form)),setups:[...form.querySelectorAll('[name=setup]:checked')].map(e=>e.value),stretch_filters:[...form.querySelectorAll('[name=stretch_filter]:checked')].map(e=>e.value),validate_live:false};
    const time=document.getElementById('mrt-schedule-time').value;
    if(!time)throw Error('Select schedule time');
-   const response=await fetch('/signal-notifier/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'mrt_scanner',label:'MRT '+config.watchlist,enabled:false,watchlist_id:config.watchlist,query_text:JSON.stringify(config),schedule_kind:'time',schedule_times:[time]})});
+   const response=await fetch('/signal-notifier/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'mrt_scanner',label:(config.mode==='momentum'?'Momentum ':'MRT ')+config.watchlist,enabled:false,watchlist_id:config.watchlist,query_text:JSON.stringify(config),schedule_kind:'time',schedule_times:[time]})});
    const data=await response.json();
    if(!response.ok||!data.ok)throw Error(data.error||'Schedule save failed');
    statusEl.textContent='Saved disabled schedule #'+data.source.id+'; enable it in Signal Notifier.';
@@ -271,14 +288,14 @@ for(const x of d.results){
    e.preventDefault();
    window.open(link.href,'_blank','popup,width=1450,height=900,noopener,noreferrer');
  });
- node('small',' / '+x.bias,symbolCell);
+ node('small',' / '+x.bias+(x.setup?' / '+x.setup:''),symbolCell);
  [x.total_oi,x.expiry,x.earnings?.date||x.earnings?.status,(x.zones||[]).map(z=>z.tf+': '+fmt(z.lo)+'-'+fmt(z.hi)).join(' | '),x.spot,x.rsidiff90,x.stretch,x.ema_gap].forEach(v=>node('td',fmt(v),tr));
  for(const kind of ['c','p']){
   const td=node('td','',tr),p=x.positioning||{},prefix=kind==='c'?'call':'put';
   for(const r of x.significant_oi?.[kind]||[])node('div',fmt(r.strike)+' : '+fmt(r.oi)+' OI · Δ '+fmt(r.oi_change),td);
   node('small','GEX '+fmt(p[prefix+'_gamma_wall'])+' / DEX '+fmt(p[prefix+'_delta_wall']),td);
  }
- const ev=x.historical_positioning||{}, w=ev.windows?.['5']||{};
+ const ev=x.historical_positioning||{}, w=ev.windows?.event||ev.windows?.['5']||{};
  const pos=node('td','',tr);
  node('div',x.classification||'Positioning unavailable',pos);
  node('small','Local call/put OI '+fmt(x.local_positioning?.local_oi?.c)+' / '+fmt(x.local_positioning?.local_oi?.p),pos);
