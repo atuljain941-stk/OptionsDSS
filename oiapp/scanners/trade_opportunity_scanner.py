@@ -534,7 +534,7 @@ def _get_oi_chart_data(symbol: str, expiry: str, spot: Optional[float], max_stri
         return {}
 
 
-def _get_pcr_and_walls(symbol: str, spot: float) -> Dict:
+def _get_pcr_and_walls(symbol: str, spot: float, ta=None) -> Dict:
     result = {"pcr": None, "call_wall": None, "put_wall": None, "gamma_flip": None,
               "max_pain": None, "top_call_walls": [], "top_put_walls": []}
     try:
@@ -569,7 +569,7 @@ def _get_pcr_and_walls(symbol: str, spot: float) -> Dict:
             dte = max(1, (datetime.strptime(exp, "%Y-%m-%d").date() - date.today()).days)
             rows = _oi_rows(symbol, exp)
             if rows:
-                ta_tmp = _get_ta(symbol) or {}
+                ta_tmp = ta if ta is not None else (_get_ta(symbol) or {})
                 iv = float(ta_tmp.get("iv_est") or 20.0)
                 gex = _compute_gex(rows, spot, dte, iv)
                 result["gamma_flip"] = gex.get("gamma_flip")
@@ -1380,7 +1380,7 @@ def _scan_one(symbol: str, dte_min: int, dte_max: int, min_earn_days: int, min_s
         # 4. Market data
         rs = _get_rs_vs_spy(symbol, prefetched_df=prefetched_df)
         regime = _get_regime(symbol)
-        walls = _get_pcr_and_walls(symbol, spot)
+        walls = _get_pcr_and_walls(symbol, spot, ta)
         pcr = walls.get("pcr")
         put_wall = walls.get("put_wall")
         call_wall = walls.get("call_wall")
@@ -1853,7 +1853,7 @@ def api_symbol_detail():
 
     rs = _get_rs_vs_spy(symbol)
     regime = _get_regime(symbol)
-    walls = _get_pcr_and_walls(symbol, spot)
+    walls = _get_pcr_and_walls(symbol, spot, ta)
     pcr = walls.get("pcr")
 
     all_trades = _build_trade(
