@@ -15,6 +15,7 @@ def _number(v):
 
 def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
     con = _connect()
+    cache = None
     try:
         con.execute("BEGIN")
         snapshots = {}
@@ -41,18 +42,18 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
                     try:
                         rev = con.execute("SELECT revision FROM analytics_oi_date_revision WHERE symbol=? AND date=?", (symbol,day)).fetchone()
                         source = identity[0]+":"+str(rev[0] if rev else 0)+":"+str(stamp)
-                        hit = cache.execute("SELECT payload FROM summaries WHERE kind='positioning_chain_v1' AND symbol=? AND cutoff=? AND version=? AND source=?", (symbol,key_cache,ac.VERSION,source)).fetchone()
+                        hit = cache.execute("SELECT payload FROM summaries WHERE kind='positioning_chain_v2' AND symbol=? AND cutoff=? AND version=? AND source=?", (symbol,key_cache,ac.VERSION,source)).fetchone()
                         if hit:
                             snapshots[exp,day] = {(side,k):cell for side,k,cell in json.loads(hit[0])}
                             hits += 1
                             continue
                     except (sqlite3.Error,ValueError,TypeError):
                         source = None
-                rows = con.execute("""SELECT type,strike,oi,delta,gamma,underlying
+                rows = con.execute("""SELECT type,strike,oi,delta,gamma,underlying,iv
                     FROM options WHERE symbol=? AND expiration=? AND date=?
                     AND fetch_ts IS ?""",(symbol,exp,day,stamp)).fetchall()
                 cells = {}
-                for typ,k,oi,delta,gamma,spot in rows:
+                for typ,k,oi,delta,gamma,spot,iv in rows:
                     side = str(typ).lower()[:1]
                     k = _number(k)
                     if side not in ("c","p") or k is None:
@@ -63,11 +64,11 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
                     oi,delta,gamma,spot = map(_number,(oi,delta,gamma,spot))
                     g = gamma*oi*100*spot**2*.01*(1 if side=="c" else -1) if gamma is not None and oi is not None and spot and gamma>=0 else None
                     d = abs(delta)*oi*100*spot*(1 if side=="c" else -1) if delta is not None and oi is not None and spot and abs(delta)<=1 else None
-                    cells[key] = {"oi":oi,"gamma":g,"delta":d,"spot":spot,"gamma_unit":gamma*100*spot**2*.01*(1 if side=="c" else -1) if gamma is not None and gamma>=0 and spot else None,"delta_unit":abs(delta)*100*spot*(1 if side=="c" else -1) if delta is not None and abs(delta)<=1 and spot else None}
+                    cells[key] = {"oi":oi,"gamma":g,"delta":d,"spot":spot,"iv":_number(iv),"gamma_unit":gamma*100*spot**2*.01*(1 if side=="c" else -1) if gamma is not None and gamma>=0 and spot else None,"delta_unit":abs(delta)*100*spot*(1 if side=="c" else -1) if delta is not None and abs(delta)<=1 and spot else None}
                 snapshots[exp,day] = cells
                 if source and cache:
                     try:
-                        cache.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)",("positioning_chain_v1",symbol,key_cache,ac.VERSION,source,json.dumps([[side,k,cell] for (side,k),cell in cells.items()],allow_nan=False)))
+                        cache.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)",("positioning_chain_v2",symbol,key_cache,ac.VERSION,source,json.dumps([[side,k,cell] for (side,k),cell in cells.items()],allow_nan=False)))
                         cache.commit()
                     except (sqlite3.Error,ValueError):
                         cache.rollback()
@@ -133,12 +134,38 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
             summary["max_pain"] = min(candidates,key=lambda x:sum(oi*max(0,x-k if side=="c" else k-x) for (side,k),oi in oi_by_strike.items()))
         else:
             summary["max_pain"] = None
-        summary["gamma_flip"] = None  # requires repricing across hypothetical spots, not strike sign crossing
+        from datetime import date
+        from .option_models import gex_gamma
+        contracts = []
+        for exp in expiries:
+            dte = max(1,(date.fromisoformat(exp)-date.fromisoformat(now[:10])).days)
+            for (side,k),cell in snapshots[exp,now].items():
+                iv = cell.get("iv")
+                if cell.get("oi") == 0:
+                    continue
+                if iv is None or iv <= 0 or cell.get("oi") is None or k <= 0:
+                    contracts = None
+                    break
+                contracts.append((side,k,cell["oi"],dte,iv*100 if iv<=3 else iv))
+            if contracts is None:
+                break
+        summary["gamma_flip"] = None
+        if contracts and summary["spot"]:
+            prev = None
+            crossings = []
+            for i in range(41):
+                spot = summary["spot"]*(.9+i*.005)
+                g = sum(gex_gamma(spot,k,dte,iv)*oi*(1 if side=="c" else -1) for side,k,oi,dte,iv in contracts)
+                if prev and prev[1]*g<0:
+                    crossings.append(prev[0]+(spot-prev[0])*abs(prev[1])/(abs(prev[1])+abs(g)))
+                prev = (spot,g)
+            if crossings:
+                summary["gamma_flip"] = round(min(crossings,key=lambda x:abs(x-summary["spot"])),2)
         summary["iv_rank"] = None
-        if not latest:
+        if not latest or latest == date.today().isoformat():
             from .iv_context import option_iv_context
             iv = option_iv_context(symbol)
-            summary["iv_rank"] = iv.get("iv_rank") if not iv.get("iv_rank_estimated") else None
+            summary["iv_rank"] = iv.get("iv_rank") if not iv.get("iv_rank_estimated") and str(iv.get("iv_rank_source","")).startswith("option") else None
         for metric in ("gamma","delta"):
             a,b = totals(metric,"c"), totals(metric,"p")
             summary["net_"+metric] = a+b if a is not None and b is not None else None
