@@ -17,16 +17,20 @@ function table(parent,headers,rows){const wrap=node('div','',parent);wrap.classN
 function render(d){const a=node('article','',root);node('h2',d.symbol+' · '+d.bias+' '+d.thesis,a);if(d.error){node('p',d.error,a);return;}
 node('p','Spot '+fmt(d.spot)+' · Price date '+d.price_date+' · EMA13 '+fmt(d.ema13)+' · EMA50 '+fmt(d.ema50)+' · ATR '+fmt(d.atr)+' · '+d.elapsed+'s'+(d.partial?' · Partial':''),a);
 if(d.technical_note)node('p',d.technical_note,a);
-node('h3','Top conditional spreads',a);
-if(d.best.length)table(a,['Expiry','Strategy','Sell / Buy','Credit','POP','R/R','Max profit','Max loss','Breakeven'],d.best.map(t=>[t.expiry,t.strategy,t.short+' / '+t.long,t.credit,fmt(t.pop*100)+'%',t.rr,t.max_profit,t.max_loss,t.breakeven]));else node('p','No qualifying spread. See expiry assessment below.',a);
-node('h3','Wall strength and distance from spot',a);
-const wallRows=[];for(const x of d.expiries){for(const side of ['support','resistance']){for(const w of x.corridor?.[side]||[]){wallRows.push([x.expiry,side,w.strike,fmt(w.strength)+'/100',w.oi,fmt(w.relative.oi==null?null:w.relative.oi*100),fmt(w.relative.gamma==null?null:w.relative.gamma*100),w.oi_change,w.distance,fmt(w.distance_pct)+'%',w.distance_atr]);}}}
-table(a,['Expiry','Zone','Strike','Strength','OI','OI % of peak','Gamma % of peak','OI change','Distance $','Distance %','Distance ATR'],wallRows);
-node('p','Strength is relative concentration, not probability of holding. Missing Greeks reduce the score.',a);
-node('h3','Expiry comparison',a);
-const oi=(x,k)=>(x.oi?.[k]||[]).map(r=>r.strike+': '+fmt(r.oi)+' (Δ '+fmt(r.oi_change)+')').join('; ');
-table(a,['Expiry / DTE','Call OI / change','Put OI / change','Gamma C/P','Delta C/P','Archived flow','Live flow / coverage','OI wall migration C/P','Stop / Target','Assessment'],d.expiries.map(x=>[x.expiry+' / '+x.dte,oi(x,'c'),oi(x,'p'),fmt(x.walls?.call_gamma_wall)+' / '+fmt(x.walls?.put_gamma_wall),fmt(x.walls?.call_delta_wall)+' / '+fmt(x.walls?.put_delta_wall),x.flow?x.flow.day+' · '+(x.flow.summary?.read||'Unknown'):'Unavailable',x.live_flow?x.flow_alignment+' · Δ '+fmt(x.live_flow.delta)+' · Γ '+fmt(x.live_flow.gamma)+' · '+fmt(x.live_flow.coverage*100)+'%':'Unavailable',fmt(x.migration?.changes?.call_oi)+' / '+fmt(x.migration?.changes?.put_oi),fmt(x.stop)+' / '+fmt(x.target),x.reason||x.status]));
-if(d.live_error)node('p','Live flow unavailable: '+d.live_error,a);for(const x of d.expiries){if(!x.migration?.history?.length)continue;const m=node('details','',a);node('summary',x.expiry+' wall migration',m);table(m,['Snapshot','Call OI','Put OI','Call GEX','Put GEX','Call DEX','Put DEX'],x.migration.history.map(r=>[r.snapshot,r.call_oi,r.put_oi,r.call_gamma,r.put_gamma,r.call_delta,r.put_delta]));}const detail=node('details','',a);node('summary','Full evidence and timestamps',detail);node('pre',JSON.stringify(d,null,2),detail);}
+node('h3','Top two trade ideas per expiration',a);
+const wall=(x,k)=>{const w=x.corridor?.[k]?.[0];return w?fmt(w.strike)+' · '+Math.round(w.strength)+'/100 · '+fmt(w.distance_pct)+'% away':'—';};
+const oi=(x,k)=>(x.oi?.[k]||[]).slice(0,2).map(r=>fmt(r.strike)+': '+fmt(r.oi)+' (Δ '+fmt(r.oi_change)+')').join('; ');
+const rows=[];
+for(const x of d.expiries){
+ const trades=x.trades||[];
+ for(const t of trades.length?trades:[null]){
+ rows.push([x.expiry+' / '+x.dte,t?t.strategy+' · Sell '+t.short+' / Buy '+t.long:'No qualifying trade',t?fmt(t.pop*100)+'%':'—',t?fmt(t.credit):'—',t?fmt(t.rr):'—',t?fmt(t.max_loss):'—',wall(x,'support'),wall(x,'resistance'),oi(x,'p'),oi(x,'c'),fmt(x.walls?.put_gamma_wall)+' / '+fmt(x.walls?.call_gamma_wall),fmt(x.walls?.put_delta_wall)+' / '+fmt(x.walls?.call_delta_wall),fmt(x.migration?.changes?.put_oi)+' / '+fmt(x.migration?.changes?.call_oi),x.flow_alignment||'Unconfirmed',x.reason||x.status]);
+ }
+}
+table(a,['Expiry / DTE','Trade idea','Model POP','Credit','R/R','Max loss','Support','Resistance','Put OI / buildup','Call OI / buildup','Gamma P/C','Delta P/C','OI migration P/C','Flow','Assessment'],rows);
+node('p','Saved quotes; conditional ideas only. Wall strength is relative concentration, not POP.',a);
+if(d.live_error)node('p','Live flow unavailable: '+d.live_error,a);
+}
 stop.onclick=()=>{cancelled=true;statusEl.textContent='Stopping after current symbol…';};
 form.onsubmit=async e=>{e.preventDefault();const cfg=Object.fromEntries(new FormData(form));const list=[...new Set(cfg.symbols.toUpperCase().split(/[\s,;]+/).filter(Boolean))];if(!list.length||list.length>20){statusEl.textContent='Enter 1–20 symbols.';return;}cancelled=false;run.disabled=true;stop.disabled=false;root.replaceChildren();let done=0;try{for(const raw of list){if(cancelled)break;const [symbol,thesis]=raw.toLowerCase().split(':');statusEl.textContent='Analyzing '+symbol.toUpperCase()+' · '+(done+1)+' / '+list.length;try{const r=await fetch('/options-advisor/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...cfg,live_flow:form.elements.live_flow.checked,symbol,thesis:thesis||cfg.thesis})});const d=await r.json();render({...d,symbol:d.symbol||symbol.toUpperCase()});}catch(err){render({symbol:symbol.toUpperCase(),error:err.message});}done++;}statusEl.textContent=(cancelled?'Stopped · ':'Complete · ')+done+'/'+list.length+' symbols';}finally{run.disabled=false;stop.disabled=true;}};
 </script></body></html>
