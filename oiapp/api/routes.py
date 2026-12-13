@@ -3133,6 +3133,10 @@ def trend_exhaustion_scan():
     symbols = [s.strip().upper() for s in symbols_raw.split(",") if s.strip()] or None
     try:
         from ..scanners.trend_exhaustion_scanner import run_trend_exhaustion_scan
+        from ..scanners.routes import selected_scan_symbols
+        scoped = selected_scan_symbols()
+        if scoped is not None:
+            symbols = scoped if symbols is None else [s for s in symbols if s in set(scoped)]
         result = run_trend_exhaustion_scan(symbols=symbols, watchlist_id=watchlist_id, workers=workers)
         rows = result.get("results", [])
         if sector:
