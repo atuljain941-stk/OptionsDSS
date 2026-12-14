@@ -1,0 +1,69 @@
+"""Live decision journal. Outcomes are underlying close-based, not option P/L."""
+import json
+import sqlite3
+from datetime import datetime
+from .delta_flow import ET
+
+VERSION="opportunity-v1"
+
+
+def decision(snapshot):
+    a=snapshot.get("assessment") or {}
+    levels={v["label"]:v["price"] for v in a.get("levels",[])}
+    direction=a.get("direction")
+    entry=levels.get("Structure trigger",levels.get("Gamma trigger"))
+    stop=levels.get("Invalidation")
+    target=levels.get("Next gamma reaction",levels.get("1R target"))
+    sign=1 if direction=="bullish" else -1
+    rr=(target-entry)*sign/abs(entry-stop) if None not in (entry,stop,target) and entry!=stop and sign*(entry-stop)>0 else None
+    ready=bool(a.get("confirmed") and a.get("gex_qualified") and not snapshot.get("stale") and not snapshot.get("gap") and rr is not None and rr>=1)
+    status="Ready" if ready else "Watch" if direction else "No trade"
+    return {"status":status,"setup":a.get("status","Waiting for data"),"direction":direction,
+            "entry":entry,"stop":stop,"target":target,"rr":rr,"bar":a.get("time"),
+            "reason": "Completed structure and flow aligned" if ready else "Await qualified structure, flow and at least 1R room" if direction else a.get("status","Waiting for data"),
+            "version":VERSION}
+
+
+def record(path,symbol,snapshot,now=None):
+    now=now or datetime.now(ET).timestamp()
+    d=decision(snapshot)
+    day=snapshot.get("day")
+    expiry=snapshot.get("expiry")
+    if not day or not expiry:
+        return d
+    with sqlite3.connect(path,timeout=3) as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS delta_opportunity_journal (
+            symbol TEXT, day TEXT, expiry TEXT, version TEXT, bar TEXT, status TEXT,
+            captured REAL, payload TEXT NOT NULL, outcome TEXT,
+            PRIMARY KEY(symbol,day,expiry,version,bar,status))""")
+        if d["bar"] and d["direction"]:
+            con.execute("""INSERT OR IGNORE INTO delta_opportunity_journal VALUES(?,?,?,?,?,?,?,?,NULL)""",
+                        (symbol,day,expiry,VERSION,d["bar"],d["status"],now,json.dumps({"decision":d,"snapshot":snapshot},allow_nan=False)))
+        pending=con.execute("SELECT rowid,captured,payload FROM delta_opportunity_journal WHERE symbol=? AND day=? AND expiry=? AND outcome IS NULL",(symbol,day,expiry)).fetchall()
+        for rowid,captured,payload in pending:
+            old=json.loads(payload)["decision"]
+            if now<captured+1800:
+                continue
+            points=[]
+            for r in snapshot.get("rows",[]):
+                t=datetime.fromisoformat(r["time"]).timestamp()+120
+                if captured<t<=captured+1800 and r.get("price") is not None:
+                    points.append((t,r["price"]))
+            points.sort()
+            if not points or points[-1][0]<captured+1680:
+                continue
+            entry,stop,target=old["entry"],old["stop"],old["target"]
+            sign=1 if old["direction"]=="bullish" else -1
+            result="untriggered"
+            triggered=False
+            for t,p in points:
+                if not triggered and entry is not None and sign*(p-entry)>=0:
+                    triggered=True
+                if triggered:
+                    result="open_at_horizon"
+                    if stop is not None and sign*(p-stop)<=0:
+                        result="stop_close";break
+                    if target is not None and sign*(p-target)>=0:
+                        result="target_close";break
+            con.execute("UPDATE delta_opportunity_journal SET outcome=? WHERE rowid=?",(json.dumps({"result":result,"horizon_minutes":30,"method":"completed 2m closes only"}),rowid))
+    return d
