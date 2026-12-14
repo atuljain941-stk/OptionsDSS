@@ -357,6 +357,9 @@ def delta_flow_api():
         if mode == "next" and result.get("strikes") and request.args.get("include_oi") == "1":
             from ..services.next_session_flow import enrich_oi
             result["oi_evidence"] = enrich_oi(DB_PATH, symbol, result["expiry"], result["day"], result["strikes"])
+        if mode=="next":
+            from ..services.forward_positioning_schedule import infer
+            result["forward_direction"]=infer(result)
         return jsonify(result)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -366,3 +369,9 @@ def delta_flow_api():
 def delta_opportunity_history():
     from ..services.delta_opportunity import history
     return jsonify(history(DB_PATH, 200))
+
+
+@gex_analysis_bp.route("/api/forward-positioning-history")
+def forward_positioning_history():
+    from ..services.forward_positioning_schedule import history
+    return jsonify({"rows":history()})
