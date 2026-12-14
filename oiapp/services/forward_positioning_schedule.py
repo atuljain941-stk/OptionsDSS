@@ -11,10 +11,25 @@ def start_daily():
     if schedule.empty or not schedule.iloc[0]["market_open"].timestamp()<=now.timestamp()<schedule.iloc[0]["market_close"].timestamp():
         return
     errors=[]
+    # Reserve six slots for the core collectors; extras use remaining capacity.
+    expiries={resolve_expiry(now.date(),"next")}
     for mode,selection in (("today","today"),("next","next")):
         for symbol in ("SPY","QQQ","IWM"):
             try:
                 flow.start(symbol,10,mode,570,selection)
+            except Exception as exc:
+                errors.append(f"{symbol}/{selection}: {exc}")
+    for selection in ("weekly","2"):
+        expiry=resolve_expiry(now.date(),selection)
+        if expiry in expiries:
+            continue
+        expiries.add(expiry)
+        for symbol in ("SPY","QQQ","IWM"):
+            with flow.LOCK:
+                if sum(not t.done() for t in flow.ACTIVE.values())>=8:
+                    break
+            try:
+                flow.start(symbol,10,"next",570,selection)
             except Exception as exc:
                 errors.append(f"{symbol}/{selection}: {exc}")
     if errors:
@@ -32,7 +47,10 @@ def archive_recommendations():
     if mcal.get_calendar("NYSE").schedule(start_date=day,end_date=day).empty:
         return
     for symbol in ("SPY","QQQ","IWM"):
-        for mode,selection in (("today","today"),("next","next")):
+        with flow.LOCK:
+            keys=set((k[1],k[2]) for k,v in flow.STATE.items() if k[0]==symbol and v.get("day")==day)
+        keys.update((("today","today"),("next","next")))
+        for mode,selection in sorted(keys):
             frame=flow.snapshot(symbol,2,mode,selection)
             if mode=="next" and frame.get("expiry"):
                 frame["oi_evidence"]=enrich_oi(DB_PATH,symbol,frame["expiry"],day,frame.get("strikes",[]),asof=now.isoformat())
@@ -42,7 +60,7 @@ def archive_recommendations():
                     day TEXT, symbol TEXT, mode TEXT, captured TEXT, payload TEXT NOT NULL,
                     PRIMARY KEY(day,symbol,mode,captured))""")
                 con.execute("INSERT OR IGNORE INTO forward_recommendation_snapshots VALUES(?,?,?,?,?)",
-                            (day,symbol,mode,now.isoformat(),json.dumps(frame,allow_nan=False)))
+                            (day,symbol,mode+":"+selection,now.isoformat(),json.dumps(frame,allow_nan=False)))
 
 
 def infer(frame):
@@ -52,7 +70,38 @@ def infer(frame):
     gross=sum(abs(r["delta"]) for r in eligible)
     coverage=(frame.get("classified",0)/max(1,frame.get("seen",0)))
     qualified=coverage>=.7 and not frame.get("stale") and not frame.get("gap") and not frame.get("corrections") and gross>0
+    for row in rows:
+        row["positioning_inference"]=strike_inference(row)
     return {"bias":("bullish" if net/gross>.15 else "bearish" if net/gross<-.15 else "mixed") if qualified else "insufficient evidence",
             "net":net if eligible else None,"coverage":coverage,
             "existing_oi":sum(r["oi"] for r in eligible if r.get("oi") is not None),
             "note":"Provisional signed flow; existing OI is context, not evidence of trade direction. Subsequent OI required."}
+
+
+def strike_inference(row):
+    buy,sell=row.get("buy",0),row.get("sell",0)
+    change=row.get("oi_change")
+    if row.get("coverage",0)<.7 or buy+sell<=0:
+        return "insufficient flow"
+    imbalance=(buy-sell)/(buy+sell)
+    if abs(imbalance)<.2:
+        return "mixed"
+    if change is None:
+        return "OI comparison unavailable"
+    if change==0:
+        return "no net OI change"
+    # Only use this label when the caller has matched the OI publication
+    # interval to the observed trade session. Otherwise retain uncertainty.
+    if not row.get("oi_interval_verified"):
+        return "unmatched OI interval; direction unconfirmed"
+    return ("potential long buildup" if imbalance>0 else "potential short buildup") if change>0 else ("potential short covering" if imbalance>0 else "potential long unwinding")
+
+
+def history(limit=200):
+    import sqlite3,json
+    from ..config import DB_PATH
+    with sqlite3.connect(DB_PATH,timeout=3) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='forward_recommendation_snapshots'").fetchone():
+            return []
+        rows=con.execute("SELECT day,symbol,mode,captured,payload FROM forward_recommendation_snapshots ORDER BY captured DESC LIMIT ?",(limit,)).fetchall()
+    return [{"day":day,"symbol":symbol,"mode":mode,"captured":captured,"expiry":f.get("expiry"),"direction":f.get("forward_direction"),"opportunity":f.get("opportunity")} for day,symbol,mode,captured,payload in rows for f in [json.loads(payload)]]
