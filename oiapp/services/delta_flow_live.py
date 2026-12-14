@@ -424,6 +424,14 @@ def snapshot(symbol, interval, mode="today", selection="next"):
         mp += dp
         minute_rows.append({'time':datetime.fromtimestamp(t, ET).isoformat(), 'price':p, 'call':mc if result['classified'] else None, 'put':mp if result['classified'] else None})
     from .delta_flow_signals import assess
-    result["assessment"] = assess(rows, interval, result)
+    from .delta_flow_confluence import confluence, compare_forward
+    result["assessment"] = confluence(assess(rows, interval, result), rows, interval, result)
     result.update(analytics(minute_rows, result['classified']/max(1,result['seen']), result['stale'] or bool(result['corrections']) or bool(result.get('gap'))))
+    if mode=="today":
+        from .forward_flow_archive import prior
+        try:
+            with sqlite3.connect(DB_PATH,timeout=2) as con:
+                result["forward_comparison"] = compare_forward(prior(con,symbol,result["day"]),result)
+        except Exception:
+            result["forward_comparison"] = {"status":"Prior archive unavailable"}
     return result
