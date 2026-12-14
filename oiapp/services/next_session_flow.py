@@ -70,13 +70,16 @@ def resolve_expiry(day, selection):
     return target.isoformat()
 
 
-def enrich_oi(path, symbol, expiry, day, rows):
+def enrich_oi(path, symbol, expiry, day, rows, asof=None):
     """Saved snapshot evidence only; fetch date is not publication date."""
     import sqlite3
+    from datetime import datetime
+    from .delta_flow import ET
+    asof = asof or datetime.now(ET).isoformat()
     with sqlite3.connect(path,timeout=2) as con:
         stamps = con.execute("""SELECT MAX(CASE WHEN date(fetch_ts)<=? THEN fetch_ts END),
-            MAX(CASE WHEN date(fetch_ts)>? THEN fetch_ts END)
-            FROM options WHERE symbol=? AND expiration=?""",(day,day,symbol,expiry)).fetchone()
+            MAX(CASE WHEN date(fetch_ts)>? AND datetime(fetch_ts)<=datetime(?) THEN fetch_ts END)
+            FROM options WHERE symbol=? AND expiration=?""",(day,day,asof,symbol,expiry)).fetchone()
         maps=[]
         for stamp in stamps:
             values = con.execute("""SELECT strike,type,oi FROM options

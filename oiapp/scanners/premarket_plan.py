@@ -333,7 +333,16 @@ def _instrument_context(con, symbol, target_date):
     })
     from ..services.forward_flow_archive import prior as prior_forward
     forward = prior_forward(con,symbol,target_date)
+    from ..services.delta_flow_gex_archive import latest as prior_gamma
+    gamma = prior_gamma(con,symbol,target_date,target_date,prior=True)
+    if forward:
+        from ..services.next_session_flow import enrich_oi
+        try:
+            forward["oi_evidence"] = enrich_oi(DB_PATH,symbol,target_date,forward["day"],forward.get("strikes",[]))
+        except Exception:
+            forward["oi_evidence"] = {"note":"OI comparison unavailable"}
     return {
+        "prior_forward_gamma": gamma,
         "forward_flow": forward,
         "ticker": symbol,
         "spot": _round(spot),
@@ -444,6 +453,20 @@ def _plan_markdown(payload):
         f=x.get("forward_flow") or {}
         q=f.get("summary") or {}
         lines.append(f"- **{x.get('ticker')}**: {q.get('read','not collected')}; net delta {_fmt(q.get('net_delta'))}; classified volume coverage {_fmt(q.get('coverage'))} (fraction); source session {f.get('day','not provided')}.")
+    lines.append("")
+    lines.append("## 6b. Prior forward gamma and subsequent OI evidence")
+    for x in items:
+        g=x.get("prior_forward_gamma") or {}
+        f=x.get("forward_flow") or {}
+        evidence=f.get("oi_evidence") or {}
+        lines.append(f"- **{x.get('ticker')}**: gamma snapshot {g.get('captured_at','not collected')}; net GEX {_fmt(g.get('net_gex'))}; flip {_fmt(g.get('gamma_flip'))}; quality {g.get('gex_quality','unknown')}.")
+        for side, walls in (g.get("walls") or {}).items():
+            for wall in walls:
+                lines.append(f"  - {side} gamma strike {_fmt(wall.get('strike'))}: {_fmt(wall.get(side))} dollars per 1% move.")
+        lines.append(f"  - OI comparison: {evidence.get('baseline_fetch','unavailable')} to {evidence.get('later_fetch','unavailable')}; {evidence.get('note','not available')}.")
+        ranked=sorted((r for r in f.get("strikes",[]) if r.get("oi_change") is not None),key=lambda r:abs(r["oi_change"]),reverse=True)[:4]
+        for r in ranked:
+            lines.append(f"  - {r['kind']} {r['strike']}: OI change {r['oi_change']}; observed signed delta {_fmt(r.get('delta'))}.")
     lines.append("")
     lines.append("## 7. Scenarios")
     for i in range(1, 4):

@@ -245,7 +245,11 @@ def _run_premarket_context_plan(app) -> None:
 def _scheduler_loop(app) -> None:
     from .job_registry import register_job, is_enabled, get_schedule, mark_run, mark_start, mark_finished, log_run_start, log_run_finish
 
+    from .forward_positioning_schedule import start_daily as start_forward_positioning
     job_defs: Tuple[Tuple[str, str, str, Callable[[], None], Dict, Optional[Sequence[int]]], ...] = (
+        ('forward_positioning_open', 'Forward positioning collection',
+         'Starts SPY QQQ IWM 0DTE and next-session collectors at 09:30 ET; opt-in via Scheduler Hub.',
+         start_forward_positioning, {"times":["09:30"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
         ('morning_data_pipeline', 'Morning data pipeline',
          'Runs in order: futures OI -> watchlist price/volume/options OI -> '
          'scanner daily price refresh -> scanner intraday price refresh -> '
