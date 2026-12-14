@@ -18,7 +18,8 @@ from ..services.market_data_access import connection, history
 
 @tct_bp.route("/")
 def page():
-    return render_template("tct_scanner.html")
+    from flask import redirect, url_for
+    return redirect(url_for("mrt.momentum_page"))
 
 @tct_bp.route("/api/watchlists")
 def watchlists():

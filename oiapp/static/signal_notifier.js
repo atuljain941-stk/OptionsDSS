@@ -222,7 +222,7 @@ function renderSources() {
           <input type="checkbox" class="sn-select-cb" data-id="${s.id}" ${state.selectedSourceIds.has(s.id) ? 'checked' : ''} title="Select for bulk enable/disable" />
           <label class="sn-switch"><input type="checkbox" data-action="toggle" data-id="${s.id}" ${s.enabled ? 'checked' : ''}><span class="sn-slider"></span></label>
           ${esc(s.label)}
-          <span class="sn-kind-tag">${esc(KIND_LABELS[s.kind] || s.kind)}</span>
+          <span class="sn-kind-tag">${esc((s.kind==='mrt_scanner' ? (s.query_text||'').includes('"momentum"')?'Momentum Scanner':'MRT Scanner' : KIND_LABELS[s.kind]) || s.kind)}</span>
         </div>
         <div class="sn-source-actions">
           <button class="sn-btn sm" data-action="dry-run" data-id="${s.id}">🧪 Test</button>
@@ -400,6 +400,7 @@ function closeAlertDetail() {
 
 function setKindPanel(kind) {
   state.editingKind = kind;
+  if (!state.editingSourceId && ['mrt_scanner','momentum_ui'].includes(kind)) $('sn-f-enabled').checked=false;
   document.querySelectorAll('.sn-kind-tab').forEach(el => el.classList.toggle('active', el.dataset.kind === kind));
   document.querySelectorAll('.sn-kind-panel').forEach(el => { el.style.display = el.id === `sn-kind-${kind}` ? '' : 'none'; });
 }
@@ -463,7 +464,14 @@ function openSourceModal(source = null) {
   $('sn-f-sp-min-oi').value = source?.min_total_oi ?? 50000;
   $('sn-f-sp-min-volume').value = source?.min_avg_daily_volume ?? 1000000;
 
-  const kind = source?.kind || 'trade_scanner';
+  let cfg={};
+  if(source?.kind==='mrt_scanner'){try{cfg=JSON.parse(source.query_text||'{}')}catch(e){showModalError('Invalid saved scanner configuration');}}
+  for(const k of ['mrt_scanner','momentum_ui']){
+    $('sn-'+k+'-watchlist').innerHTML=watchlistOptionsHtml(source?.watchlist_id||'');
+    const defaults={min_total_oi:5000,target_dte:30,sr_proximity:.5,exclude_earnings:1,earnings_days:30,pop:65,rr:1,min_score:65,rsi:k==='momentum_ui'?10:20,gap:k==='momentum_ui'?.75:1.5,stretch:1.5,stretch_filters:['rsi','close','gap'],stretch_logic:'any',setups:['breakout','retest','trend','gap','candle'],trend_indicators:['rsi','gap','pullback']};
+    $('sn-'+k+'-config').value=JSON.stringify({...defaults,...cfg,mode:k==='momentum_ui'?'momentum':'mrt'},null,2);
+  }
+  const kind = source?.kind==='mrt_scanner'&&cfg.mode==='momentum'?'momentum_ui':source?.kind || 'trade_scanner';
   setKindPanel(kind);
   $('sn-modal-backdrop').style.display = 'flex';
 }
@@ -520,6 +528,14 @@ function buildSourcePayload() {
     payload.min_total_oi = Math.max(0, parseInt($('sn-f-sp-min-oi').value || '50000', 10) || 50000);
     payload.min_avg_daily_volume = Math.max(0, parseFloat($('sn-f-sp-min-volume').value || '1000000') || 1000000);
     if (!payload.label) payload.label = 'Swing Positioning Scanner';
+  }
+  if(['mrt_scanner','momentum_ui'].includes(kind)){
+    const cfg=JSON.parse($('sn-'+kind+'-config').value);
+    payload.kind='mrt_scanner';
+    payload.watchlist_id=$('sn-'+kind+'-watchlist').value;
+    if(!payload.watchlist_id)throw Error('Select a watchlist');
+    payload.query_text=JSON.stringify({...cfg,mode:kind==='momentum_ui'?'momentum':'mrt',watchlist:payload.watchlist_id,validate_live:false});
+    if(!payload.label)payload.label=kind==='momentum_ui'?'Momentum Scanner':'MRT Scanner';
   }
   return payload;
 }

@@ -1960,8 +1960,9 @@ def _run_mrt_source(source, dry_run):
             if duplicate: continue
         windows=row.get("historical_positioning",{}).get("windows",{})
         w=windows.get("event") or windows.get("5",{})
-        mode="Momentum" if config.get("mode")=="momentum" else "MRT"
+        mode="Momentum" if config.get("mode")=="momentum" or row.get("trade_class")=="continuation" else "MRT"
         msg=(f'{mode} {symbol} | {t["strategy"]} {legs} | {expiry}\n'
+             + (f'Continuation from {row.get("original_mrt_bias")} MRT\n' if row.get("trade_class")=="continuation" else '') +
              f'Credit {t["credit"]:.2f} | POP {t["pop"]:.0%} | R/R {t["rr"]:.2f}\n'
              f'RSI diff {row["rsidiff90"]:.1f} | Stretch {row["stretch"]:.1f} ATR\n'
              f'OI: support { (w.get("support") or {}).get("state")}, opposite {(w.get("opposite") or {}).get("state")} | Score {row["confluence"]["score"]}\n'

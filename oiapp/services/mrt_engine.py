@@ -67,3 +67,31 @@ def verticals(universe, bias, spot, stop, years, min_pop=.65,min_rr=1,min_oi=50,
                 max_profit=credit*100,max_loss=(width-credit)*100,rr=rr,pop=pop,breakeven=be,quote_date=universe["date"],
                 note="Saved bid/ask natural credit; model expiration POP, reprice before entry"))
     return sorted(results,key=lambda r:(r["rr"],r["pop"]),reverse=True)[:5]
+
+
+def recovery_triggers(df, weekly, t, config):
+    """Additional independent MRT hypotheses; S/R and positioning remain downstream gates."""
+    from ..scanners.scanner_builder import _ema,_rsi,_atr_series
+    selected=config.get("recovery_filters",[])
+    look=int(config.get("recovery_lookback",10))
+    if not 5<=look<=30:raise ValueError("Recovery lookback must be 5-30")
+    hits={}
+    def add(name,sign):
+        hits[name]="bullish" if sign==1 else "bearish"
+    c=df.Close.astype(float); e=_ema(c,13); f=_ema(c,50)
+    a=_atr_series(df.High.astype(float),df.Low.astype(float),c,14)
+    r=_rsi(c,14); d=r-_ema(r,90)
+    for sign in (1,-1):
+        exhausted=bool((sign*((c-e)/a).iloc[-look:]<=-float(config.get("stretch",1.5))).any() or (sign*d.iloc[-look:]<=-float(config.get("rsi",20))).any())
+        improving=sign*(d.iloc[-1]-d.iloc[-4])>0
+        if "recent" in selected and exhausted:add("recent",sign)
+        if "recovery" in selected and exhausted and improving and sign*(c.iloc[-1]-c.iloc[-4])>0:add("recovery",sign)
+        if "base" in selected and sign*t["ema_gap"]<=-float(config.get("gap",1.5)) and (df.High.iloc[-look:].max()-df.Low.iloc[-look:].min())<=3*a.iloc[-1] and improving:add("base",sign)
+    if weekly is not None and len(weekly)>=100:
+        wc=weekly.Close.astype(float); wa=_atr_series(weekly.High.astype(float),weekly.Low.astype(float),wc,14)
+        wr=_rsi(wc,14); wd=wr-_ema(wr,90)
+        wx=(wc-_ema(wc,13))/wa
+        for sign in (1,-1):
+            if "weekly_stretch" in selected and sign*wx.iloc[-1]<=-float(config.get("weekly_stretch",1)):add("weekly_stretch",sign)
+            if "weekly_rsi" in selected and len(weekly)>=515 and sign*wd.iloc[-1]<=-float(config.get("weekly_rsi",15)):add("weekly_rsi",sign)
+    return hits
