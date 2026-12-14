@@ -341,7 +341,16 @@ def _instrument_context(con, symbol, target_date):
             forward["oi_evidence"] = enrich_oi(DB_PATH,symbol,target_date,forward["day"],forward.get("strikes",[]))
         except Exception:
             forward["oi_evidence"] = {"note":"OI comparison unavailable"}
+    from ..services.premarket_positioning import combined
+    from zoneinfo import ZoneInfo
+    cutoff=datetime.fromisoformat(target_date+"T09:30:00").replace(tzinfo=ZoneInfo("America/New_York"))
+    asof=min(cutoff,datetime.now(ZoneInfo("America/New_York"))).isoformat()
+    try:
+        positioning=combined(con,symbol,target_date,forward,spot,prev_close,asof)
+    except Exception:
+        positioning={"bias":"unknown","note":"Positioning evidence unavailable"}
     return {
+        "positioning_assessment": positioning,
         "prior_forward_gamma": gamma,
         "forward_flow": forward,
         "ticker": symbol,
@@ -468,6 +477,26 @@ def _plan_markdown(payload):
         for r in ranked:
             lines.append(f"  - {r['kind']} {r['strike']}: OI change {r['oi_change']}; observed signed delta {_fmt(r.get('delta'))}.")
     lines.append("")
+    lines.append("## 6c. Expected direction and conditional opening plan")
+    for x in items:
+        p=x.get("positioning_assessment") or {}
+        lines.append(f"- **{x['ticker']}**: {p.get('bias','unknown')}; {p.get('confidence','insufficient evidence')}; prior flow {_fmt(p.get('net'))}; coverage {_fmt(p.get('coverage'))}.")
+        lines.append(f"  - {p.get('note','No qualified evidence')}")
+        for r in p.get("findings",[])[:5]:
+            lines.append(f"  - {r['kind']} {r['strike']}: OI change {r['change']}; retention {_fmt(r['retention'])}; {r['hypothesis']} (publication interval unverified).")
+        levels=x.get("levels") or {}
+        lines.append(f"  - Bullish scenario: reclaim and hold prior high {_fmt(levels.get('prior_day_high'))} with positive live flow; bearish scenario: break prior low {_fmt(levels.get('prior_day_low'))} with negative live flow. Otherwise wait.")
+        w=p.get("weekly") or {}
+        lines.append(f"  - Weekly: {w.get('bias','unknown')}; {p.get('weekly_alignment','unavailable')}.")
+        for horizon,assessment in (("Next session",p),("Weekly",w)):
+            for r in assessment.get("findings",[])[:3]:
+                stress=r.get("stress") or {}
+                if stress:
+                    lines.append(f"  - {horizon} {r['kind']} {r['strike']}: premium change {_fmt(stress.get('premium_change_pct'))}%; residual {_fmt(stress.get('residual'))}; {stress.get('read')}.")
+            for roll in assessment.get("rolls",[])[:2]:
+                lines.append(f"  - {horizon}: {roll['hypothesis']} {roll['kind']} {roll['from']} to {roll['to']}; unlinked trades, timing unverified.")
+        lines.append("  - Likelihood: not calibrated; no numerical probability.")
+    lines.append("")
     lines.append("## 7. Scenarios")
     for i in range(1, 4):
         lines += [f"### Scenario {i}", "- Setup condition: ", "- Trigger to act: ", "- Invalidation level: ", "- Target zone: ", ""]
@@ -580,6 +609,8 @@ def _save_payload(payload):
     con = _connect()
     try:
         _ensure_plan_tables(con)
+        from ..services.premarket_positioning import save_and_grade
+        save_and_grade(con,payload,now)
         con.execute(
             "INSERT INTO premarket_plans(plan_date,payload_json,markdown,telegram_status,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?) ON CONFLICT(plan_date) DO UPDATE SET payload_json=excluded.payload_json, "
