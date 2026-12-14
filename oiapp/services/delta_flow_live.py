@@ -153,13 +153,24 @@ async def collect(symbol, width, state):
             await stream.subscribe(TimeAndSale, list(meta)+[symbol])
             with LOCK:
                 state["status"] = "collecting"
+            greek_received = {}
+            greek_recovery = {}
             async def greek_loop():
                 while True:
                     g = await stream.get_event(Greeks)
                     with LOCK:
                         state["diagnostics"]["greeks"] = state["diagnostics"].get("greeks",0)+1
                         state["diagnostics"]["greek_fields"] = sorted(getattr(type(g),"model_fields",{}))
+                    received = time.time()
                     t = stamp(g)
+                    if g.event_symbol in meta:
+                        greek_received[g.event_symbol] = received
+                        with LOCK:
+                            detail = state['diagnostics'].setdefault('greek_contracts', {}).setdefault(g.event_symbol, {'updates':0})
+                            detail['updates'] += 1
+                            detail['last_received'] = received
+                            detail['event_age_seconds'] = round(received-t, 2) if t else None
+                            detail['valid_delta'] = number(g.delta) is not None
                     if not t or t < 946684800:
                         with LOCK:
                             state["diagnostics"]["greek_receipt_timestamp"] = state["diagnostics"].get("greek_receipt_timestamp",0)+1
@@ -226,6 +237,12 @@ async def collect(symbol, width, state):
                     if not g or not spot_sample:
                         with LOCK:
                             reason = "missing_or_stale_greeks" if not g else "missing_or_stale_spot"
+                            if not g:
+                                samples = greeks.get(name, ())
+                                detail = state['diagnostics'].setdefault('greek_contracts', {}).setdefault(name, {'updates':0})
+                                detail['rejected'] = detail.get('rejected',0)+1
+                                cause = 'no_valid_sample' if not samples else 'future_only' if all(v[0]>t for v in samples) else 'stale_sample'
+                                state['diagnostics'][cause] = state['diagnostics'].get(cause,0)+1
                             state["diagnostics"][reason] = state["diagnostics"].get(reason,0)+1
                             state["missing"] += 1
                             strike_update(state["strike_rows"], name, strike, kind, e.size)
@@ -254,6 +271,18 @@ async def collect(symbol, width, state):
                     done, _ = await asyncio.wait(tasks, timeout=2, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
                         task.result()
+                    clock = time.time()
+                    stale_names = [name for name in meta if clock-greek_received.get(name,state['activation'])>120 and clock-greek_recovery.get(name,0)>180]
+                    if stale_names:
+                        for name in stale_names:
+                            greek_recovery[name] = clock
+                        with LOCK:
+                            state['diagnostics']['greek_recovery_requests'] = state['diagnostics'].get('greek_recovery_requests',0)+len(stale_names)
+                        await stream.unsubscribe(Greeks, stale_names)
+                        await stream.subscribe(Greeks, stale_names)
+                    with LOCK:
+                        state['diagnostics']['contracts_with_valid_greeks'] = sum(bool(greeks.get(name)) for name in meta)
+                        state['diagnostics']['contracts_without_recent_updates'] = sum(clock-greek_received.get(name,0)>120 for name in meta)
                     now = datetime.now(ET)
                     if now.date().isoformat() != state["day"] or now.hour*60+now.minute >= 960:
                         break
