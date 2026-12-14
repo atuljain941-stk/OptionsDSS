@@ -207,7 +207,7 @@ def stop():
 
 def snapshot(symbol, interval, mode="today", selection="next"):
     with LOCK:
-        s = STATE.get((symbol,mode))
+        s = STATE.get((symbol, mode, selection if mode == "next" else "today"))
         if not s:
             return {"status":"not_started", "rows":[], "coverage":"No collection"}
         result = {k:v for k,v in s.items() if k not in ("bars","strike_rows","gamma_bars")}
