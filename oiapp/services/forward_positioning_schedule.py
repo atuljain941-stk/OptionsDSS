@@ -19,7 +19,7 @@ def start_daily():
                 flow.start(symbol,10,mode,570,selection)
             except Exception as exc:
                 errors.append(f"{symbol}/{selection}: {exc}")
-    for selection in ("weekly","2"):
+    for selection in ("weekly",):
         expiry=resolve_expiry(now.date(),selection)
         if expiry in expiries:
             continue
