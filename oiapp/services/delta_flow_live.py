@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from datetime import datetime
-from collections import defaultdict
+from collections import defaultdict, deque
 from .delta_flow import ET, number, classify, signed_delta, ema
 from .tastytrade_feed import feed
 from .delta_flow_history import analytics
@@ -147,7 +147,7 @@ async def collect(symbol, width, state):
             raise ValueError("No eligible target-expiry contracts with verified multiplier")
         with LOCK:
             state["contracts"] = len(meta)
-        greeks, underlying, seen = {}, None, set()
+        greeks, underlying, seen = defaultdict(lambda: deque(maxlen=256)), deque(maxlen=2048), set()
         async with DXLinkStreamer(session) as stream:
             await stream.subscribe(Greeks, list(meta))
             await stream.subscribe(TimeAndSale, list(meta)+[symbol])
@@ -160,10 +160,12 @@ async def collect(symbol, width, state):
                         state["diagnostics"]["greeks"] = state["diagnostics"].get("greeks",0)+1
                         state["diagnostics"]["greek_fields"] = sorted(getattr(type(g),"model_fields",{}))
                     t = stamp(g)
-                    if t and g.event_symbol in meta:
-                        old = greeks.get(g.event_symbol)
-                        if old is None or t >= old[0]:
-                            greeks[g.event_symbol] = (t, number(g.delta), number(g.gamma))
+                    if not t or t < 946684800:
+                        with LOCK:
+                            state["diagnostics"]["greek_receipt_timestamp"] = state["diagnostics"].get("greek_receipt_timestamp",0)+1
+                        t = time.time()
+                    if g.event_symbol in meta and number(g.delta) is not None:
+                        greeks[g.event_symbol].append((t, number(g.delta), number(g.gamma)))
             async def tape_loop():
                 nonlocal underlying
                 while True:
@@ -191,8 +193,8 @@ async def collect(symbol, width, state):
                         continue
                     p = number(e.price)
                     if name == symbol:
-                        if p and (underlying is None or t >= underlying[0]):
-                            underlying = (t, p)
+                        if p:
+                            underlying.append((t, p))
                             with LOCK:
                                 state["diagnostics"]["underlying_ticks"] = state["diagnostics"].get("underlying_ticks",0)+1
                             with LOCK:
@@ -217,18 +219,24 @@ async def collect(symbol, width, state):
                         with LOCK:
                             strike_update(state["strike_rows"], name, strike, kind, e.size)
                         continue
-                    g = greeks.get(name)
-                    if not g or not underlying or not 0 <= t-g[0] <= 10 or not 0 <= t-underlying[0] <= 10:
+                    g = max((v for v in greeks.get(name, ()) if 0 <= t-v[0] <= 120), default=None, key=lambda v:v[0])
+                    spot_sample = max((v for v in underlying if 0 <= t-v[0] <= 15), default=None, key=lambda v:v[0])
+                    if not g or not spot_sample:
                         with LOCK:
+                            reason = "missing_or_stale_greeks" if not g else "missing_or_stale_spot"
+                            state["diagnostics"][reason] = state["diagnostics"].get(reason,0)+1
                             state["missing"] += 1
                             strike_update(state["strike_rows"], name, strike, kind, e.size)
                         continue
                     side, method = classify(getattr(e, "aggressor_side", None), p,
                                             getattr(e, "bid_price", None), getattr(e, "ask_price", None))
-                    value = signed_delta(side, e.size, multiplier, g[1], underlying[1], kind)
-                    gamma = gamma_notional(side, e.size, multiplier, g[2], underlying[1])
+                    value = signed_delta(side, e.size, multiplier, g[1], spot_sample[1], kind)
+                    gamma = gamma_notional(side, e.size, multiplier, g[2], spot_sample[1])
                     with LOCK:
                         strike_update(state["strike_rows"], name, strike, kind, e.size, side, value, gamma)
+                    with LOCK:
+                        reason = 'classified_'+method if value is not None else 'rejected_'+method
+                        state['diagnostics'][reason] = state['diagnostics'].get(reason,0)+1
                     if value is not None:
                         with LOCK:
                             state["classified"] += 1
