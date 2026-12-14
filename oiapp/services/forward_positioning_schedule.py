@@ -72,6 +72,7 @@ def infer(frame):
     qualified=coverage>=.7 and not frame.get("stale") and not frame.get("gap") and not frame.get("corrections") and gross>0
     for row in rows:
         row["positioning_inference"]=strike_inference(row)
+        row["aggressor_bias"]=("bullish" if row["delta"]>0 else "bearish" if row["delta"]<0 else "mixed") if row in eligible else "unknown"
     return {"bias":("bullish" if net/gross>.15 else "bearish" if net/gross<-.15 else "mixed") if qualified else "insufficient evidence",
             "net":net if eligible else None,"coverage":coverage,
             "existing_oi":sum(r["oi"] for r in eligible if r.get("oi") is not None) if any(r.get("oi") is not None for r in eligible) else None,
@@ -104,4 +105,22 @@ def history(limit=200):
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='forward_recommendation_snapshots'").fetchone():
             return []
         rows=con.execute("SELECT day,symbol,mode,captured,payload FROM forward_recommendation_snapshots ORDER BY captured DESC LIMIT ?",(limit,)).fetchall()
-    return [{"day":day,"symbol":symbol,"mode":mode,"captured":captured,"expiry":f.get("expiry"),"direction":f.get("forward_direction"),"opportunity":f.get("opportunity")} for day,symbol,mode,captured,payload in rows for f in [json.loads(payload)]]
+    return [{"grade":grade(f,day,symbol,captured),"day":day,"symbol":symbol,"mode":mode,"captured":captured,"expiry":f.get("expiry"),"direction":f.get("forward_direction"),"opportunity":f.get("opportunity")} for day,symbol,mode,captured,payload in rows for f in [json.loads(payload)]]
+
+
+def grade(frame,day,symbol,captured):
+    """Daily close outcome, never a simulated option trade."""
+    import sqlite3
+    from ..config import DB_PATH
+    direction=(frame.get("forward_direction") or {}).get("bias")
+    expiry=frame.get("expiry")
+    if direction not in ("bullish","bearish") or not expiry or expiry<=day:
+        return {"status":"not applicable"}
+    prices=[r["price"] for r in frame.get("rows",[]) if r.get("price") is not None and datetime.fromisoformat(r["time"]).timestamp()+120<=datetime.fromisoformat(captured).timestamp()]
+    if not prices or prices[-1]<=0:return {"status":"missing reference"}
+    today=datetime.now(ET).date().isoformat()
+    with sqlite3.connect(DB_PATH,timeout=2) as con:
+        rows=con.execute("SELECT date,close FROM price_cache WHERE symbol=? AND date>? AND date<=? AND date<? ORDER BY date",(symbol,day,expiry,today)).fetchall()
+    sign=1 if direction=="bullish" else -1
+    outcomes=[{"day":d,"return_pct":sign*(p/prices[-1]-1)*100} for d,p in rows if p is not None]
+    return {"status":"observed" if outcomes else "pending","outcomes":outcomes,"reference":prices[-1]}
