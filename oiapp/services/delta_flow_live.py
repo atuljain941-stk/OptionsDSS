@@ -59,8 +59,21 @@ async def supervise(key, symbol, width, state):
             except Exception:
                 with LOCK:
                     state["persistence_error"] = "Checkpoint write failed"
+    async def gamma_snapshots():
+        from .delta_flow_gex_archive import capture
+        while True:
+            try:
+                snapshot = await asyncio.to_thread(capture, DB_PATH, symbol, state['expiry'], state['day'])
+                with LOCK:
+                    state['gex_snapshot'] = snapshot
+                    state.pop('gex_error',None)
+            except Exception as exc:
+                with LOCK:
+                    state['gex_error'] = type(exc).__name__ + ': gamma snapshot unavailable'
+            await asyncio.sleep(120)
     seen = set()
     writer = asyncio.create_task(persist())
+    gamma_writer = asyncio.create_task(gamma_snapshots())
     try:
         for attempt in range(6):
             await collect(symbol, width, state, seen)
@@ -76,7 +89,8 @@ async def supervise(key, symbol, width, state):
                 state.update(status="connecting", error=None, activation=time.time())
     finally:
         writer.cancel()
-        await asyncio.gather(writer, return_exceptions=True)
+        gamma_writer.cancel()
+        await asyncio.gather(writer, gamma_writer, return_exceptions=True)
         with LOCK:
             if state["status"] in ("connecting", "reconnecting", "collecting"):
                 state["status"] = "stopped"
