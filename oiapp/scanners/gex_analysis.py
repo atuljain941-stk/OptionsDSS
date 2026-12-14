@@ -360,3 +360,9 @@ def delta_flow_api():
         return jsonify(result)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+@gex_analysis_bp.route("/api/delta-opportunity-history")
+def delta_opportunity_history():
+    from ..services.delta_opportunity import history
+    return jsonify(history(DB_PATH, 200))
