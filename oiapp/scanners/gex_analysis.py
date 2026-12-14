@@ -343,6 +343,12 @@ def delta_flow_api():
             if action == "start":
                 if not flow.start(symbol, width, mode, window, selection):
                     return jsonify({"error": "A collector is already active; stop it first"}), 409
+            elif action == "start_all":
+                for target in ("SPY", "QQQ", "IWM"):
+                    flow.start(target, width, mode, window, selection)
+            elif action == "stop_all":
+                for target in ("SPY", "QQQ", "IWM"):
+                    flow.stop(target, mode, selection)
             elif action == "stop":
                 flow.stop(symbol, mode, selection)
             else:

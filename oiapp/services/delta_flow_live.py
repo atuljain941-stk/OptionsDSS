@@ -213,6 +213,8 @@ async def collect(symbol, width, state):
                     seen.add(key)
                     with LOCK:
                         state["seen"] += 1
+                        quality = state.setdefault("minute_quality", {}).setdefault(str(int(t//60)*60), [0,0])
+                        quality[0] += 1
                         state["last"] = time.time()
                     kind, multiplier, strike = meta[name]
                     if getattr(e, "spread_leg", None) is not False:
@@ -240,6 +242,7 @@ async def collect(symbol, width, state):
                     if value is not None:
                         with LOCK:
                             state["classified"] += 1
+                            quality[1] += 1
                             bar = state["bars"].setdefault(int(t//60)*60, [None,0.,0.])
                             bar[1 if kind == "call" else 2] += value
                             if gamma is not None:
@@ -332,5 +335,7 @@ def snapshot(symbol, interval, mode="today", selection="next"):
         mc += dc
         mp += dp
         minute_rows.append({'time':datetime.fromtimestamp(t, ET).isoformat(), 'price':p, 'call':mc if result['classified'] else None, 'put':mp if result['classified'] else None})
+    from .delta_flow_signals import assess
+    result["assessment"] = assess(rows, interval, result)
     result.update(analytics(minute_rows, result['classified']/max(1,result['seen']), result['stale'] or bool(result['corrections']) or bool(result.get('gap'))))
     return result
