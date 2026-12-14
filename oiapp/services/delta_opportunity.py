@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime
 from .delta_flow import ET
 
-VERSION="opportunity-v2"
+VERSION="opportunity-v3"
 
 
 def effectiveness(snapshot):
@@ -19,6 +19,11 @@ def effectiveness(snapshot):
 
 
 def decision(snapshot):
+    from .delta_setup_candidates import features, candidates
+    now=datetime.now(ET).timestamp()
+    interval=snapshot.get("interval",2)
+    f=features(snapshot,now,interval)
+    setups=candidates(snapshot,now,interval)
     a=snapshot.get("assessment") or {}
     levels={v["label"]:v["price"] for v in a.get("levels",[])}
     direction=a.get("direction")
@@ -32,7 +37,7 @@ def decision(snapshot):
     return {"status":status,"setup":a.get("status","Waiting for data"),"direction":direction,
             "entry":entry,"stop":stop,"target":target,"rr":rr,"bar":a.get("time"),
             "reason": "Completed structure and flow aligned" if ready else "Await qualified structure, flow and at least 1R room" if direction else a.get("status","Waiting for data"),
-            "version":VERSION,"effectiveness":effectiveness(snapshot),"forward":snapshot.get("forward_comparison")}
+            "version":VERSION,"candidates":setups,"effectiveness":{k:v for k,v in f.items() if k!="rows"} or effectiveness(snapshot),"forward":snapshot.get("forward_comparison")}
 
 
 def record(path,symbol,snapshot,now=None):
@@ -47,6 +52,27 @@ def record(path,symbol,snapshot,now=None):
             symbol TEXT, day TEXT, expiry TEXT, version TEXT, bar TEXT, status TEXT,
             captured REAL, payload TEXT NOT NULL, outcome TEXT,
             PRIMARY KEY(symbol,day,expiry,version,bar,status))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS delta_setup_trials (
+            symbol TEXT, day TEXT, expiry TEXT, version TEXT, bar TEXT, setup TEXT,
+            captured REAL, payload TEXT NOT NULL, outcome TEXT,
+            PRIMARY KEY(symbol,day,expiry,version,bar,setup))""")
+        for candidate in d["candidates"]:
+            con.execute("INSERT OR IGNORE INTO delta_setup_trials VALUES(?,?,?,?,?,?,?,?,NULL)",
+                        (symbol,day,expiry,VERSION,candidate["bar"],candidate["setup"],now,json.dumps(candidate,allow_nan=False)))
+        trials=con.execute("SELECT rowid,captured,payload FROM delta_setup_trials WHERE symbol=? AND day=? AND expiry=? AND outcome IS NULL",(symbol,day,expiry)).fetchall()
+        for rowid,captured,payload in trials:
+            if now<captured+1800:continue
+            c=json.loads(payload)
+            points=sorted((datetime.fromisoformat(r["time"]).timestamp()+120,r["price"]) for r in snapshot.get("rows",[]) if r.get("price") is not None and captured<datetime.fromisoformat(r["time"]).timestamp()+120<=captured+1800)
+            if len(points)<14 or any(b[0]-a[0]!=120 for a,b in zip(points,points[1:])):continue
+            sign=1 if c["direction"]=="bullish" else -1
+            risk=abs(c["entry"]-c["stop"])
+            result="horizon"
+            value=sign*(points[-1][1]-c["entry"])/risk
+            for _,p in points:
+                if sign*(p-c["stop"])<=0:result="stop";value=sign*(p-c["entry"])/risk;break
+                if sign*(p-c["target"])>=0:result="target";value=sign*(p-c["entry"])/risk;break
+            con.execute("UPDATE delta_setup_trials SET outcome=? WHERE rowid=?",(json.dumps({"result":result,"close_r":value}),rowid))
         if d["bar"]:
             con.execute("""INSERT OR IGNORE INTO delta_opportunity_journal VALUES(?,?,?,?,?,?,?,?,NULL)""",
                         (symbol,day,expiry,VERSION,d["bar"],d["status"],now,json.dumps({"decision":d,"snapshot":snapshot},allow_nan=False)))
@@ -98,4 +124,19 @@ def history(path,limit=100):
         g["target"]+=o.get("result")=="target_close"
         g["stop"]+=o.get("result")=="stop_close"
         g["other"]+=o.get("result") not in ("target_close","stop_close")
-    return {"rows":result,"summary":list(groups.values())}
+    return {"rows":result,"summary":list(groups.values()),"comparison":comparison(path)}
+
+
+def comparison(path):
+    with sqlite3.connect(path,timeout=3) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='delta_setup_trials'").fetchone():return []
+        rows=con.execute("SELECT payload,outcome FROM delta_setup_trials WHERE outcome IS NOT NULL").fetchall()
+    groups={}
+    for payload,outcome in rows:
+        c=json.loads(payload);o=json.loads(outcome)
+        if not c["price_baseline"]:continue
+        for name,passed in (("Price only",True),("Price + flow",c["flow_pass"]),("Price + GEX",c["gamma_pass"]),("Price + flow + GEX",c["flow_pass"] and c["gamma_pass"])):
+            if not passed:continue
+            g=groups.setdefault(name,{"model":name,"samples":0,"targets":0,"sum_r":0.})
+            g["samples"]+=1;g["targets"]+=o["result"]=="target";g["sum_r"]+=o["close_r"]
+    return [dict(g,avg_r=g["sum_r"]/g["samples"]) for g in groups.values()]
