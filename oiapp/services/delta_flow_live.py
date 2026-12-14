@@ -3,6 +3,9 @@ DXLink queues. Reuses authenticated session and event loop; no startup work.
 Only observed, classified prints contribute; coverage starts at activation.
 """
 import asyncio
+import copy
+import json
+import sqlite3
 import threading
 import time
 from datetime import datetime
@@ -16,8 +19,70 @@ from .next_session_flow import resolve_expiry, gamma_notional, strike_update, su
 
 LOCK = threading.RLock()
 STATE = {}
-ACTIVE = None
+ACTIVE = {}
 SYMBOLS = {"SPY", "QQQ", "IWM", "SPX"}
+
+
+def checkpoint(key, state):
+    with LOCK:
+        payload = copy.deepcopy(state)
+    with sqlite3.connect(DB_PATH, timeout=3) as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS delta_flow_checkpoint (
+            symbol TEXT, mode TEXT, selection TEXT, day TEXT, payload TEXT NOT NULL,
+            PRIMARY KEY(symbol, mode, selection, day))""")
+        con.execute("""INSERT INTO delta_flow_checkpoint VALUES(?,?,?,?,?)
+            ON CONFLICT(symbol,mode,selection,day) DO UPDATE SET payload=excluded.payload""",
+            (*key, payload["day"], json.dumps(payload, allow_nan=False)))
+
+
+def restore(key, day):
+    with sqlite3.connect(DB_PATH, timeout=2) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='delta_flow_checkpoint'").fetchone():
+            return None
+        row = con.execute("SELECT payload FROM delta_flow_checkpoint WHERE symbol=? AND mode=? AND selection=? AND day=?", (*key, day)).fetchone()
+    if not row:
+        return None
+    state = json.loads(row[0])
+    for field in ("bars", "gamma_bars"):
+        state[field] = {int(k): v for k,v in state[field].items()}
+    state.update(status="stopped", gap=True)
+    return state
+
+
+async def supervise(key, symbol, width, state):
+    async def persist():
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await asyncio.to_thread(checkpoint, key, state)
+            except Exception:
+                with LOCK:
+                    state["persistence_error"] = "Checkpoint write failed"
+    writer = asyncio.create_task(persist())
+    try:
+        for attempt in range(6):
+            await collect(symbol, width, state)
+            now = datetime.now(ET)
+            if not state.get("error") or now.date().isoformat() != state["day"] or now.hour*60+now.minute >= 960:
+                break
+            if attempt == 5:
+                break
+            with LOCK:
+                state.update(status="reconnecting", gap=True, reconnect_attempt=attempt+1)
+            await asyncio.sleep(min(60, 2**(attempt+1)))
+            with LOCK:
+                state.update(status="connecting", error=None, activation=time.time())
+    finally:
+        writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+        with LOCK:
+            if state["status"] in ("connecting", "reconnecting", "collecting"):
+                state["status"] = "stopped"
+        try:
+            await asyncio.to_thread(checkpoint, key, state)
+        except Exception:
+            with LOCK:
+                state["persistence_error"] = "Final checkpoint write failed"
 
 
 def stamp(event):
@@ -26,10 +91,13 @@ def stamp(event):
 
 
 def start(symbol, width, mode='today', window=900, selection='next'):
-    global ACTIVE
+    key = (symbol, mode, selection if mode == 'next' else 'today')
     with LOCK:
-        if ACTIVE is not None and not ACTIVE.done():
-            return False
+        running = ACTIVE.get(key)
+        if running is not None and not running.done():
+            return True
+        if sum(not task.done() for task in ACTIVE.values()) >= 8:
+            raise ValueError('Collector capacity reached; stop an unused subscription')
         now = datetime.now(ET)
         if now.weekday() >= 5 or not (570 <= now.hour*60+now.minute < 960):
             raise ValueError("Collection is restricted to regular session hours ET.")
@@ -39,14 +107,14 @@ def start(symbol, width, mode='today', window=900, selection='next'):
         state = {"expiry":expiry, "mode":mode, "window":window, "strike_rows":{}, "gamma_bars":{}, "status": "connecting", "started": time.time(), "day": now.date().isoformat(),
                  "contracts": 0, "seen": 0, "classified": 0, "missing": 0,
                  "diagnostics":{}, "corrections": 0, "last": None, "bars": {}, "error": None}
-        previous = STATE.get((symbol,mode,selection if mode=="next" else "today"))
+        previous = STATE.get(key) or restore(key, state['day'])
         if previous and previous["day"] == state["day"] and previous["expiry"] == expiry and previous.get("width") == width and previous.get("window") == window:
             state = {**previous, "status":"connecting", "error":None, "gap":True}
         state["width"] = width
         state["activation"] = time.time()
         STATE[(symbol,mode,selection if mode=="next" else "today")] = state
         feed._ensure_loop()
-        ACTIVE = asyncio.run_coroutine_threadsafe(collect(symbol, width, state), feed._loop)
+        ACTIVE[key] = asyncio.run_coroutine_threadsafe(supervise(key, symbol, width, state), feed._loop)
         return True
 
 
@@ -199,17 +267,25 @@ async def collect(symbol, width, state):
                     state["archive_error"]="Forward snapshot write failed"
 
 
-def stop():
+def stop(symbol, mode='today', selection='next'):
+    key = (symbol, mode, selection if mode == 'next' else 'today')
     with LOCK:
-        if ACTIVE is not None and not ACTIVE.done():
-            ACTIVE.cancel()
+        task = ACTIVE.get(key)
+        if task is not None and not task.done():
+            task.cancel()
 
 
 def snapshot(symbol, interval, mode="today", selection="next"):
     with LOCK:
-        s = STATE.get((symbol,mode))
+        key = (symbol, mode, selection if mode == 'next' else 'today')
+        s = STATE.get(key)
+        if not s or s['day'] != datetime.now(ET).date().isoformat():
+            s = restore(key, datetime.now(ET).date().isoformat())
         if not s:
-            return {"status":"not_started", "rows":[], "coverage":"No collection"}
+            from .delta_flow_candles import overlay
+            result = {'status':'not_started', 'rows':[], 'coverage':'No collection'}
+            overlay(symbol, interval, result['rows'], result)
+            return result
         result = {k:v for k,v in s.items() if k not in ("bars","strike_rows","gamma_bars")}
         result["strikes"] = summarize(s["strike_rows"]) if mode=="next" else []
         if mode=="next":
