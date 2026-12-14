@@ -344,7 +344,7 @@ def delta_flow_api():
                 if not flow.start(symbol, width, mode, window, selection):
                     return jsonify({"error": "A collector is already active; stop it first"}), 409
             elif action == "stop":
-                flow.stop()
+                flow.stop(symbol, mode, selection)
             else:
                 raise ValueError("Unknown action")
         result = flow.snapshot(symbol, interval, mode, selection)
