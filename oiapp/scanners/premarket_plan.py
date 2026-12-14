@@ -341,12 +341,12 @@ def _instrument_context(con, symbol, target_date):
             forward["oi_evidence"] = enrich_oi(DB_PATH,symbol,target_date,forward["day"],forward.get("strikes",[]))
         except Exception:
             forward["oi_evidence"] = {"note":"OI comparison unavailable"}
-    from ..services.premarket_positioning import assess
+    from ..services.premarket_positioning import combined
     from zoneinfo import ZoneInfo
     cutoff=datetime.fromisoformat(target_date+"T09:30:00").replace(tzinfo=ZoneInfo("America/New_York"))
     asof=min(cutoff,datetime.now(ZoneInfo("America/New_York"))).isoformat()
     try:
-        positioning=assess(symbol,target_date,forward,spot,prev_close,asof)
+        positioning=combined(con,symbol,target_date,forward,spot,prev_close,asof)
     except Exception:
         positioning={"bias":"unknown","note":"Positioning evidence unavailable"}
     return {
@@ -486,6 +486,15 @@ def _plan_markdown(payload):
             lines.append(f"  - {r['kind']} {r['strike']}: OI change {r['change']}; retention {_fmt(r['retention'])}; {r['hypothesis']} (publication interval unverified).")
         levels=x.get("levels") or {}
         lines.append(f"  - Bullish scenario: reclaim and hold prior high {_fmt(levels.get('prior_day_high'))} with positive live flow; bearish scenario: break prior low {_fmt(levels.get('prior_day_low'))} with negative live flow. Otherwise wait.")
+        w=p.get("weekly") or {}
+        lines.append(f"  - Weekly: {w.get('bias','unknown')}; {p.get('weekly_alignment','unavailable')}.")
+        for horizon,assessment in (("Next session",p),("Weekly",w)):
+            for r in assessment.get("findings",[])[:3]:
+                stress=r.get("stress") or {}
+                if stress:
+                    lines.append(f"  - {horizon} {r['kind']} {r['strike']}: premium change {_fmt(stress.get('premium_change_pct'))}%; residual {_fmt(stress.get('residual'))}; {stress.get('read')}.")
+            for roll in assessment.get("rolls",[])[:2]:
+                lines.append(f"  - {horizon}: {roll['hypothesis']} {roll['kind']} {roll['from']} to {roll['to']}; unlinked trades, timing unverified.")
         lines.append("  - Likelihood: not calibrated; no numerical probability.")
     lines.append("")
     lines.append("## 7. Scenarios")
