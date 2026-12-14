@@ -27,11 +27,14 @@ def assess(rows, interval, state, now=None):
     total = sum(v[0] for v in counts)
     coverage = sum(v[1] for v in counts)/max(1,total)
     out["coverage"] = coverage
+    estimated = sum(state.get("minute_estimated",{}).get(str(t),0) for t in range(int(recent[0][0]),int(recent[-1][0]+step),60))
+    provider_coverage = max(0,sum(v[1] for v in counts)-estimated)/max(1,total)
+    out["provider_coverage"] = provider_coverage
     reason = ('Collector inactive' if state.get('status')!='collecting' else 'Stale option feed' if state.get('stale') else 'Trade corrections observed' if state.get('corrections') else 'No recent classified observations' if not total else 'Recent coverage below 70%' if coverage<.7 else None)
     if reason:
         out['status']=reason
         return out
-    complete = len(recent)==6 and all(v[0] for v in counts)
+    complete = provider_coverage >= .7 and len(recent)==6 and all(v[0] for v in counts)
     if len(recent)==3:
         a,e,f = [r for t,r in recent]
         b=c=d=a
