@@ -245,8 +245,11 @@ def _run_premarket_context_plan(app) -> None:
 def _scheduler_loop(app) -> None:
     from .job_registry import register_job, is_enabled, get_schedule, mark_run, mark_start, mark_finished, log_run_start, log_run_finish
 
-    from .forward_positioning_schedule import start_daily as start_forward_positioning
+    from .forward_positioning_schedule import start_daily as start_forward_positioning, archive_recommendations
     job_defs: Tuple[Tuple[str, str, str, Callable[[], None], Dict, Optional[Sequence[int]]], ...] = (
+        ('forward_positioning_archive', 'Forward positioning recommendation archive',
+         'Saves timestamped ETF flow, OI context and recommendation snapshots for historical review.',
+         archive_recommendations, {"times":["09:25","10:00","11:30","14:30","15:30","16:00"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
         ('forward_positioning_open', 'Forward positioning collection',
          'Starts SPY QQQ IWM 0DTE and next-session collectors at 09:30 ET; opt-in via Scheduler Hub.',
          start_forward_positioning, {"times":["09:30"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
