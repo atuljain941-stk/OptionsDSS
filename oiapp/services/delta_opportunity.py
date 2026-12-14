@@ -4,7 +4,18 @@ import sqlite3
 from datetime import datetime
 from .delta_flow import ET
 
-VERSION="opportunity-v1"
+VERSION="opportunity-v2"
+
+
+def effectiveness(snapshot):
+    rows=[r for r in snapshot.get("rows",[]) if r.get("price") is not None and r.get("imbalance") is not None]
+    if len(rows)<4:
+        return {"status":"Insufficient observations"}
+    rows=rows[-4:-1]
+    imbalance=sum(r["imbalance"] for r in rows)/len(rows)
+    move=(rows[-1]["price"]/rows[0]["price"]-1)*100
+    status="Mixed" if abs(imbalance)<15 else "Aligned" if move*imbalance>0 else "Opposed / possible absorption"
+    return {"status":status,"imbalance":imbalance,"price_change_pct":move}
 
 
 def decision(snapshot):
@@ -21,7 +32,7 @@ def decision(snapshot):
     return {"status":status,"setup":a.get("status","Waiting for data"),"direction":direction,
             "entry":entry,"stop":stop,"target":target,"rr":rr,"bar":a.get("time"),
             "reason": "Completed structure and flow aligned" if ready else "Await qualified structure, flow and at least 1R room" if direction else a.get("status","Waiting for data"),
-            "version":VERSION}
+            "version":VERSION,"effectiveness":effectiveness(snapshot),"forward":snapshot.get("forward_comparison")}
 
 
 def record(path,symbol,snapshot,now=None):
@@ -36,9 +47,10 @@ def record(path,symbol,snapshot,now=None):
             symbol TEXT, day TEXT, expiry TEXT, version TEXT, bar TEXT, status TEXT,
             captured REAL, payload TEXT NOT NULL, outcome TEXT,
             PRIMARY KEY(symbol,day,expiry,version,bar,status))""")
-        if d["bar"] and d["direction"]:
+        if d["bar"]:
             con.execute("""INSERT OR IGNORE INTO delta_opportunity_journal VALUES(?,?,?,?,?,?,?,?,NULL)""",
                         (symbol,day,expiry,VERSION,d["bar"],d["status"],now,json.dumps({"decision":d,"snapshot":snapshot},allow_nan=False)))
+        con.execute("UPDATE delta_opportunity_journal SET outcome=? WHERE status='No trade' AND outcome IS NULL AND symbol=? AND day=?", (json.dumps({"result":"not_applicable"}),symbol,day))
         pending=con.execute("SELECT rowid,captured,payload FROM delta_opportunity_journal WHERE symbol=? AND day=? AND expiry=? AND outcome IS NULL",(symbol,day,expiry)).fetchall()
         for rowid,captured,payload in pending:
             old=json.loads(payload)["decision"]
@@ -67,3 +79,23 @@ def record(path,symbol,snapshot,now=None):
                         result="target_close";break
             con.execute("UPDATE delta_opportunity_journal SET outcome=? WHERE rowid=?",(json.dumps({"result":result,"horizon_minutes":30,"method":"completed 2m closes only"}),rowid))
     return d
+
+
+def history(path,limit=100):
+    with sqlite3.connect(path,timeout=3) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='delta_opportunity_journal'").fetchone():
+            return {"rows":[],"summary":[]}
+        rows=con.execute("SELECT symbol,day,expiry,version,status,captured,payload,outcome FROM delta_opportunity_journal ORDER BY captured DESC LIMIT ?",(limit,)).fetchall()
+    result=[]
+    groups={}
+    for symbol,day,expiry,version,status,captured,payload,outcome in rows:
+        d=json.loads(payload)["decision"]
+        o=json.loads(outcome) if outcome else {}
+        result.append(dict(symbol=symbol,day=day,expiry=expiry,version=version,status=status,captured=captured,decision=d,outcome=o.get("result","pending")))
+        key=(symbol,version,status,d.get("setup","unknown"))
+        g=groups.setdefault(key,{"symbol":symbol,"version":version,"status":status,"setup":key[3],"samples":0,"target":0,"stop":0,"other":0})
+        g["samples"]+=1
+        g["target"]+=o.get("result")=="target_close"
+        g["stop"]+=o.get("result")=="stop_close"
+        g["other"]+=o.get("result") not in ("target_close","stop_close")
+    return {"rows":result,"summary":list(groups.values())}
