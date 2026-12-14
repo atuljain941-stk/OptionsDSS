@@ -3,6 +3,7 @@ DXLink queues. Reuses authenticated session and event loop; no startup work.
 Only observed, classified prints contribute; coverage starts at activation.
 """
 import asyncio
+import math
 import copy
 import json
 import sqlite3
@@ -85,6 +86,22 @@ async def supervise(key, symbol, width, state):
                 state["persistence_error"] = "Final checkpoint write failed"
 
 
+def model_greeks(spot, strike, iv, timestamp, expiry, kind):
+    # European approximation for ETF options; zero carry assumed.
+    end = datetime.fromisoformat(expiry).replace(hour=16, tzinfo=ET).timestamp()
+    seconds = end-timestamp
+    if kind not in ('call','put') or not 0.03 <= iv <= 3 or min(spot,strike)<=0 or seconds<60:
+        return None
+    years = seconds/(365*86400)
+    scale = iv*math.sqrt(years)
+    d1 = (math.log(spot/strike)+.5*iv*iv*years)/scale
+    delta = .5*(1+math.erf(d1/math.sqrt(2)))
+    if kind=='put':
+        delta -= 1
+    gamma = math.exp(-.5*d1*d1)/(math.sqrt(2*math.pi)*spot*scale)
+    return delta,gamma
+
+
 def stamp(event):
     t = number(getattr(event, "time", None))
     return t / 1000 if t and t > 1e12 else t
@@ -153,6 +170,7 @@ async def collect(symbol, width, state):
             await stream.subscribe(TimeAndSale, list(meta)+[symbol])
             with LOCK:
                 state["status"] = "collecting"
+            iv_history = defaultdict(lambda: deque(maxlen=256))
             greek_received = {}
             greek_recovery = {}
             async def greek_loop():
@@ -175,6 +193,9 @@ async def collect(symbol, width, state):
                         with LOCK:
                             state["diagnostics"]["greek_receipt_timestamp"] = state["diagnostics"].get("greek_receipt_timestamp",0)+1
                         t = time.time()
+                    iv = number(getattr(g,'volatility',None))
+                    if g.event_symbol in meta and iv is not None and .03 <= iv <= 3:
+                        iv_history[g.event_symbol].append((t,iv))
                     if g.event_symbol in meta and number(g.delta) is not None:
                         greeks[g.event_symbol].append((t, number(g.delta), number(g.gamma)))
             async def tape_loop():
@@ -234,6 +255,13 @@ async def collect(symbol, width, state):
                         continue
                     g = max((v for v in greeks.get(name, ()) if 0 <= t-v[0] <= 120), default=None, key=lambda v:v[0])
                     spot_sample = max((v for v in underlying if 0 <= t-v[0] <= 15), default=None, key=lambda v:v[0])
+                    source = 'provider'
+                    if not g and spot_sample and symbol in ('SPY','QQQ','IWM'):
+                        iv_sample = max((v for v in iv_history.get(name,()) if 0 <= t-v[0] <= 300), default=None,key=lambda v:v[0])
+                        estimated = model_greeks(spot_sample[1],strike,iv_sample[1],t,state['expiry'],kind) if iv_sample else None
+                        if estimated:
+                            g = (t,*estimated)
+                            source = 'model'
                     if not g or not spot_sample:
                         with LOCK:
                             reason = "missing_or_stale_greeks" if not g else "missing_or_stale_spot"
@@ -260,6 +288,12 @@ async def collect(symbol, width, state):
                         with LOCK:
                             state["classified"] += 1
                             quality[1] += 1
+                            state['diagnostics']['delta_source_'+source] = state['diagnostics'].get('delta_source_'+source,0)+1
+                            if source == 'model':
+                                state['estimated_classified'] = state.get('estimated_classified',0)+1
+                                mq = state.setdefault('minute_estimated',{})
+                                minute = str(int(t//60)*60)
+                                mq[minute] = mq.get(minute,0)+1
                             bar = state["bars"].setdefault(int(t//60)*60, [None,0.,0.])
                             bar[1 if kind == "call" else 2] += value
                             if gamma is not None:
