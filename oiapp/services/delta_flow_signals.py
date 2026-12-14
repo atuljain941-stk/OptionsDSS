@@ -9,22 +9,37 @@ def assess(rows, interval, state, now=None):
     out = {"status":"Waiting for flow", "levels":[], "coverage":None}
     points = [(datetime.fromisoformat(r["time"]).timestamp(),r) for r in rows]
     points = [(t,r) for t,r in points if t+step <= now]
-    if len(points)<6:
+    if len(points)<3:
+        out['status']='Waiting for 3 completed candles'
         return out
     recent = points[-6:]
+    recent = recent[-3:] if len(recent)<6 else recent
     if any(b[0]-a[0]!=step for a,b in zip(recent,recent[1:])):
+        out['status']='Nonconsecutive price candles'
         return out
     if any(r.get(k) is None for t,r in recent for k in ("price","call","put")):
-        return out
+        recent = recent[-3:]
+        if any(r.get(k) is None for t,r in recent for k in ('price','call','put')):
+            out['status']='Waiting for 3 matched price/flow candles'
+            return out
     quality = state.get("minute_quality",{})
     counts = [quality.get(str(int(t)),[0,0]) for t in range(int(recent[0][0]),int(recent[-1][0]+step),60)]
     total = sum(v[0] for v in counts)
     coverage = sum(v[1] for v in counts)/max(1,total)
     out["coverage"] = coverage
-    if not total or coverage < .7 or not all(v[0] for v in counts) or state.get("stale") or state.get("corrections") or state.get("status")!="collecting":
-        out["status"]="Insufficient recent flow quality"
+    estimated = sum(state.get("minute_estimated",{}).get(str(t),0) for t in range(int(recent[0][0]),int(recent[-1][0]+step),60))
+    provider_coverage = max(0,sum(v[1] for v in counts)-estimated)/max(1,total)
+    out["provider_coverage"] = provider_coverage
+    reason = ('Collector inactive' if state.get('status')!='collecting' else 'Stale option feed' if state.get('stale') else 'Trade corrections observed' if state.get('corrections') else 'No recent classified observations' if not total else 'Recent coverage below 70%' if coverage<.7 else None)
+    if reason:
+        out['status']=reason
         return out
-    a,b,c,d,e,f = [r for t,r in recent]
+    complete = provider_coverage >= .7 and len(recent)==6 and all(v[0] for v in counts)
+    if len(recent)==3:
+        a,e,f = [r for t,r in recent]
+        b=c=d=a
+    else:
+        a,b,c,d,e,f = [r for t,r in recent]
     net = lambda r:r["call"]+r["put"]
     prior = [a,b,c,d]
     low = min(r["price"] for r in prior)
@@ -33,10 +48,10 @@ def assess(rows, interval, state, now=None):
     trigger_low = min(d["price"],e["price"])
     short = net(f)-net(e)
     medium = net(f)-net(c)
-    earlier = net(d)-net(a)
+    earlier = net(e)-net(a) if len(recent)==3 else net(d)-net(a)
     tol = max(f["price"]*.0005,(high-low)*.15)
-    bull = earlier<0 and f["price"]>=low-tol and f["call"]>d["call"] and short>0
-    bear = earlier>0 and f["price"]<=high+tol and f["put"]<d["put"] and short<0
+    bull = earlier<0 and f["price"]>=low-tol and f["call"]>(e if len(recent)==3 else d)["call"] and short>0
+    bear = earlier>0 and f["price"]<=high+tol and f["put"]<(e if len(recent)==3 else d)["put"] and short<0
     out.update(short_net=short, medium_net=medium, time=f["time"])
     if not (bull or bear):
         out["status"]="No qualified reversal"
@@ -45,7 +60,7 @@ def assess(rows, interval, state, now=None):
     trigger = trigger_high if bull else trigger_low
     stop = min(low,e["price"],f["price"])-tol if bull else max(high,e["price"],f["price"])+tol
     ema = f.get("ema13")
-    confirmed = direction*(f["price"]-trigger)>0 and ema is not None and direction*(f["price"]-ema)>0 and direction*medium>0
+    confirmed = complete and direction*(f["price"]-trigger)>0 and ema is not None and direction*(f["price"]-ema)>0 and direction*medium>0
     entry = f["price"] if confirmed else trigger
     risk = abs(entry-stop)
     if risk<=0:
