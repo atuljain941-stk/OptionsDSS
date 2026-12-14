@@ -59,10 +59,11 @@ async def supervise(key, symbol, width, state):
             except Exception:
                 with LOCK:
                     state["persistence_error"] = "Checkpoint write failed"
+    seen = set()
     writer = asyncio.create_task(persist())
     try:
         for attempt in range(6):
-            await collect(symbol, width, state)
+            await collect(symbol, width, state, seen)
             now = datetime.now(ET)
             if not state.get("error") or now.date().isoformat() != state["day"] or now.hour*60+now.minute >= 960:
                 break
@@ -135,7 +136,7 @@ def start(symbol, width, mode='today', window=900, selection='next'):
         return True
 
 
-async def collect(symbol, width, state):
+async def collect(symbol, width, state, seen):
     try:
         from tastytrade import DXLinkStreamer
         from tastytrade.dxfeed import TimeAndSale, Greeks
@@ -164,7 +165,7 @@ async def collect(symbol, width, state):
             raise ValueError("No eligible target-expiry contracts with verified multiplier")
         with LOCK:
             state["contracts"] = len(meta)
-        greeks, underlying, seen = defaultdict(lambda: deque(maxlen=256)), deque(maxlen=2048), set()
+        greeks, underlying = defaultdict(lambda: deque(maxlen=256)), deque(maxlen=2048)
         async with DXLinkStreamer(session) as stream:
             await stream.subscribe(Greeks, list(meta))
             await stream.subscribe(TimeAndSale, list(meta)+[symbol])
@@ -239,6 +240,8 @@ async def collect(symbol, width, state):
                         continue
                     key = (name, idx)
                     if key in seen:
+                        with LOCK:
+                            state['diagnostics']['duplicate_trades'] = state['diagnostics'].get('duplicate_trades',0)+1
                         continue
                     if len(seen) >= 500000:
                         raise RuntimeError("Session event limit reached")
@@ -296,6 +299,12 @@ async def collect(symbol, width, state):
                                 mq[minute] = mq.get(minute,0)+1
                             bar = state["bars"].setdefault(int(t//60)*60, [None,0.,0.])
                             bar[1 if kind == "call" else 2] += value
+                            stats = state.setdefault('minute_notional',{}).setdefault(str(int(t//60)*60), {'provider':0.,'model':0.,'absolute':0.,'largest':0.,'large_count':0})
+                            stats[source] += value
+                            stats['absolute'] += abs(value)
+                            stats['largest'] = max(stats['largest'],abs(value))
+                            if abs(value)>=1000000:
+                                stats['large_count'] += 1
                             if gamma is not None:
                                 gb = state["gamma_bars"].setdefault(int(t//60)*60,[0.,0.])
                                 gb[0 if kind=="call" else 1] += gamma
@@ -391,6 +400,8 @@ def snapshot(symbol, interval, mode="today", selection="next"):
         row.update(call_gamma=gc if gamma_bars else None,put_gamma=gp if gamma_bars else None)
     from .delta_flow_candles import overlay
     overlay(symbol, interval, rows, result)
+    from .delta_flow_metrics import enrich
+    enrich(rows, interval, result)
     result.update(rows=rows,coverage="Selected ATM strikes; observed since activation only",
                   stale=not result["last"] or time.time()-result["last"]>15)
     minute_rows, mc, mp = [], 0., 0.
