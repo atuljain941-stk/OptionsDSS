@@ -26,8 +26,13 @@ def assess(symbol, target, forward, spot, prior_close, asof):
         if change is not None and imbalance is not None and abs(imbalance)>=.2 and r.get("coverage",0)>=.7:
             label=("possible long buildup" if imbalance>0 else "possible short buildup") if change>0 else ("possible short covering" if imbalance>0 else "possible long unwinding") if change<0 else "net OI unchanged"
         findings.append(dict(strike=r["strike"],kind=r["kind"],change=change,retention=new/old if old and new is not None else None,imbalance=imbalance,hypothesis=label,interval_verified=False))
+    from .positioning_stress import stress,migration
+    import sqlite3
+    with sqlite3.connect(DB_PATH,timeout=2) as con:
+        stress(con,symbol,target,evidence,findings)
+    rolls=migration(findings)
     findings.sort(key=lambda r:abs(r["change"] or 0),reverse=True)
-    return dict(bias=bias,coverage=coverage,net=net,source_day=f.get("day"),oi_evidence=evidence,findings=findings[:12],reference=spot,prior_close=prior_close,confidence="provisional" if bias!="unknown" else "insufficient evidence",probability=None,note="OI fetch timestamps do not establish publication interval; hypotheses only. Wait for opening price structure and live flow.")
+    return dict(rolls=rolls,bias=bias,coverage=coverage,net=net,source_day=f.get("day"),oi_evidence=evidence,findings=findings[:12],reference=spot,prior_close=prior_close,confidence="provisional" if bias!="unknown" else "insufficient evidence",probability=None,note="OI fetch timestamps do not establish publication interval; hypotheses only. Wait for opening price structure and live flow.")
 
 def save_and_grade(con,payload,stamp):
     con.execute("""CREATE TABLE IF NOT EXISTS premarket_positioning_trials (
@@ -47,3 +52,25 @@ def save_and_grade(con,payload,stamp):
         sign=1 if p["bias"]=="bullish" else -1 if p["bias"]=="bearish" else 0
         result=dict(open=o,high=h,low=l,close=c,open_to_close_pct=move,direction_correct=sign*move>0 if sign else None)
         con.execute("UPDATE premarket_positioning_trials SET outcome=? WHERE day=? AND symbol=? AND captured=?",(json.dumps(result),day,symbol,captured))
+
+
+def combined(con,symbol,target,forward,spot,prior_close,asof):
+    from datetime import date
+    from .next_session_flow import resolve_expiry
+    result=assess(symbol,target,forward,spot,prior_close,asof)
+    if not forward:return result
+    expiry=resolve_expiry(date.fromisoformat(forward["day"]),"weekly")
+    if expiry==target:
+        result["weekly_alignment"]="same expiry; not independent"
+        return result
+    row=con.execute("SELECT payload FROM forward_flow_closing WHERE symbol=? AND day=? AND expiry=? ORDER BY started DESC LIMIT 1",(symbol,forward["day"],expiry)).fetchone()
+    if not row:
+        result["weekly_alignment"]="weekly flow unavailable"
+        return result
+    weekly=assess(symbol,expiry,json.loads(row[0]),spot,prior_close,asof)
+    result["weekly"]=weekly
+    a,b=result["bias"],weekly["bias"]
+    result["weekly_alignment"]="aligned" if a==b and a in ("bullish","bearish") else "conflicting" if {a,b}=={"bullish","bearish"} else "unqualified"
+    if result["weekly_alignment"]=="conflicting":
+        result["confidence"]="conflicting horizons; wait for confirmation"
+    return result
