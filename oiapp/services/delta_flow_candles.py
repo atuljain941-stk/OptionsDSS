@@ -43,10 +43,17 @@ def overlay(symbol, interval, rows, result):
     key = (symbol,interval)
     with LOCK:
         fetched, values, error = CACHE.get(key,(0,[],None))
-        if result.get("status") == "collecting" and not BUSY and time.time()-fetched>max(30,interval*60):
+        if not BUSY and time.time()-fetched>max(30,interval*60):
             BUSY = True
             threading.Thread(target=fetch,args=(key,),daemon=True,name="delta-flow-ema").start()
     closes = dict(values)
+    day = datetime.now(ET).date()
+    existing = {int(datetime.fromisoformat(row["time"]).timestamp()) for row in rows}
+    for t, price in values:
+        dt = datetime.fromtimestamp(t, ET)
+        if dt.date() == day and 570 <= dt.hour*60+dt.minute < 960 and t not in existing:
+            rows.append({"time":dt.isoformat(), "price":price, "call":None, "put":None})
+    rows.sort(key=lambda row: row["time"])
     # Native completed candles take precedence. Do not seed from sparse flow bars.
     stamps = sorted(closes)
     e13 = ema([closes[t] for t in stamps],13)
