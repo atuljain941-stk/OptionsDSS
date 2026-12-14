@@ -71,7 +71,18 @@ async def supervise(key, symbol, width, state):
                 with LOCK:
                     state['gex_error'] = type(exc).__name__ + ': gamma snapshot unavailable'
             await asyncio.sleep(120)
+    async def journal():
+        from .delta_opportunity import record
+        while True:
+            await asyncio.sleep(60)
+            try:
+                frame = await asyncio.to_thread(snapshot, symbol, 2, state['mode'], key[2])
+                await asyncio.to_thread(record, DB_PATH, symbol, frame)
+            except Exception:
+                with LOCK:
+                    state['journal_error'] = 'Opportunity journal update failed'
     seen = set()
+    journal_writer = asyncio.create_task(journal())
     writer = asyncio.create_task(persist())
     gamma_writer = asyncio.create_task(gamma_snapshots())
     try:
@@ -90,7 +101,8 @@ async def supervise(key, symbol, width, state):
     finally:
         writer.cancel()
         gamma_writer.cancel()
-        await asyncio.gather(writer, gamma_writer, return_exceptions=True)
+        journal_writer.cancel()
+        await asyncio.gather(writer, gamma_writer, journal_writer, return_exceptions=True)
         with LOCK:
             if state["status"] in ("connecting", "reconnecting", "collecting"):
                 state["status"] = "stopped"
@@ -434,4 +446,6 @@ def snapshot(symbol, interval, mode="today", selection="next"):
                 result["forward_comparison"] = compare_forward(prior(con,symbol,result["day"]),result)
         except Exception:
             result["forward_comparison"] = {"status":"Prior archive unavailable"}
+    from .delta_opportunity import decision
+    result["opportunity"] = decision(result)
     return result
