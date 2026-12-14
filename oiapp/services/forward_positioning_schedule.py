@@ -74,7 +74,7 @@ def infer(frame):
         row["positioning_inference"]=strike_inference(row)
     return {"bias":("bullish" if net/gross>.15 else "bearish" if net/gross<-.15 else "mixed") if qualified else "insufficient evidence",
             "net":net if eligible else None,"coverage":coverage,
-            "existing_oi":sum(r["oi"] for r in eligible if r.get("oi") is not None),
+            "existing_oi":sum(r["oi"] for r in eligible if r.get("oi") is not None) if any(r.get("oi") is not None for r in eligible) else None,
             "note":"Provisional signed flow; existing OI is context, not evidence of trade direction. Subsequent OI required."}
 
 
