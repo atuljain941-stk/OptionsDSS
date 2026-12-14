@@ -16,7 +16,7 @@ from .next_session_flow import resolve_expiry, gamma_notional, strike_update, su
 
 LOCK = threading.RLock()
 STATE = {}
-ACTIVE = None
+ACTIVE = {}
 SYMBOLS = {"SPY", "QQQ", "IWM", "SPX"}
 
 
@@ -26,10 +26,13 @@ def stamp(event):
 
 
 def start(symbol, width, mode='today', window=900, selection='next'):
-    global ACTIVE
+    key = (symbol, mode, selection if mode == 'next' else 'today')
     with LOCK:
-        if ACTIVE is not None and not ACTIVE.done():
-            return False
+        running = ACTIVE.get(key)
+        if running is not None and not running.done():
+            return True
+        if sum(not task.done() for task in ACTIVE.values()) >= 8:
+            raise ValueError('Collector capacity reached; stop an unused subscription')
         now = datetime.now(ET)
         if now.weekday() >= 5 or not (570 <= now.hour*60+now.minute < 960):
             raise ValueError("Collection is restricted to regular session hours ET.")
@@ -46,7 +49,7 @@ def start(symbol, width, mode='today', window=900, selection='next'):
         state["activation"] = time.time()
         STATE[(symbol,mode,selection if mode=="next" else "today")] = state
         feed._ensure_loop()
-        ACTIVE = asyncio.run_coroutine_threadsafe(collect(symbol, width, state), feed._loop)
+        ACTIVE[key] = asyncio.run_coroutine_threadsafe(collect(symbol, width, state), feed._loop)
         return True
 
 
@@ -199,10 +202,12 @@ async def collect(symbol, width, state):
                     state["archive_error"]="Forward snapshot write failed"
 
 
-def stop():
+def stop(symbol, mode='today', selection='next'):
+    key = (symbol, mode, selection if mode == 'next' else 'today')
     with LOCK:
-        if ACTIVE is not None and not ACTIVE.done():
-            ACTIVE.cancel()
+        task = ACTIVE.get(key)
+        if task is not None and not task.done():
+            task.cancel()
 
 
 def snapshot(symbol, interval, mode="today", selection="next"):
