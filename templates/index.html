@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
   <title>OI Dashboard</title>
   <link rel="stylesheet" href="/static/style.css"/>
-  <link rel="stylesheet" href="/static/theme_uplift.css"/>
+  <link rel="stylesheet" href="/static/theme_uplift.css?v=20261215-compact2"/>
   <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <style>.position-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px}.position-grid .card,.position-heat{padding:7px;min-width:0}.position-chart{height:clamp(155px,23vh,255px)}.position-heat{margin-bottom:8px}@media(max-width:800px){.position-grid{grid-template-columns:1fr}}</style></head>
@@ -28,7 +28,7 @@
     </div>
 
     <div id="topbar-right">
-      <select id="topbar-news-refresh" class="topbar-mini-select" title="Latest-news refresh interval">
+      <details id="topbar-news-settings"><summary title="News ticker settings">News ⚙</summary><div class="news-settings-pop"><select id="topbar-news-refresh" class="topbar-mini-select" title="Latest-news refresh interval">
         <option value="5">News 5m</option>
         <option value="15" selected>News 15m</option>
         <option value="30">News 30m</option>
@@ -44,6 +44,7 @@
       </select>
       <button id="topbar-marquee-pause" class="topbar-mini-btn" title="Pause/stop the scrolling news billboard" type="button">⏸</button>
       <button id="topbar-news-refresh-now" class="topbar-mini-btn" title="Refresh latest news now" type="button">↻</button>
+      </div></details>
       <button id="quick-alert-topbar-btn" class="topbar-mini-btn quick-alert-launch" title="Create a price/scanner alert without leaving this page" type="button" onclick="_openQuickAlertModal()">⚡ Alert</button>
       <button id="quick-trade-topbar-btn" class="topbar-mini-btn quick-trade-launch" title="Log a new trade without leaving this page" type="button" onclick="_openQuickTradeModal()">➕ Trade</button>
       <div id="vix-badge" class="topbar-badge">VIX: <span id="vix-price">—</span></div>
