@@ -20,6 +20,15 @@ def visible(rows):
 
 def enqueue(symbols):
     if not LOCK.acquire(False):return {"error":"Scan already running"}
+    from .positional_learning import ensure
+    try:
+        with sqlite3.connect(DB_PATH,timeout=3) as con:
+            ensure(con)
+            con.execute("DELETE FROM positional_universe")
+            con.executemany("INSERT INTO positional_universe VALUES(?)",[(s,) for s in symbols])
+    except Exception:
+        LOCK.release()
+        raise
     STATE.update(running=True,done=0,total=len(symbols),error=None)
     try:threading.Thread(target=scan,args=(symbols,),daemon=True,name="positional-queue").start()
     except Exception:
@@ -45,6 +54,16 @@ def scan(symbols):
     finally:
         STATE["running"]=False
         LOCK.release()
+
+def scheduled_scan():
+    from .positional_learning import ensure
+    import pandas_market_calendars as mcal
+    day=datetime.now(ET).date()
+    if mcal.get_calendar("NYSE").schedule(start_date=day,end_date=day).empty:return
+    with sqlite3.connect(DB_PATH,timeout=3) as con:
+        ensure(con)
+        symbols=[r[0] for r in con.execute("SELECT u.symbol FROM positional_universe u LEFT JOIN positional_lifecycle l ON l.symbol=u.symbol ORDER BY CASE l.state WHEN 'Ready' THEN 0 WHEN 'Watch' THEN 1 ELSE 2 END,l.captured")]
+    if symbols:enqueue(symbols)
 
 def latest():
     with sqlite3.connect(DB_PATH,timeout=3) as con:
