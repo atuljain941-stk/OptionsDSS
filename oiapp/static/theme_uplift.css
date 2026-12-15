@@ -90,3 +90,38 @@ body.nav-collapsed #nav-wrap { display: none !important; }
 .pt-on > .card-title { display: none !important; }
 .pt-collapsed { max-height: 34px !important; min-height: 0 !important; overflow: hidden !important; resize: none !important; }
 .pt-drag { outline: 2px dashed var(--accent, #5aa2ff); opacity: .6; }
+
+/* Compact global trading chrome. Keep navigation and controls accessible. */
+#app-shell{height:100dvh;min-height:0}
+#topbar{padding:3px 8px;gap:4px 7px;min-height:32px}
+#topbar-brand{min-width:0;flex-direction:row!important;align-items:center;gap:5px!important}
+#topbar-brand .brand{font-size:13px;letter-spacing:0}
+#topbar-right{gap:4px}
+#topbar .topbar-mini-select,#topbar .topbar-mini-btn{height:23px;font-size:10px}
+#topbar .topbar-mini-btn{min-width:23px;padding:0 5px}
+#topbar .topbar-badge{font-size:11px;padding:1px 7px;line-height:18px}
+#market-message-board{height:23px;min-width:100px;flex-basis:180px}
+#nav-wrap{padding:3px 8px;gap:4px}
+#nav-favorites{min-height:22px;gap:3px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+#nav-favorites::-webkit-scrollbar{height:3px}
+#nav-favorites .nav-pill{padding:3px 7px;font-size:11px}
+#tab-bar{gap:4px;padding:0;flex-wrap:wrap}
+#tab-bar .nav-group summary{padding:3px 8px;font-size:11px;line-height:16px}
+#content{min-height:0;padding:5px 8px}
+#content #tab-home.active{display:flex;flex-direction:column;height:100%;min-height:0;margin:0;padding:0}
+#tab-home .pw-toolbar{flex:0 0 auto;gap:4px!important;margin-bottom:4px!important}
+#tab-home .pw-tools{gap:4px!important}
+#tab-home .pw-btn,#tab-home .pw-sel,#tab-home .pw-inp{padding:3px 7px!important;font-size:11px!important;border-radius:5px!important;min-height:25px}
+#tab-home .pw-pop{top:29px}
+#tab-home .pw-canvas,body.chrome-collapsed #tab-home .pw-canvas{height:auto!important;flex:1 1 0;min-height:0;border-radius:6px}
+#tab-home .pw-head{padding:3px 7px;gap:5px}
+#tab-home .pw-head .t{font-size:11px}
+#tab-home .pw-head .sp{gap:8px;font-size:12px}
+#tab-home .pw-w{border-radius:6px}
+body.wz-embed #content{padding:4px 6px!important}
+@media(min-width:1250px){
+#nav-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+#nav-favorites{min-width:0}
+#tab-bar{flex-wrap:nowrap}
+}
+@media(max-width:900px){#topbar-brand{flex-wrap:wrap}#topbar-right{flex-wrap:wrap}#market-message-board{flex-basis:100%}}
