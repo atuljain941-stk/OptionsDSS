@@ -257,7 +257,14 @@ def _scheduler_loop(app) -> None:
             start_forward_positioning()
         elif slot=="16:15":
             from .intelligence_lab import run
-            run()
+            result=run()
+            from ..scanners.premarket_plan import _telegram
+            lines=["OptionsDSS Intelligence Lab — daily research",f"Sessions: {result['sessions']} | Observations: {result['observations']}",result["status"]]
+            for name,m in result["descriptive"].items():
+                acc=m["accuracy"]
+                lines.append(f"{name}: {m['n']} samples; "+(f"{acc:.1%} correct" if acc is not None else "awaiting data"))
+            lines.append("Shadow research only. Production rules unchanged.")
+            _telegram("\n".join(lines))
         else:
             checkpoint()
     job_defs: Tuple[Tuple[str, str, str, Callable[[], None], Dict, Optional[Sequence[int]]], ...] = (
