@@ -40,9 +40,9 @@ def classify(f,market=None,sector=None):
     elif spot<lo and expansion:state,strategies="bearish expansion",["bear put debit spread","long put"]
     elif compressed and (spot-lo<.5*f["atr"] or hi-spot<.5*f["atr"]):state,strategies="compression near boundary",["expansion watch"]
     elif lo<spot<hi and f["efficiency"]<.3 and abs(f["trend_atr"])<1:
-        state,strategies="range candidate",["iron condor","calendar","iron butterfly"]
-    elif direction>0:state,strategies="controlled bullish candidate",["bull put spread","bullish diagonal"]
-    elif direction<0:state,strategies="controlled bearish candidate",["bear call spread","bearish diagonal"]
+        state,strategies="range candidate",["iron condor"]
+    elif direction>0:state,strategies="controlled bullish candidate",["bull put spread"]
+    elif direction<0:state,strategies="controlled bearish candidate",["bear call spread"]
     else:state,strategies="mixed",[]
     def relative(b):
         if not b or b["day"]!=f["day"]:return None
