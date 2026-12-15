@@ -334,7 +334,7 @@
         <summary>Core</summary>
         <div class="nav-items">
           <button type="button" class="nav-item active" data-tab="home">🏠 Home</button>
-          <a class="nav-item" href="/command-center/" target="_blank" rel="noopener">Command Center</a>
+          <button type="button" class="nav-item" data-tab="command-center">Command Center</button>
           <button type="button" class="nav-item" data-tab="dashboard">OI Viewer</button>
           <button type="button" class="nav-item" data-tab="aggregate">Aggregate</button>
           <button type="button" class="nav-item" data-tab="news">Market News</button>
@@ -464,7 +464,8 @@
   <div id="content">
 
     <!-- ═══════════════ HOME (page-widget canvas) ═══════════════ -->
-    <div id="tab-home" class="section active"></div>
+    <div id="tab-command-center" class="section active" style="height:100%;min-height:0;padding:0;margin:0"><iframe title="Trading Command Center" data-src="/command-center/?embedded=1" style="width:100%;height:100%;border:0;display:block"></iframe></div>
+    <div id="tab-home" class="section"></div>
 
     <!-- ═══════════════ OI VIEWER (OI charts) ═══════════════════ -->
     <div id="tab-dashboard" class="section">
@@ -3629,15 +3630,16 @@
 <script src="/static/page_widgets.js"></script>
 <script src="/static/panel_tools.js"></script>
 <script>
-  // Default to the Home canvas on first load (top-level app only, not embedded widgets)
+  // Default to the Command Center on first load (top-level app only, not embedded widgets)
   (function () {
     if (new URLSearchParams(location.search).get("embed")) return;
     function goHome() {
       var requested = new URLSearchParams(location.search).get("tab");
       var tabs = Array.from(document.querySelectorAll('#nav-wrap [data-tab]'));
-      var b = tabs.find(function(x){return x.dataset.tab===requested;}) || tabs.find(function(x){return x.dataset.tab==="home";});
+      var b = tabs.find(function(x){return x.dataset.tab===requested;}) || tabs.find(function(x){return x.dataset.tab==="command-center";});
       if (b) b.click();
-      var active = b ? b.dataset.tab : "home";
+      var active = b ? b.dataset.tab : "command-center";
+      if(active==="command-center"){var frame=document.querySelector("#tab-command-center iframe");if(frame&&!frame.getAttribute("src"))frame.src=frame.dataset.src;}
       [].forEach.call(document.querySelectorAll("#content .section"), function (s) { s.classList.toggle("active", s.id === "tab-"+active); });
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setTimeout(goHome, 400); });
