@@ -5,3 +5,5 @@ waitress
 tastytrade
 pandas_market_calendars
 tzdata
+
+scikit-learn>=1.4,<2
