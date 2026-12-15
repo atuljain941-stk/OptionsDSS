@@ -48,7 +48,7 @@ def checkpoint():
         read="unqualified"
         if qualified and sign and move is not None and net is not None:
             read="supported" if sign*move>0 and sign*net>0 else "contradicted" if sign*move<0 and sign*net<0 else "mixed"
-        data={"original_bias":p.get("bias"),"hypotheses":hypotheses(p),"vulnerability":vulnerability(p,frame),"health":dict(status=frame.get("status"),stale=frame.get("stale"),coverage=frame.get("classified",0)/max(1,frame.get("seen",0))),"validation":read,"price_move":move,"net_15m":net,"opportunity":frame.get("opportunity"),"qualified":qualified}
+        data={"seller_environment":seller_environment(frame,read),"original_bias":p.get("bias"),"hypotheses":hypotheses(p),"vulnerability":vulnerability(p,frame),"health":dict(status=frame.get("status"),stale=frame.get("stale"),coverage=frame.get("classified",0)/max(1,frame.get("seen",0))),"validation":read,"price_move":move,"net_15m":net,"opportunity":frame.get("opportunity"),"qualified":qualified}
         with sqlite3.connect(DB_PATH,timeout=3) as con:
             con.execute("INSERT OR IGNORE INTO positioning_autopilot_checks VALUES(?,?,?,?,?)",(day,symbol,now.isoformat(),VERSION,json.dumps(data,default=str)))
     from .forward_positioning_schedule import archive_recommendations
@@ -114,3 +114,18 @@ def autopsy(day):
         r["last_validation"]=p.get("validation")
         if p.get("validation")=="contradicted" and not r["first_contradiction"]:r["first_contradiction"]=stamp
     return list(out.values())
+
+
+def seller_environment(frame,validation):
+    o=frame.get("opportunity") or {}
+    reasons=[]
+    if frame.get("status")!="collecting" or any(frame.get(k) for k in ("stale","gap","corrections")):
+        reasons.append("Feed not qualified")
+    if frame.get("classified",0)/max(1,frame.get("seen",0))<.7:
+        reasons.append("Insufficient classified flow")
+    if validation!="supported":
+        reasons.append("Premarket thesis not confirmed")
+    if o.get("status")!="Ready" or (o.get("rr") or 0)<1:
+        reasons.append("No qualified underlying setup")
+    return {"status":"Wait" if reasons else "Evaluate defined-risk structure","reasons":reasons,
+            "note":"Option liquidity, credit, volatility and maximum loss require separate validation."}
