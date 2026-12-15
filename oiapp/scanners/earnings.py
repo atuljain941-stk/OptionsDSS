@@ -1853,3 +1853,300 @@ def _suggest_post_earnings_trades(sym, spot, earn_reaction, post_move, recent_tr
 
     trades.sort(key=lambda x: -x["confidence"])
     return trades[:3]
+
+
+# Earnings Intelligence v1: explicit watchlist, read-only screening.
+@earnings_bp.route("/intelligence")
+def intelligence_page():
+    from flask import render_template_string
+    return render_template_string("""<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Earnings Intelligence</title><style>
+body{font:15px system-ui;background:#101827;color:#e2e8f0;margin:32px}a{color:#93c5fd}
+button,select{padding:9px;margin:6px;background:#243247;color:white;border:1px solid #64748b}
+article{background:#1e293b;padding:18px;margin:12px 0;border-radius:8px}pre{white-space:pre-wrap}
+</style></head><body><a href="/">OptionsDSS Home</a><h1>Earnings Intelligence</h1>
+<p>Past results, current financial health and forward expectations. Research only until institutional positioning and executable spreads are verified.</p>
+<select id="wl"></select><select id="days"><option>7</option><option selected>14</option><option>30</option><option>45</option></select>
+<button id="run">Analyze watchlist</button><a href="/earnings/intelligence/history">Saved analysis history (JSON)</a> <button id="learn">Evaluate saved predictions</button> <a href="/earnings/intelligence/learn">Experimental learning report</a><pre id="learning"></pre><p id="status" role="status"></p><main id="results"></main>
+<script>
+const el=id=>document.getElementById(id);
+async function get(url){const r=await fetch(url);const d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d;}
+function line(parent,label,value){const p=document.createElement('p');p.textContent=label+': '+(value??'Unavailable');parent.append(p);}
+async function init(){try{const d=await get('intelligence/watchlists');for(const w of d){const o=document.createElement('option');o.value=w.id;o.textContent=w.name;el('wl').append(o);}}catch(e){el('status').textContent=e.message;}}
+el('run').onclick=async()=>{const button=el('run');button.disabled=true;el('results').replaceChildren();
+try{const d=await get('intelligence/watchlists/'+encodeURIComponent(el('wl').value));let n=0;
+for(const symbol of d.symbols){el('status').textContent='Analyzing '+symbol+' ('+(++n)+'/'+d.symbols.length+')';
+try{const x=await get('intelligence/symbol?symbol='+encodeURIComponent(symbol)+'&days='+encodeURIComponent(el('days').value));if(!x.in_window)continue;
+const a=document.createElement('article');const h=document.createElement('h2');h.textContent=symbol+' | '+x.bias; a.append(h);
+for(const [k,v] of Object.entries(x.summary))line(a,k,v);line(a,'Trade status',x.trade_status);
+const detail=document.createElement('details');const title=document.createElement('summary');title.textContent='Financial history and forward estimates';detail.append(title);const pre=document.createElement('pre');pre.textContent=JSON.stringify({financials:x.financials,confluence:x.confluence},null,2);detail.append(pre);a.append(detail);
+for(const candidate of (x.confluence?.candidates||[])){for(const trade of (candidate.trades||[])){const p=document.createElement('p');p.textContent=candidate.expiry+' '+trade.strategy+' '+trade.short+'/'+trade.long+' saved credit '+trade.credit;const verify=document.createElement('button');verify.textContent='Verify live quotes';verify.onclick=async()=>{verify.disabled=true;try{const response=await fetch('/earnings/intelligence/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,expiry:candidate.expiry,short:trade.short,long:trade.long,bias:candidate.bias})});line(a,'Live verification',JSON.stringify(await response.json()));}catch(e){line(a,'Verification error',e.message);}finally{verify.disabled=false;}};p.append(verify);a.append(p);}}
+el('results').append(a);
+}catch(e){line(el('results'),symbol,e.message);}}
+el('status').textContent='Completed '+n+' symbols. Unknown earnings dates are included for review.';
+}catch(e){el('status').textContent=e.message;}finally{button.disabled=false;}};
+el('learn').onclick=async()=>{try{el('learning').textContent='Evaluating...';const r=await fetch('/earnings/intelligence/evaluate',{method:'POST'});const d=await r.json();el('learning').textContent=JSON.stringify(d,null,2);}catch(e){el('learning').textContent=e.message;}};
+init();
+</script></body></html>""")
+
+
+@earnings_bp.route("/intelligence/watchlists")
+def intelligence_watchlists():
+    with sqlite3.connect(DB_PATH, timeout=10) as con:
+        rows = con.execute("SELECT id,name FROM watchlists ORDER BY name").fetchall()
+    return jsonify([{"id": r[0], "name": r[1]} for r in rows])
+
+
+@earnings_bp.route("/intelligence/watchlists/<int:watchlist_id>")
+def intelligence_members(watchlist_id):
+    symbols = _get_watchlist_symbols(watchlist_id)
+    if symbols is None:
+        return jsonify({"error": "Watchlist unavailable"}), 503
+    return jsonify({"symbols": [s for s in symbols if _is_equity(s)]})
+
+
+@earnings_bp.route("/intelligence/symbol")
+def intelligence_symbol():
+    import re
+    import statistics
+    sym = (request.args.get("symbol") or "").upper().strip()
+    days = request.args.get("days", 14, type=int)
+    if not re.fullmatch(r"[A-Z0-9.-]{1,20}", sym) or not _is_equity(sym) or days not in (7,14,30,45):
+        return jsonify({"error": "Invalid equity symbol or earnings window"}), 400
+    data = _fetch_earnings_data(sym)
+    if data.get("error"):
+        return jsonify(data), 502
+    nd = data.get("next_earnings_date")
+    try:
+        remaining = (date.fromisoformat(nd) - date.today()).days
+    except (ValueError, TypeError):
+        remaining = None
+    model = data.get("recommendation_model") or {}
+    moves = [v for v in (data.get("post_earnings_moves") or []) if isinstance(v,(int,float)) and math.isfinite(v)]
+    surprises = [v["surprise_pct"] for v in (data.get("eps_history") or []) if v.get("surprise_pct") is not None]
+    summary = {
+        "Next earnings (provider estimate)": nd,
+        "Days to earnings": remaining,
+        "Long-term financial score / 10": model.get("long_term_score"),
+        "Near-term financial score / 10": model.get("short_term_score"),
+        "EPS beat rate %": round(100*sum(v>0 for v in surprises)/len(surprises),1) if surprises else None,
+        "Historical mean absolute reaction %": round(statistics.mean(map(abs,moves)),2) if moves else None,
+        "Historical reaction sample": len(moves),
+        "EPS revision trend (not management guidance)": data.get("eps_revision_trend"),
+        "Current quarter consensus EPS": data.get("next_eps_est_avg"),
+        "Current quarter consensus revenue (billions)": data.get("next_rev_est_avg"),
+        "OI / gamma / delta confirmation": "Not verified",
+        "Implied earnings move": "Not available",
+        "POP and executable reward/risk": "Not available",
+    }
+    payload = {"symbol":sym,"in_window":remaining is None or 0<=remaining<=days or -days<=remaining<0,
+                    "bias":model.get("short_term_label") or "Unknown",
+                    "summary":summary,"financials":data,
+                    "trade_status":"NO TRADE - institutional positioning and live spread pricing not verified",
+                    "as_of":datetime.now().isoformat(),"model_version":"earnings-intelligence-v2"}
+    if payload["in_window"]:
+        try:
+            payload["confluence"] = _intelligence_confluence(sym,data,model)
+        except Exception as exc:
+            payload["confluence"] = {"status":"NO TRADE","reason":"Confluence unavailable: "+type(exc).__name__}
+        payload["trade_status"] = payload["confluence"]["reason"]
+        _save_intelligence_snapshot(payload)
+    return jsonify(payload)
+
+def _intelligence_confluence(sym, data, model):
+    """Reuse completed-bar momentum and existing historical positioning gates."""
+    from contextlib import closing
+    from datetime import timedelta
+    from ..services.market_data_access import connection, history
+    from ..services.delta_flow import ET
+    from ..services.momentum_engine import detect
+    from .mrt_scanner import analyze
+    today = datetime.now(ET).date()
+    result = {"status": "NO TRADE", "reason": "No aligned completed-bar setup"}
+    frame = history(sym, "1d")
+    if frame is None or len(frame)<100:
+        return result
+    t = detect(frame, {})
+    label = (model.get("short_term_label") or "").lower()
+    if not t or t["bias"] not in label:
+        return result
+    bias = t["bias"]
+    sign = 1 if bias=="bullish" else -1
+    sector_etfs={"Technology":"XLK","Financial Services":"XLF","Healthcare":"XLV","Consumer Cyclical":"XLY","Consumer Defensive":"XLP","Energy":"XLE","Industrials":"XLI","Basic Materials":"XLB","Real Estate":"XLRE","Utilities":"XLU","Communication Services":"XLC"}
+    sector_etf=sector_etfs.get(data.get("sector"))
+    if not sector_etf:
+        return dict(result,reason="Sector benchmark unavailable")
+    t["sector_etf"]=sector_etf
+    for symbol, tf, key in ((sym,"1w","weekly"),("SPY","1d","market"),(sector_etf,"1d","sector")):
+        f = history(symbol,tf)
+        if f is None or len(f)<50:
+            return dict(result,reason=key+" history unavailable")
+        c=f.Close
+        aligned=sign*(float(c.ewm(span=13,adjust=False).mean().iloc[-1])-float(c.ewm(span=50,adjust=False).mean().iloc[-1]))>0
+        t[key]="aligned" if aligned else "opposed"
+        if not aligned:
+            return dict(result,reason=key+" trend opposed",technical=t)
+    level=t["level"]
+    if sign*(t["spot"]-level)<=0:
+        return result
+    t.update(symbol=sym,zones=[dict(tf="1d",lo=level,hi=level)])
+    with closing(connection()) as con:
+        expiries=[r[0] for r in con.execute("SELECT DISTINCT expiration FROM options WHERE symbol=? AND expiration BETWEEN ? AND ? ORDER BY expiration",(sym,(today+timedelta(days=15)).isoformat(),(today+timedelta(days=45)).isoformat()))]
+        candidates=[]
+        for expiry in sorted(expiries,key=lambda e:abs((date.fromisoformat(e)-today).days-30)):
+            x=dict(t)
+            analyze(con,x,expiry,(date.fromisoformat(expiry)-today).days,"1h",.65,1,today,30,65,defer_spreads=False)
+            candidates.append(x)
+            if x.get("trades"):
+                break
+    return dict(result,reason="Conditional saved-quote candidates require live verification" if any(x.get("trades") for x in candidates) else "No qualified spread",technical=t,candidates=candidates)
+
+
+def _save_intelligence_snapshot(payload):
+    from contextlib import closing
+    from flask import current_app
+    with closing(sqlite3.connect(DB_PATH,timeout=10)) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS earnings_intelligence_history (id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL)")
+        con.execute("INSERT INTO earnings_intelligence_history(symbol,created_at,payload) VALUES(?,?,?)",(payload["symbol"],payload["as_of"],current_app.json.dumps(payload)))
+        con.commit()
+
+
+@earnings_bp.route("/intelligence/history")
+def intelligence_history():
+    from contextlib import closing
+    with closing(sqlite3.connect(DB_PATH,timeout=10)) as con:
+        exists=con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='earnings_intelligence_history'").fetchone()
+        if not exists:
+            return jsonify([])
+        rows=con.execute("SELECT id,symbol,created_at,payload FROM earnings_intelligence_history ORDER BY id DESC LIMIT 100").fetchall()
+    return jsonify([dict(id=r[0],symbol=r[1],created_at=r[2],snapshot=json.loads(r[3])) for r in rows])
+
+
+@earnings_bp.route("/intelligence/evaluate", methods=["POST"])
+def intelligence_evaluate():
+    """Evaluate directional forecasts using subsequent completed daily closes.
+    One forecast per symbol/session; no claim of option P&L or calibrated POP.
+    """
+    from contextlib import closing
+    from ..services.market_data_access import history
+    from ..services.delta_flow import ET
+    from datetime import timezone
+    with closing(sqlite3.connect(DB_PATH,timeout=10)) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS earnings_intelligence_outcomes (snapshot_id INTEGER NOT NULL, horizon INTEGER NOT NULL, return_pct REAL NOT NULL, correct INTEGER NOT NULL, PRIMARY KEY(snapshot_id,horizon))")
+        exists=con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='earnings_intelligence_history'").fetchone()
+        if not exists:
+            return jsonify({"evaluated":0,"message":"No saved forecasts"})
+        rows=con.execute("SELECT id,symbol,created_at,payload FROM earnings_intelligence_history ORDER BY id").fetchall()
+        seen=set()
+        frames={}
+        pending=[]
+        for sid,sym,created,raw in rows:
+            day=created[:10]
+            key=(sym,day)
+            if key in seen: continue
+            p=json.loads(raw)
+            bias=(p.get("bias") or "").lower()
+            sign=1 if "bullish" in bias else -1 if "bearish" in bias else 0
+            if not sign: continue
+            seen.add(key)
+            if sym not in frames:
+                try: frames[sym]=history(sym,"1d")
+                except Exception: frames[sym]=None
+            f=frames[sym]
+            if f is None or f.empty: continue
+            # Use first close strictly after snapshot day as entry reference,
+            # then measure subsequent sessions; never use a pre-snapshot close.
+            future=f.loc[[str(i)[:10]>day for i in f.index],"Close"]
+            if future.empty: continue
+            base=float(future.iloc[0])
+            if not math.isfinite(base) or base<=0: continue
+            for h in (1,5,10,20):
+                if len(future)<=h: continue
+                ret=(float(future.iloc[h])/base-1)*100
+                if math.isfinite(ret): pending.append((sid,h,ret,int(sign*ret>0)))
+        con.executemany("INSERT OR IGNORE INTO earnings_intelligence_outcomes VALUES(?,?,?,?)",pending)
+        con.commit()
+        stats=con.execute("SELECT horizon,COUNT(*),AVG(correct),AVG(return_pct) FROM earnings_intelligence_outcomes GROUP BY horizon").fetchall()
+    return jsonify({"evaluated":sum(r[1] for r in stats),"horizons":[dict(sessions=r[0],sample=r[1],direction_accuracy=round(r[2]*100,2),mean_underlying_return_pct=round(r[3],2)) for r in stats],"model_status":"Evaluation baseline only; no trained model or option P&L","entry_reference":"First completed daily close after snapshot date"})
+
+
+@earnings_bp.route("/intelligence/verify",methods=["POST"])
+def intelligence_verify():
+    """Explicit quote check for a saved candidate; never submits orders."""
+    import re
+    from datetime import timezone
+    from ..services.tastytrade_feed import feed
+    body=request.get_json(silent=True) or {}
+    sym=str(body.get("symbol","")).upper()
+    bias=body.get("bias")
+    try:
+        expiry=date.fromisoformat(body["expiry"])
+        short=float(body["short"]); long=float(body["long"])
+        if not re.fullmatch(r"[A-Z]{1,6}",sym) or bias not in ("bullish","bearish") or not all(math.isfinite(v) and 0<v<100000 for v in (short,long)):
+            raise ValueError()
+        if not 15<=(expiry-date.today()).days<=45 or not (short>long if bias=="bullish" else short<long):
+            raise ValueError()
+    except (ValueError,KeyError,TypeError):
+        return jsonify(error="Invalid standard equity spread"),400
+    kind="P" if bias=="bullish" else "C"
+    quotes=[]
+    for strike in (short,long):
+        occ=f"{sym:<6}{expiry:%y%m%d}{kind}{round(strike*1000):08d}"
+        q=feed.get_snapshot(occ)
+        try:
+            stamp=datetime.fromisoformat(str(q.get("updated_at")).replace("Z","+00:00"))
+            age=(datetime.now(timezone.utc)-stamp).total_seconds()
+            bid=float(q["bid"]); ask=float(q["ask"])
+            if q.get("status")!="live" or not 0<=age<=60 or not 0<bid<=ask or (ask-bid)/((ask+bid)/2)>.15:
+                raise ValueError()
+        except (ValueError,TypeError,KeyError):
+            return jsonify(status="NO TRADE",reason="Missing, stale or illiquid live quote",contract=occ)
+        quotes.append(dict(contract=occ,bid=bid,ask=ask,age_seconds=age))
+    credit=quotes[0]["bid"]-quotes[1]["ask"]
+    width=abs(short-long)
+    rr=credit/(width-credit) if 0<credit<width else None
+    return jsonify(status="Quote check passed; conditional only" if rr is not None and rr>=1 else "NO TRADE",
+                   credit=credit,reward_risk=rr,quotes=quotes,
+                   max_profit=credit*100 if rr is not None else None,max_loss=(width-credit)*100 if rr is not None else None,
+                   reason="Live POP, contract deliverables, current positioning and earnings must still be verified")
+
+
+@earnings_bp.route("/intelligence/learn")
+def intelligence_learn():
+    """Experimental chronological logistic baseline; never changes trade gates."""
+    from contextlib import closing
+    from datetime import timedelta
+    with closing(sqlite3.connect(DB_PATH,timeout=10)) as con:
+        exists=con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='earnings_intelligence_outcomes'").fetchone()
+        if not exists: return jsonify(status="Evaluate predictions first")
+        rows=con.execute("SELECT h.created_at,h.payload,o.correct FROM earnings_intelligence_history h JOIN earnings_intelligence_outcomes o ON o.snapshot_id=h.id WHERE o.horizon=5 ORDER BY h.created_at").fetchall()
+    samples=[]
+    for ts,raw,y in rows:
+        p=json.loads(raw); m=p.get("financials",{}).get("recommendation_model") or {}
+        a=m.get("long_term_score"); b=m.get("short_term_score")
+        if a is None or b is None: continue
+        samples.append((ts[:10],[1,abs(float(a)-5)/5,abs(float(b)-5)/5],int(y)))
+    if len(samples)<100: return jsonify(status="Collecting data",samples=len(samples),minimum=100)
+    split=samples[int(len(samples)*.8)][0]
+    cutoff=(date.fromisoformat(split)-timedelta(days=60)).isoformat()
+    train=[(x,y) for d,x,y in samples if d<cutoff]
+    test=[(x,y) for d,x,y in samples if d>=split]
+    if len(train)<50 or len(test)<20 or len({y for x,y in train})<2:
+        return jsonify(status="Insufficient independent chronological samples",train=len(train),test=len(test))
+    w=[0.,0.,0.]
+    def predict(x):
+        z=max(-30,min(30,sum(a*b for a,b in zip(w,x))))
+        return 1/(1+math.exp(-z))
+    for _ in range(400):
+        grad=[0.,0.,0.]
+        for x,y in train:
+            err=predict(x)-y
+            for j in range(3): grad[j]+=err*x[j]
+        for j in range(3): w[j]-=.2*(grad[j]/len(train)+(.01*w[j] if j else 0))
+    baseline=sum(y for x,y in train)/len(train)
+    return jsonify(status="Experimental holdout evaluation only",train=len(train),test=len(test),split=split,
+                   brier= sum((predict(x)-y)**2 for x,y in test)/len(test),
+                   baseline_brier=sum((baseline-y)**2 for x,y in test)/len(test),
+                   accuracy=sum(int((predict(x)>=.5)==bool(y)) for x,y in test)/len(test),
+                   coefficients=w,model_version="logistic-direction-v1")

@@ -267,8 +267,10 @@ def _scheduler_loop(app) -> None:
             _telegram("\n".join(lines))
         else:
             checkpoint()
+    from .macro_events import send_macro_alerts
     from .positional_ui import scheduled_scan
     job_defs: Tuple[Tuple[str, str, str, Callable[[], None], Dict, Optional[Sequence[int]]], ...] = (
+        ('macro_event_alerts', 'Major Economic Event Alerts', 'Telegram reminders for high-impact events in the shared macro calendar.', send_macro_alerts, {"times":[f"{h:02d}:{m:02d}" for h in range(6,17) for m in (0,15,30,45)],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
         ('positional_autopilot', 'Positional Autopilot', 'Reassess saved universe using local data only.', scheduled_scan, {"times":["08:45","10:00","10:30","11:00","11:30","12:00","12:30","13:00","13:30","14:00","14:30","15:00","15:30","16:30"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
         ('positioning_autopilot', 'Positioning Autopilot',
          'Opt-in premarket plan, collection, intraday validation, archives and shadow learning. Disable separate overlapping jobs.',
