@@ -1868,7 +1868,7 @@ article{background:#1e293b;padding:18px;margin:12px 0;border-radius:8px}pre{whit
 </style></head><body><a href="/">OptionsDSS Home</a><h1>Earnings Intelligence</h1>
 <p>Past results, current financial health and forward expectations. Research only until institutional positioning and executable spreads are verified.</p>
 <select id="wl"></select><select id="days"><option>7</option><option selected>14</option><option>30</option><option>45</option></select>
-<button id="run">Analyze watchlist</button><a href="/earnings/intelligence/history">Saved analysis history (JSON)</a><p id="status" role="status"></p><main id="results"></main>
+<button id="run">Analyze watchlist</button><a href="/earnings/intelligence/history">Saved analysis history (JSON)</a> <button id="learn">Evaluate saved predictions</button><pre id="learning"></pre><p id="status" role="status"></p><main id="results"></main>
 <script>
 const el=id=>document.getElementById(id);
 async function get(url){const r=await fetch(url);const d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d;}
@@ -1884,6 +1884,7 @@ const detail=document.createElement('details');const title=document.createElemen
 }catch(e){line(el('results'),symbol,e.message);}}
 el('status').textContent='Completed '+n+' symbols. Unknown earnings dates are included for review.';
 }catch(e){el('status').textContent=e.message;}finally{button.disabled=false;}};
+el('learn').onclick=async()=>{try{el('learning').textContent='Evaluating...';const r=await fetch('/earnings/intelligence/evaluate',{method:'POST'});const d=await r.json();el('learning').textContent=JSON.stringify(d,null,2);}catch(e){el('learning').textContent=e.message;}};
 init();
 </script></body></html>""")
 
@@ -1970,7 +1971,12 @@ def _intelligence_confluence(sym, data, model):
         return result
     bias = t["bias"]
     sign = 1 if bias=="bullish" else -1
-    for symbol, tf, key in ((sym,"1w","weekly"),("SPY","1d","market")):
+    sector_etfs={"Technology":"XLK","Financial Services":"XLF","Healthcare":"XLV","Consumer Cyclical":"XLY","Consumer Defensive":"XLP","Energy":"XLE","Industrials":"XLI","Basic Materials":"XLB","Real Estate":"XLRE","Utilities":"XLU","Communication Services":"XLC"}
+    sector_etf=sector_etfs.get(data.get("sector"))
+    if not sector_etf:
+        return dict(result,reason="Sector benchmark unavailable")
+    t["sector_etf"]=sector_etf
+    for symbol, tf, key in ((sym,"1w","weekly"),("SPY","1d","market"),(sector_etf,"1d","sector")):
         f = history(symbol,tf)
         if f is None or len(f)<50:
             return dict(result,reason=key+" history unavailable")
@@ -2013,3 +2019,51 @@ def intelligence_history():
             return jsonify([])
         rows=con.execute("SELECT id,symbol,created_at,payload FROM earnings_intelligence_history ORDER BY id DESC LIMIT 100").fetchall()
     return jsonify([dict(id=r[0],symbol=r[1],created_at=r[2],snapshot=json.loads(r[3])) for r in rows])
+
+
+@earnings_bp.route("/intelligence/evaluate", methods=["POST"])
+def intelligence_evaluate():
+    """Evaluate directional forecasts using subsequent completed daily closes.
+    One forecast per symbol/session; no claim of option P&L or calibrated POP.
+    """
+    from contextlib import closing
+    from ..services.market_data_access import history
+    from ..services.delta_flow import ET
+    from datetime import timezone
+    with closing(sqlite3.connect(DB_PATH,timeout=10)) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS earnings_intelligence_outcomes (snapshot_id INTEGER NOT NULL, horizon INTEGER NOT NULL, return_pct REAL NOT NULL, correct INTEGER NOT NULL, PRIMARY KEY(snapshot_id,horizon))")
+        exists=con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='earnings_intelligence_history'").fetchone()
+        if not exists:
+            return jsonify({"evaluated":0,"message":"No saved forecasts"})
+        rows=con.execute("SELECT id,symbol,created_at,payload FROM earnings_intelligence_history ORDER BY id").fetchall()
+        seen=set()
+        frames={}
+        pending=[]
+        for sid,sym,created,raw in rows:
+            day=created[:10]
+            key=(sym,day)
+            if key in seen: continue
+            p=json.loads(raw)
+            bias=(p.get("bias") or "").lower()
+            sign=1 if "bullish" in bias else -1 if "bearish" in bias else 0
+            if not sign: continue
+            seen.add(key)
+            if sym not in frames:
+                try: frames[sym]=history(sym,"1d")
+                except Exception: frames[sym]=None
+            f=frames[sym]
+            if f is None or f.empty: continue
+            # Use first close strictly after snapshot day as entry reference,
+            # then measure subsequent sessions; never use a pre-snapshot close.
+            future=f.loc[[str(i)[:10]>day for i in f.index],"Close"]
+            if future.empty: continue
+            base=float(future.iloc[0])
+            if not math.isfinite(base) or base<=0: continue
+            for h in (1,5,10,20):
+                if len(future)<=h: continue
+                ret=(float(future.iloc[h])/base-1)*100
+                if math.isfinite(ret): pending.append((sid,h,ret,int(sign*ret>0)))
+        con.executemany("INSERT OR IGNORE INTO earnings_intelligence_outcomes VALUES(?,?,?,?)",pending)
+        con.commit()
+        stats=con.execute("SELECT horizon,COUNT(*),AVG(correct),AVG(return_pct) FROM earnings_intelligence_outcomes GROUP BY horizon").fetchall()
+    return jsonify({"evaluated":sum(r[1] for r in stats),"horizons":[dict(sessions=r[0],sample=r[1],direction_accuracy=round(r[2]*100,2),mean_underlying_return_pct=round(r[3],2)) for r in stats],"model_status":"Evaluation baseline only; no trained model or option P&L","entry_reference":"First completed daily close after snapshot date"})
