@@ -68,5 +68,9 @@ def analyze(symbol,cache=None):
             elif result["state"] in ("bullish expansion","bearish expansion"):
                 from .positional_expansion import expansion
                 item["trades"]=expansion(u,result["state"]=="bullish expansion",f["spot"],f["atr"])
-            item["reason"]="Saved quote candidates only; directional or range OI evidence unverified"
+            from .positional_qualification import qualify
+            qualify(con,symbol,expiry,p,u,f,result,item)
+        if any(x["status"]=="Ready" for x in result["expiries"]):
+            result["status"]="Ready"
+            result["qualification"]="Model-qualified saved-data candidates; verify live quotes before use"
         return result

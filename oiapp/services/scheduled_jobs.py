@@ -267,7 +267,9 @@ def _scheduler_loop(app) -> None:
             _telegram("\n".join(lines))
         else:
             checkpoint()
+    from .positional_ui import scheduled_scan
     job_defs: Tuple[Tuple[str, str, str, Callable[[], None], Dict, Optional[Sequence[int]]], ...] = (
+        ('positional_autopilot', 'Positional Autopilot', 'Reassess saved universe using local data only.', scheduled_scan, {"times":["08:45","10:00","10:30","11:00","11:30","12:00","12:30","13:00","13:30","14:00","14:30","15:00","15:30","16:30"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
         ('positioning_autopilot', 'Positioning Autopilot',
          'Opt-in premarket plan, collection, intraday validation, archives and shadow learning. Disable separate overlapping jobs.',
          autopilot_tick, {"times":["09:25","09:30","09:35","09:45","10:30","12:00","14:30","15:30","16:00","16:15"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),

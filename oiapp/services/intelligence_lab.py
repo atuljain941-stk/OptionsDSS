@@ -60,6 +60,8 @@ def run():
         rows=dataset(con)
         result=evaluate(rows)
         from .intelligence_research import discover,lead_lag,models
+        from .positional_learning import research
+        result["positional"]=research(con)
         result.update(discovery=discover(rows),lead_lag=lead_lag(con),ml=models(rows))
         con.execute("CREATE TABLE IF NOT EXISTS intelligence_lab_runs (captured TEXT PRIMARY KEY,payload TEXT NOT NULL)")
         raw=json.dumps(result,sort_keys=True,allow_nan=False)
