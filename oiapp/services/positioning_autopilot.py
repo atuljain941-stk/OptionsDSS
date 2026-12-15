@@ -33,11 +33,13 @@ def checkpoint():
             day TEXT,symbol TEXT,captured TEXT,version TEXT,payload TEXT NOT NULL,
             PRIMARY KEY(day,symbol,captured,version))""")
         exists=con.execute("SELECT 1 FROM sqlite_master WHERE name='premarket_positioning_trials'").fetchone()
+    frames={}
     for symbol in SYMBOLS:
         with sqlite3.connect(DB_PATH,timeout=3) as con:
             prior=con.execute("SELECT payload FROM premarket_positioning_trials WHERE day=? AND symbol=? ORDER BY captured LIMIT 1",(day,symbol)).fetchone() if exists else None
         p=json.loads(prior[0]) if prior else {}
         frame=flow.snapshot(symbol,2)
+        frames[(symbol,"today","today")]=frame
         rows=[r for r in frame.get("rows",[]) if r.get("price") is not None and opening<=datetime.fromisoformat(r["time"]).timestamp() and datetime.fromisoformat(r["time"]).timestamp()+120<=min(now.timestamp(),closing)]
         move=rows[-1]["price"]-rows[0]["price"] if len(rows)>=2 else None
         net=next((m.get("net") for m in frame.get("momentum",[]) if m.get("minutes")==15),None)
@@ -46,9 +48,11 @@ def checkpoint():
         read="unqualified"
         if qualified and sign and move is not None and net is not None:
             read="supported" if sign*move>0 and sign*net>0 else "contradicted" if sign*move<0 and sign*net<0 else "mixed"
-        data={"original":p,"hypotheses":hypotheses(p),"validation":read,"price_move":move,"net_15m":net,"opportunity":frame.get("opportunity"),"qualified":qualified}
+        data={"original_bias":p.get("bias"),"hypotheses":hypotheses(p),"vulnerability":vulnerability(p,frame),"health":dict(status=frame.get("status"),stale=frame.get("stale"),coverage=frame.get("classified",0)/max(1,frame.get("seen",0))),"validation":read,"price_move":move,"net_15m":net,"opportunity":frame.get("opportunity"),"qualified":qualified}
         with sqlite3.connect(DB_PATH,timeout=3) as con:
             con.execute("INSERT OR IGNORE INTO positioning_autopilot_checks VALUES(?,?,?,?,?)",(day,symbol,now.isoformat(),VERSION,json.dumps(data,default=str)))
+    from .forward_positioning_schedule import archive_recommendations
+    archive_recommendations(frames=frames)
     learn()
 
 def learn():
@@ -72,7 +76,10 @@ def learn():
                 if day not in g["days"]:g["days"].append(day)
         for g in results.values():
             g["accuracy"]=g["correct"]/g["n"]
-        con.execute("INSERT INTO positioning_learning_runs VALUES(?,?)",(datetime.now(ET).isoformat(),json.dumps({"policies":results,"promotion":"disabled; descriptive results only"})))
+        payload=json.dumps({"policies":results,"promotion":"disabled; descriptive results only"},sort_keys=True)
+        previous=con.execute("SELECT payload FROM positioning_learning_runs ORDER BY captured DESC LIMIT 1").fetchone()
+        if not previous or previous[0]!=payload:
+            con.execute("INSERT INTO positioning_learning_runs VALUES(?,?)",(datetime.now(ET).isoformat(),payload))
 
 def history():
     with sqlite3.connect(DB_PATH,timeout=3) as con:
@@ -80,3 +87,30 @@ def history():
         checks=con.execute("SELECT day,symbol,captured,payload FROM positioning_autopilot_checks ORDER BY captured DESC LIMIT 60").fetchall() if exists("positioning_autopilot_checks") else []
         learning=con.execute("SELECT payload FROM positioning_learning_runs ORDER BY captured DESC LIMIT 1").fetchone() if exists("positioning_learning_runs") else None
     return {"checks":[dict(day=d,symbol=s,captured=t,**json.loads(p)) for d,s,t,p in checks],"learning":json.loads(learning[0]) if learning else {}}
+
+
+def vulnerability(p,frame):
+    levels=[]
+    for horizon,a in (("next",p),("weekly",p.get("weekly") or {})):
+        for r in a.get("findings",[]):
+            stress=r.get("stress") or {}
+            if not stress or r.get("imbalance") is None:continue
+            if r["kind"]=="put" and stress.get("premium_change_pct",0)>25 and r["imbalance"]<-.2:
+                levels.append(dict(horizon=horizon,strike=r["strike"],read="possible short-put stress",retention=r.get("retention")))
+            if r["kind"]=="call" and stress.get("premium_change_pct",0)>25 and r["imbalance"]<-.2:
+                levels.append(dict(horizon=horizon,strike=r["strike"],read="possible short-call stress",retention=r.get("retention")))
+    return {"levels":levels[:8],"note":"Hypothetical exposure stress, not actual position P/L or forced hedging."}
+
+
+def autopsy(day):
+    with sqlite3.connect(DB_PATH,timeout=3) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='positioning_autopilot_checks'").fetchone():return []
+        rows=con.execute("SELECT symbol,captured,payload FROM positioning_autopilot_checks WHERE day=? ORDER BY captured",(day,)).fetchall()
+    out={}
+    for symbol,stamp,raw in rows:
+        p=json.loads(raw)
+        r=out.setdefault(symbol,{"symbol":symbol,"first_contradiction":None,"checks":0,"last_validation":None})
+        r["checks"]+=1
+        r["last_validation"]=p.get("validation")
+        if p.get("validation")=="contradicted" and not r["first_contradiction"]:r["first_contradiction"]=stamp
+    return list(out.values())
