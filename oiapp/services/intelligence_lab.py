@@ -59,6 +59,8 @@ def run():
     with sqlite3.connect(DB_PATH,timeout=3) as con:
         rows=dataset(con)
         result=evaluate(rows)
+        from .intelligence_research import discover,lead_lag,models
+        result.update(discovery=discover(rows),lead_lag=lead_lag(con),ml=models(rows))
         con.execute("CREATE TABLE IF NOT EXISTS intelligence_lab_runs (captured TEXT PRIMARY KEY,payload TEXT NOT NULL)")
         raw=json.dumps(result,sort_keys=True,allow_nan=False)
         old=con.execute("SELECT payload FROM intelligence_lab_runs ORDER BY captured DESC LIMIT 1").fetchone()
