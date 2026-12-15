@@ -497,6 +497,14 @@ def _plan_markdown(payload):
                 lines.append(f"  - {horizon}: {roll['hypothesis']} {roll['kind']} {roll['from']} to {roll['to']}; unlinked trades, timing unverified.")
         lines.append("  - Likelihood: not calibrated; no numerical probability.")
     lines.append("")
+    lines.append("## 6d. Competing positioning hypotheses")
+    from ..services.positioning_autopilot import hypotheses
+    for x in items:
+        p=x.get("positioning_assessment") or {}
+        lines.append(f"- {x['ticker']}: monitor whether prior positioning is supported or contradicted by opening price and live flow.")
+        for h in hypotheses(p)[:4]:
+            lines.append(f"  - {h['horizon']} put {h['strike']}: {h['hypothesis']}; retention {_fmt(h['retention'])}; unverified.")
+    lines.append("")
     lines.append("## 7. Scenarios")
     for i in range(1, 4):
         lines += [f"### Scenario {i}", "- Setup condition: ", "- Trigger to act: ", "- Invalidation level: ", "- Target zone: ", ""]
@@ -782,3 +790,9 @@ $('load').onclick=loadContext;
 $('save').onclick=async()=>{setStatus('Writing plan and CSV log…');let d=await fetch('/premarket-plan/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date:$('planDate').value,events,instruments:Object.values(instruments),context_loaded:loaded})}).then(r=>r.json());if(!d.ok){setStatus(d.error||'Save failed');return;}$('preview').textContent=d.markdown||'';setStatus('Saved '+d.path+'; '+(d.telegram&&d.telegram.status||'Telegram not sent'));};
 $('planDate').value=new Date().toISOString().slice(0,10);renderEvents();renderCards();setStatus('Click Load stored inputs to retrieve context.');
 </script></body></html>"""
+
+
+@premarket_plan_bp.route("/api/autopilot")
+def api_autopilot():
+    from ..services.positioning_autopilot import history
+    return jsonify(history())
