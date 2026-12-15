@@ -257,7 +257,6 @@ def _scheduler_loop(app) -> None:
             start_forward_positioning()
         else:
             checkpoint()
-            archive_recommendations()
     job_defs: Tuple[Tuple[str, str, str, Callable[[], None], Dict, Optional[Sequence[int]]], ...] = (
         ('positioning_autopilot', 'Positioning Autopilot',
          'Opt-in premarket plan, collection, intraday validation, archives and shadow learning. Disable separate overlapping jobs.',
