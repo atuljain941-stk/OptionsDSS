@@ -701,6 +701,9 @@ def create_app():
         from .services.task_executor import pool_health
         return jsonify(active=active,slow_requests=slow,pools=pool_health())
 
+    from .scanners.command_center import bp as command_center_bp
+    app.register_blueprint(command_center_bp)
+
     @app.route("/healthz")
     def healthz():
         """Lightweight liveness/status endpoint for running this app as an
