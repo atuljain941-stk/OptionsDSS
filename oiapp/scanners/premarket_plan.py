@@ -497,6 +497,14 @@ def _plan_markdown(payload):
                 lines.append(f"  - {horizon}: {roll['hypothesis']} {roll['kind']} {roll['from']} to {roll['to']}; unlinked trades, timing unverified.")
         lines.append("  - Likelihood: not calibrated; no numerical probability.")
     lines.append("")
+    lines.append("## 6d. Competing positioning hypotheses")
+    from ..services.positioning_autopilot import hypotheses
+    for x in items:
+        p=x.get("positioning_assessment") or {}
+        lines.append(f"- {x['ticker']}: monitor whether prior positioning is supported or contradicted by opening price and live flow.")
+        for h in hypotheses(p)[:4]:
+            lines.append(f"  - {h['horizon']} put {h['strike']}: {h['hypothesis']}; retention {_fmt(h['retention'])}; unverified.")
+    lines.append("")
     lines.append("## 7. Scenarios")
     for i in range(1, 4):
         lines += [f"### Scenario {i}", "- Setup condition: ", "- Trigger to act: ", "- Invalidation level: ", "- Target zone: ", ""]
@@ -762,7 +770,7 @@ PAGE = r"""<!doctype html>
 <style>
 body{max-width:1500px;margin:0 auto;padding:20px}.top{display:flex;justify-content:space-between;gap:15px;align-items:center}.muted{color:var(--muted,#94a3b8)}.grid{display:grid;grid-template-columns:repeat(3,minmax(280px,1fr));gap:14px}.card{background:var(--card,#111827);border:1px solid var(--border,#334155);border-radius:10px;padding:15px;margin:14px 0}.field-grid{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:8px}.field-grid label{display:grid;gap:3px;color:var(--muted,#94a3b8);font-size:12px}.field-grid input{width:100%;box-sizing:border-box}.section-title{font-size:16px;font-weight:700;margin:4px 0 10px}.badge{display:inline-block;padding:3px 7px;border-radius:999px;background:#24324a;font-size:11px}.event{display:grid;grid-template-columns:100px 1fr 120px;gap:8px;margin:6px 0}.event input,.event select{width:100%;box-sizing:border-box}.btn{cursor:pointer}.danger{color:#fb7185}.output{white-space:pre-wrap;background:#0b1220;padding:14px;border-radius:8px;max-height:520px;overflow:auto;font:12px ui-monospace,monospace}.not-provided{color:#fbbf24}.row-actions{display:flex;gap:8px;flex-wrap:wrap}.small{font-size:11px}@media(max-width:900px){.grid{grid-template-columns:1fr}.field-grid{grid-template-columns:repeat(2,minmax(120px,1fr))}}
 </style></head><body>
-<div class="top"><div><h1>Pre-Market Context Plan</h1><p class="muted">SPY · QQQ · IWM — context and journaling only; no trade recommendations or POP.</p></div><a class="btn btn-ghost" href="/">← OI Dashboard</a></div>
+<div class="top"><div><h1>Pre-Market Context Plan</h1><p class="muted">SPY · QQQ · IWM — context and journaling only; no trade recommendations or POP.</p></div><a class="btn btn-ghost" href="/premarket-plan/autopilot">Autopilot Control Center</a><a class="btn btn-ghost" href="/">← OI Dashboard</a></div>
 <div class="card"><div class="row-actions"><label>Date <input id="planDate" type="date"></label><button class="btn btn-primary" id="load">Load stored inputs</button><button class="btn btn-primary" id="save">Generate & save plan</button></div><p id="status" class="muted small"></p></div>
 <div class="card"><div class="section-title">1. Event calendar</div><p class="muted small">Enter events manually; blank means check the calendar.</p><div id="events"></div><button class="btn btn-ghost" id="addEvent">+ Add event</button></div>
 <div id="cards" class="grid"></div>
@@ -782,3 +790,30 @@ $('load').onclick=loadContext;
 $('save').onclick=async()=>{setStatus('Writing plan and CSV log…');let d=await fetch('/premarket-plan/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date:$('planDate').value,events,instruments:Object.values(instruments),context_loaded:loaded})}).then(r=>r.json());if(!d.ok){setStatus(d.error||'Save failed');return;}$('preview').textContent=d.markdown||'';setStatus('Saved '+d.path+'; '+(d.telegram&&d.telegram.status||'Telegram not sent'));};
 $('planDate').value=new Date().toISOString().slice(0,10);renderEvents();renderCards();setStatus('Click Load stored inputs to retrieve context.');
 </script></body></html>"""
+
+
+@premarket_plan_bp.route("/api/autopilot")
+def api_autopilot():
+    from ..services.positioning_autopilot import history, autopsy
+    from ..services.job_registry import is_enabled
+    day=_new_york_today().isoformat()
+    return jsonify({**history(),"day":day,"enabled":is_enabled("positioning_autopilot"),"autopsy":autopsy(day)})
+
+
+@premarket_plan_bp.route("/autopilot")
+def autopilot_page():
+    from ..services.autopilot_ui import PAGE
+    return render_template_string(PAGE)
+
+
+@premarket_plan_bp.route("/api/intelligence-lab")
+def intelligence_lab_report():
+    from ..services.intelligence_lab import report
+    return jsonify(report())
+
+@premarket_plan_bp.route("/api/intelligence-lab/export")
+def intelligence_lab_export():
+    from ..services.intelligence_lab import report
+    from flask import Response
+    return Response(json.dumps(report(include_rows=True),indent=2),mimetype="application/json",
+                    headers={"Content-Disposition":"attachment; filename=optionsdss-research.json"})

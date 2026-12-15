@@ -36,7 +36,8 @@ def start_daily():
         raise RuntimeError("; ".join(errors))
 
 
-def archive_recommendations():
+def archive_recommendations(frames=None):
+    frames=frames or {}
     import sqlite3,json
     from ..config import DB_PATH
     from . import delta_flow_live as flow
@@ -51,10 +52,17 @@ def archive_recommendations():
             keys=set((k[1],k[2]) for k,v in flow.STATE.items() if k[0]==symbol and v.get("day")==day)
         keys.update((("today","today"),("next","next")))
         for mode,selection in sorted(keys):
-            frame=flow.snapshot(symbol,2,mode,selection)
+            frame=frames.get((symbol,mode,selection))
+            if frame is None:
+                frame=flow.snapshot(symbol,2,mode,selection)
             if mode=="next" and frame.get("expiry"):
                 frame["oi_evidence"]=enrich_oi(DB_PATH,symbol,frame["expiry"],day,frame.get("strikes",[]),asof=now.isoformat())
                 frame["forward_direction"]=infer(frame)
+            # Keep decision inputs and final completed price reference, not repeated full candle history.
+            frame=dict(frame)
+            frame["rows"]=frame.get("rows",[])[-3:]
+            frame.pop("minute_notional",None)
+            frame.pop("minute_quality",None)
             with sqlite3.connect(DB_PATH,timeout=3) as con:
                 con.execute("""CREATE TABLE IF NOT EXISTS forward_recommendation_snapshots (
                     day TEXT, symbol TEXT, mode TEXT, captured TEXT, payload TEXT NOT NULL,
