@@ -333,6 +333,7 @@
         <summary>Core</summary>
         <div class="nav-items">
           <button type="button" class="nav-item active" data-tab="home">🏠 Home</button>
+          <a class="nav-item" href="/command-center/" target="_blank" rel="noopener">Command Center</a>
           <button type="button" class="nav-item" data-tab="dashboard">OI Viewer</button>
           <button type="button" class="nav-item" data-tab="aggregate">Aggregate</button>
           <button type="button" class="nav-item" data-tab="news">Market News</button>
@@ -3631,9 +3632,12 @@
   (function () {
     if (new URLSearchParams(location.search).get("embed")) return;
     function goHome() {
-      var b = document.querySelector('#nav-wrap [data-tab="home"]');
+      var requested = new URLSearchParams(location.search).get("tab");
+      var tabs = Array.from(document.querySelectorAll('#nav-wrap [data-tab]'));
+      var b = tabs.find(function(x){return x.dataset.tab===requested;}) || tabs.find(function(x){return x.dataset.tab==="home";});
       if (b) b.click();
-      [].forEach.call(document.querySelectorAll("#content .section"), function (s) { s.classList.toggle("active", s.id === "tab-home"); });
+      var active = b ? b.dataset.tab : "home";
+      [].forEach.call(document.querySelectorAll("#content .section"), function (s) { s.classList.toggle("active", s.id === "tab-"+active); });
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setTimeout(goHome, 400); });
     else setTimeout(goHome, 400);
