@@ -1868,7 +1868,7 @@ article{background:#1e293b;padding:18px;margin:12px 0;border-radius:8px}pre{whit
 </style></head><body><a href="/">OptionsDSS Home</a><h1>Earnings Intelligence</h1>
 <p>Past results, current financial health and forward expectations. Research only until institutional positioning and executable spreads are verified.</p>
 <select id="wl"></select><select id="days"><option>7</option><option selected>14</option><option>30</option><option>45</option></select>
-<button id="run">Analyze watchlist</button><a href="/earnings/intelligence/history">Saved analysis history (JSON)</a> <button id="learn">Evaluate saved predictions</button><pre id="learning"></pre><p id="status" role="status"></p><main id="results"></main>
+<button id="run">Analyze watchlist</button><a href="/earnings/intelligence/history">Saved analysis history (JSON)</a> <button id="learn">Evaluate saved predictions</button> <a href="/earnings/intelligence/learn">Experimental learning report</a><pre id="learning"></pre><p id="status" role="status"></p><main id="results"></main>
 <script>
 const el=id=>document.getElementById(id);
 async function get(url){const r=await fetch(url);const d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d;}
@@ -1880,7 +1880,9 @@ for(const symbol of d.symbols){el('status').textContent='Analyzing '+symbol+' ('
 try{const x=await get('intelligence/symbol?symbol='+encodeURIComponent(symbol)+'&days='+encodeURIComponent(el('days').value));if(!x.in_window)continue;
 const a=document.createElement('article');const h=document.createElement('h2');h.textContent=symbol+' | '+x.bias; a.append(h);
 for(const [k,v] of Object.entries(x.summary))line(a,k,v);line(a,'Trade status',x.trade_status);
-const detail=document.createElement('details');const title=document.createElement('summary');title.textContent='Financial history and forward estimates';detail.append(title);const pre=document.createElement('pre');pre.textContent=JSON.stringify({financials:x.financials,confluence:x.confluence},null,2);detail.append(pre);a.append(detail);el('results').append(a);
+const detail=document.createElement('details');const title=document.createElement('summary');title.textContent='Financial history and forward estimates';detail.append(title);const pre=document.createElement('pre');pre.textContent=JSON.stringify({financials:x.financials,confluence:x.confluence},null,2);detail.append(pre);a.append(detail);
+for(const candidate of (x.confluence?.candidates||[])){for(const trade of (candidate.trades||[])){const p=document.createElement('p');p.textContent=candidate.expiry+' '+trade.strategy+' '+trade.short+'/'+trade.long+' saved credit '+trade.credit;const verify=document.createElement('button');verify.textContent='Verify live quotes';verify.onclick=async()=>{verify.disabled=true;try{const response=await fetch('/earnings/intelligence/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,expiry:candidate.expiry,short:trade.short,long:trade.long,bias:candidate.bias})});line(a,'Live verification',JSON.stringify(await response.json()));}catch(e){line(a,'Verification error',e.message);}finally{verify.disabled=false;}};p.append(verify);a.append(p);}}
+el('results').append(a);
 }catch(e){line(el('results'),symbol,e.message);}}
 el('status').textContent='Completed '+n+' symbols. Unknown earnings dates are included for review.';
 }catch(e){el('status').textContent=e.message;}finally{button.disabled=false;}};
@@ -2067,3 +2069,84 @@ def intelligence_evaluate():
         con.commit()
         stats=con.execute("SELECT horizon,COUNT(*),AVG(correct),AVG(return_pct) FROM earnings_intelligence_outcomes GROUP BY horizon").fetchall()
     return jsonify({"evaluated":sum(r[1] for r in stats),"horizons":[dict(sessions=r[0],sample=r[1],direction_accuracy=round(r[2]*100,2),mean_underlying_return_pct=round(r[3],2)) for r in stats],"model_status":"Evaluation baseline only; no trained model or option P&L","entry_reference":"First completed daily close after snapshot date"})
+
+
+@earnings_bp.route("/intelligence/verify",methods=["POST"])
+def intelligence_verify():
+    """Explicit quote check for a saved candidate; never submits orders."""
+    import re
+    from datetime import timezone
+    from ..services.tastytrade_feed import feed
+    body=request.get_json(silent=True) or {}
+    sym=str(body.get("symbol","")).upper()
+    bias=body.get("bias")
+    try:
+        expiry=date.fromisoformat(body["expiry"])
+        short=float(body["short"]); long=float(body["long"])
+        if not re.fullmatch(r"[A-Z]{1,6}",sym) or bias not in ("bullish","bearish") or not all(math.isfinite(v) and 0<v<100000 for v in (short,long)):
+            raise ValueError()
+        if not 15<=(expiry-date.today()).days<=45 or not (short>long if bias=="bullish" else short<long):
+            raise ValueError()
+    except (ValueError,KeyError,TypeError):
+        return jsonify(error="Invalid standard equity spread"),400
+    kind="P" if bias=="bullish" else "C"
+    quotes=[]
+    for strike in (short,long):
+        occ=f"{sym:<6}{expiry:%y%m%d}{kind}{round(strike*1000):08d}"
+        q=feed.get_snapshot(occ)
+        try:
+            stamp=datetime.fromisoformat(str(q.get("updated_at")).replace("Z","+00:00"))
+            age=(datetime.now(timezone.utc)-stamp).total_seconds()
+            bid=float(q["bid"]); ask=float(q["ask"])
+            if q.get("status")!="live" or not 0<=age<=60 or not 0<bid<=ask or (ask-bid)/((ask+bid)/2)>.15:
+                raise ValueError()
+        except (ValueError,TypeError,KeyError):
+            return jsonify(status="NO TRADE",reason="Missing, stale or illiquid live quote",contract=occ)
+        quotes.append(dict(contract=occ,bid=bid,ask=ask,age_seconds=age))
+    credit=quotes[0]["bid"]-quotes[1]["ask"]
+    width=abs(short-long)
+    rr=credit/(width-credit) if 0<credit<width else None
+    return jsonify(status="Quote check passed; conditional only" if rr is not None and rr>=1 else "NO TRADE",
+                   credit=credit,reward_risk=rr,quotes=quotes,
+                   max_profit=credit*100 if rr is not None else None,max_loss=(width-credit)*100 if rr is not None else None,
+                   reason="Live POP, contract deliverables, current positioning and earnings must still be verified")
+
+
+@earnings_bp.route("/intelligence/learn")
+def intelligence_learn():
+    """Experimental chronological logistic baseline; never changes trade gates."""
+    from contextlib import closing
+    from datetime import timedelta
+    with closing(sqlite3.connect(DB_PATH,timeout=10)) as con:
+        exists=con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='earnings_intelligence_outcomes'").fetchone()
+        if not exists: return jsonify(status="Evaluate predictions first")
+        rows=con.execute("SELECT h.created_at,h.payload,o.correct FROM earnings_intelligence_history h JOIN earnings_intelligence_outcomes o ON o.snapshot_id=h.id WHERE o.horizon=5 ORDER BY h.created_at").fetchall()
+    samples=[]
+    for ts,raw,y in rows:
+        p=json.loads(raw); m=p.get("financials",{}).get("recommendation_model") or {}
+        a=m.get("long_term_score"); b=m.get("short_term_score")
+        if a is None or b is None: continue
+        samples.append((ts[:10],[1,abs(float(a)-5)/5,abs(float(b)-5)/5],int(y)))
+    if len(samples)<100: return jsonify(status="Collecting data",samples=len(samples),minimum=100)
+    split=samples[int(len(samples)*.8)][0]
+    cutoff=(date.fromisoformat(split)-timedelta(days=60)).isoformat()
+    train=[(x,y) for d,x,y in samples if d<cutoff]
+    test=[(x,y) for d,x,y in samples if d>=split]
+    if len(train)<50 or len(test)<20 or len({y for x,y in train})<2:
+        return jsonify(status="Insufficient independent chronological samples",train=len(train),test=len(test))
+    w=[0.,0.,0.]
+    def predict(x):
+        z=max(-30,min(30,sum(a*b for a,b in zip(w,x))))
+        return 1/(1+math.exp(-z))
+    for _ in range(400):
+        grad=[0.,0.,0.]
+        for x,y in train:
+            err=predict(x)-y
+            for j in range(3): grad[j]+=err*x[j]
+        for j in range(3): w[j]-=.2*(grad[j]/len(train)+(.01*w[j] if j else 0))
+    baseline=sum(y for x,y in train)/len(train)
+    return jsonify(status="Experimental holdout evaluation only",train=len(train),test=len(test),split=split,
+                   brier= sum((predict(x)-y)**2 for x,y in test)/len(test),
+                   baseline_brier=sum((baseline-y)**2 for x,y in test)/len(test),
+                   accuracy=sum(int((predict(x)>=.5)==bool(y)) for x,y in test)/len(test),
+                   coefficients=w,model_version="logistic-direction-v1")
