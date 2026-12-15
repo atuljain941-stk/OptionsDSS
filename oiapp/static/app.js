@@ -5311,22 +5311,21 @@ function _renderSectorQuadrant(data, el) {
           <span style="font-size:11px;color:var(--text);font-weight:600">${s.sector.split(' ').slice(0,2).join(' ')}</span>
           <div style="display:flex;gap:8px;align-items:center">
             <span style="font-size:10px;color:${(s.chg_5d||0)>=0?'#22c55e':'#ef4444'}">${(s.chg_5d||0)>=0?'+':''}${s.chg_5d||0}%</span>
-            <span style="font-size:9px;color:var(--muted)">RSI${s.rsi||'—'}</span>
-            <span style="font-size:9px;font-weight:700;color:${(s.rsi_diff||0)>=20?'#ef4444':(s.rsi_diff||0)<=-20?'#22c55e':'#64748b'}">Δ${s.rsi_diff>=0?'+':''}${s.rsi_diff||0}</span>
+            <span style="font-size:10px;font-weight:600;color:${titleColor}">${(s.quadrant_symbols||[]).join(", ") || "—"}</span>
           </div>
         </div>`).join('')}
       ${!items.length ? '<div style="color:var(--muted);font-size:11px">None</div>' : ''}
     </div>`;
   el.innerHTML = `
     <div class="card" style="padding:14px;margin-bottom:12px">
-      <div class="card-title" style="margin-bottom:12px">📊 Sector 4-Quadrant  <span style="font-size:11px;color:var(--muted);font-weight:400">· 5-day momentum × RSIDiff90 signal</span></div>
+      <div class="card-title" style="margin-bottom:12px">📊 Sector 4-Quadrant  <span style="font-size:11px;color:var(--muted);font-weight:400">· Sector momentum and top 5 directional stocks</span></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-        ${quad(1,'↗ BULLISH  (5d up · not overbought)','#22c55e', q[1])}
-        ${quad(3,'→ EXTENDED  (5d up · RSIDiff90 ≥ +20)','#f59e0b', q[3])}
-        ${quad(2,'↑ RECOVERING  (5d down · RSIDiff90 ≥ 0)','#4ade80', q[2])}
-        ${quad(4,'↓ BEARISH  (5d down · RSIDiff90 < 0)','#ef4444', q[4])}
+        ${quad(1,'↗ BULLISH','#22c55e', q[1])}
+        ${quad(3,'→ EXTENDED','#f59e0b', q[3])}
+        ${quad(2,'↑ RECOVERING','#4ade80', q[2])}
+        ${quad(4,'↓ BEARISH','#ef4444', q[4])}
       </div>
-      <div style="font-size:10px;color:var(--muted);margin-top:8px">Quadrant logic: X = 5-day price change · Δ = RSIDiff90 = RSI14−EMA90(RSI14). EXTENDED requires Δ ≥ +20; normal 5d-up names stay in BULLISH/ADVANCING.</div>
+      <div style="font-size:10px;color:var(--muted);margin-top:8px">Stocks ranked against sector ETF using five matching cached bars from the default watchlist. Bearish: weakest; other quadrants: strongest. — means no qualifying cached matches.</div>
     </div>`;
 }
 
