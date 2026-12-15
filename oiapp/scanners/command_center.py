@@ -37,12 +37,24 @@ def snapshot():
                 if len(rows)<=n: return None
                 a,b=rows[0]["close"],rows[n]["close"]
                 return round((a/b-1)*100,2) if a is not None and b else None
-            return dict(symbol=sym,as_of=rows[0]["date"] if rows else None,close=rows[0]["close"] if rows else None,d1=ret(1),d5=ret(5),d20=ret(20))
+            return dict(symbol=sym,as_of=rows[0]["date"] if rows else None,close=rows[0]["close"] if rows else None,d1=ret(1),d5=ret(5),d20=ret(20),prior5=round((rows[5]["close"]/rows[10]["close"]-1)*100,2) if len(rows)>10 and rows[5]["close"] is not None and rows[10]["close"] else None, sessions=[x["date"] for x in rows[:11]])
         markets=[price(s) for s in MARKETS]
         sectors=[dict(price(s),name=n) for s,n in SECTORS.items()]
         spy=markets[0]
         for s in sectors:
             s["relative5"]=round(s["d5"]-spy["d5"],2) if s["d5"] is not None and spy["d5"] is not None and s["as_of"]==spy["as_of"] else None
+        for sec in sectors:
+            sec["rotation"]="Unconfirmed"
+            if sec["sessions"]!=spy["sessions"] or len(sec["sessions"])<11: continue
+            if any(sec[k] is None for k in ("d5","prior5")) or spy["prior5"] is None or sec["relative5"] is None: continue
+            prev=sec["prior5"]-spy["prior5"]
+            now=sec["relative5"]
+            sec["rotation_shift"]=round(now-prev,2)
+            if now>0 and sec["d5"]>0 and (prev<=0 or sec["prior5"]<=0): sec["rotation"]="Bullish turn"
+            elif now<0 and sec["d5"]<0 and (prev>=0 or sec["prior5"]>=0): sec["rotation"]="Bearish turn"
+            elif now>0 and sec["d5"]>0: sec["rotation"]="Bullish leadership"
+            elif now<0 and sec["d5"]<0: sec["rotation"]="Bearish leadership"
+            else: sec["rotation"]="Mixed"
         sectors.sort(key=lambda x:x["relative5"] if x["relative5"] is not None else -999,reverse=True)
         planrows=query("plan","SELECT plan_date,payload_json,updated_at FROM premarket_plans WHERE plan_date=?",(today.isoformat(),))
         plan=None
@@ -54,16 +66,31 @@ def snapshot():
             ph=",".join("?" for _ in symbols)
             earnings=query("earnings",f"""SELECT symbol,next_earn_date,last_earn_date,last_surprise_pct,earn_reaction_pct,fetch_date FROM earnings_calendar WHERE symbol IN ({ph}) AND (next_earn_date BETWEEN ? AND ? OR last_earn_date BETWEEN ? AND ?) ORDER BY next_earn_date""",(*symbols,today.isoformat(),(today+timedelta(days=7)).isoformat(),(today-timedelta(days=3)).isoformat(),today.isoformat()))
             tech=query("technical",f"""SELECT t.symbol,t.date,t.close,t.ema13,t.ema50,t.rsidiff90,t.rsidiff90_trusted,t.macd_hist FROM technical_snapshot t WHERE t.symbol IN ({ph}) AND t.timeframe='1d' AND t.date=(SELECT MAX(z.date) FROM technical_snapshot z WHERE z.symbol=t.symbol AND z.timeframe=t.timeframe AND z.date<?)""",(*symbols,today.isoformat()))
+            mapping={"Technology":"XLK","Financial Services":"XLF","Healthcare":"XLV","Consumer Cyclical":"XLY","Consumer Defensive":"XLP","Energy":"XLE","Industrials":"XLI","Basic Materials":"XLB","Real Estate":"XLRE","Utilities":"XLU","Communication Services":"XLC"}
+            mapping.update({name:etf for etf,name in SECTORS.items()})
+            sector_rows=query("sector membership",f"SELECT symbol,sector FROM sector_cache WHERE symbol IN ({ph})",symbols)
+            membership={x["symbol"]:mapping.get(x["sector"]) for x in sector_rows}
+            by_etf={x["symbol"]:x for x in sectors}
             for t in tech:
                 c,e,f,r=t["close"],t["ema13"],t["ema50"],t["rsidiff90"]
                 if not t["rsidiff90_trusted"] or any(v is None or not math.isfinite(v) for v in (c,e,f,r)): continue
                 if (today-__import__("datetime").date.fromisoformat(t["date"][:10])).days>5: continue
+                sec=by_etf.get(membership.get(t["symbol"]))
+                if sec and sec["rotation"] in ("Bullish turn","Bearish turn","Bullish leadership","Bearish leadership"):
+                    p=price(t["symbol"])
+                    sign=1 if sec["rotation"].startswith("Bullish") else -1
+                    if p["sessions"]==sec["sessions"]==spy["sessions"] and p["d5"] is not None and p["as_of"]==t["date"][:10]:
+                        rs_sector=p["d5"]-sec["d5"]
+                        rs_market=p["d5"]-spy["d5"]
+                        if sign*rs_sector>0 and sign*rs_market>0 and sign*p["d5"]>0 and sign*(c-e)>0 and sign*r>0:
+                            focus.append(dict(t,label=sec["rotation"]+" / "+("strong stock" if sign>0 else "weak stock"),sector=sec["symbol"],rs_sector=round(rs_sector,2),rs_market=round(rs_market,2),rotation_rank=2 if sec["rotation"].endswith("turn") else 1,extended=abs(r)>=20))
+                            continue
                 if abs(r)>=20: label="Extended / reversal watch"
                 elif c>e>f and r>=10: label="Bullish momentum watch"
                 elif c<e<f and r<=-10: label="Bearish momentum watch"
                 else: continue
                 focus.append(dict(t,label=label))
-            focus.sort(key=lambda x:abs(x["rsidiff90"]),reverse=True)
+            focus.sort(key=lambda x:(x.get("rotation_rank",0),not x.get("extended",False),abs(x.get("rs_sector",0))+abs(x.get("rs_market",0)),abs(x["rsidiff90"])),reverse=True)
             saved=query("saved earnings",f"""SELECT h.symbol,h.created_at,h.payload FROM earnings_intelligence_history h WHERE h.symbol IN ({ph}) AND h.id=(SELECT MAX(z.id) FROM earnings_intelligence_history z WHERE z.symbol=h.symbol) ORDER BY h.created_at DESC LIMIT 12""",symbols)
             for x in saved:
                 try:

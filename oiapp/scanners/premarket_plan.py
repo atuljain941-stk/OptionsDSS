@@ -571,6 +571,36 @@ def _write_csv_log(payload):
         writer.writerows(sorted(by_key.values(), key=lambda r: (r.get("date", ""), r.get("ticker", ""))))
 
 
+def _telegram_summary(payload):
+    """One actionable conditional line per index; full analysis stays saved."""
+    lines = [f"Daily trading plan | {payload['date']}"]
+    for x in payload.get("instruments") or []:
+        p=x.get("positioning_assessment") or {}
+        l=x.get("levels") or {}
+        bias=str(p.get("bias") or "unknown").lower()
+        label={"bullish":"Bullish (provisional)","bearish":"Bearish (provisional)"}.get(bias,"Unconfirmed")
+        def level(k):
+            v=_num(l.get(k))
+            return _fmt(v) if v is not None and v>0 else "N/A"
+        move=_num(x.get("implied_move_pct"))
+        lo=_num(x.get("lower_band")); hi=_num(x.get("upper_band"))
+        expected=f"±{_fmt(move)}% ({_fmt(lo)}–{_fmt(hi)})" if move is not None and lo is not None and hi is not None else "N/A"
+        trigger=level("prior_day_high" if bias=="bullish" else "prior_day_low")
+        spot=_num(x.get("spot")); prior=_num(x.get("prior_close"))
+        pdlo=_num(l.get("prior_day_low")); pdhi=_num(l.get("prior_day_high"))
+        inconsistent=prior is not None and pdlo is not None and pdhi is not None and not pdlo<=prior<=pdhi
+        if inconsistent:
+            action="WAIT: inconsistent prior levels"
+        elif bias=="bullish" and trigger!="N/A":
+            action=f"Bull put spread only above {trigger} + positive live flow"
+        elif bias=="bearish" and trigger!="N/A":
+            action=f"Bear call spread only below {trigger} + negative live flow"
+        else:
+            action="WAIT for price/flow confirmation"
+        lines.append(f"{x.get('ticker')} | {label} | EM {expected} | OI walls P{level('largest_put_oi_strike')}/C{level('largest_call_oi_strike')} | Flip {level('gex_flip')} | {action}")
+    return "\n".join(lines)
+
+
 def _telegram(markdown):
     try:
         from ..services.telegram_alerts import send_telegram_message, telegram_configured
@@ -613,7 +643,7 @@ def _save_payload(payload):
     path = PLAN_DIR / f"premarket-plan-{payload['date']}.md"
     path.write_text(markdown, encoding="utf-8")
     _write_csv_log(payload)
-    telegram = _telegram(markdown)
+    telegram = _telegram(_telegram_summary(payload))
     con = _connect()
     try:
         _ensure_plan_tables(con)
