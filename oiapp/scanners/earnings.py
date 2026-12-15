@@ -1853,3 +1853,92 @@ def _suggest_post_earnings_trades(sym, spot, earn_reaction, post_move, recent_tr
 
     trades.sort(key=lambda x: -x["confidence"])
     return trades[:3]
+
+
+# Earnings Intelligence v1: explicit watchlist, read-only screening.
+@earnings_bp.route("/intelligence")
+def intelligence_page():
+    from flask import render_template_string
+    return render_template_string("""<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Earnings Intelligence</title><style>
+body{font:15px system-ui;background:#101827;color:#e2e8f0;margin:32px}a{color:#93c5fd}
+button,select{padding:9px;margin:6px;background:#243247;color:white;border:1px solid #64748b}
+article{background:#1e293b;padding:18px;margin:12px 0;border-radius:8px}pre{white-space:pre-wrap}
+</style></head><body><a href="/">OptionsDSS Home</a><h1>Earnings Intelligence</h1>
+<p>Past results, current financial health and forward expectations. Research only until institutional positioning and executable spreads are verified.</p>
+<select id="wl"></select><select id="days"><option>7</option><option selected>14</option><option>30</option><option>45</option></select>
+<button id="run">Analyze watchlist</button><p id="status" role="status"></p><main id="results"></main>
+<script>
+const el=id=>document.getElementById(id);
+async function get(url){const r=await fetch(url);const d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d;}
+function line(parent,label,value){const p=document.createElement('p');p.textContent=label+': '+(value??'Unavailable');parent.append(p);}
+async function init(){try{const d=await get('intelligence/watchlists');for(const w of d){const o=document.createElement('option');o.value=w.id;o.textContent=w.name;el('wl').append(o);}}catch(e){el('status').textContent=e.message;}}
+el('run').onclick=async()=>{const button=el('run');button.disabled=true;el('results').replaceChildren();
+try{const d=await get('intelligence/watchlists/'+encodeURIComponent(el('wl').value));let n=0;
+for(const symbol of d.symbols){el('status').textContent='Analyzing '+symbol+' ('+(++n)+'/'+d.symbols.length+')';
+try{const x=await get('intelligence/symbol?symbol='+encodeURIComponent(symbol)+'&days='+encodeURIComponent(el('days').value));if(!x.in_window)continue;
+const a=document.createElement('article');const h=document.createElement('h2');h.textContent=symbol+' | '+x.bias; a.append(h);
+for(const [k,v] of Object.entries(x.summary))line(a,k,v);line(a,'Trade status',x.trade_status);
+const detail=document.createElement('details');const title=document.createElement('summary');title.textContent='Financial history and forward estimates';detail.append(title);const pre=document.createElement('pre');pre.textContent=JSON.stringify(x.financials,null,2);detail.append(pre);a.append(detail);el('results').append(a);
+}catch(e){line(el('results'),symbol,e.message);}}
+el('status').textContent='Completed '+n+' symbols. Unknown earnings dates are included for review.';
+}catch(e){el('status').textContent=e.message;}finally{button.disabled=false;}};
+init();
+</script></body></html>""")
+
+
+@earnings_bp.route("/intelligence/watchlists")
+def intelligence_watchlists():
+    with sqlite3.connect(DB_PATH, timeout=10) as con:
+        rows = con.execute("SELECT id,name FROM watchlists ORDER BY name").fetchall()
+    return jsonify([{"id": r[0], "name": r[1]} for r in rows])
+
+
+@earnings_bp.route("/intelligence/watchlists/<int:watchlist_id>")
+def intelligence_members(watchlist_id):
+    symbols = _get_watchlist_symbols(watchlist_id)
+    if symbols is None:
+        return jsonify({"error": "Watchlist unavailable"}), 503
+    return jsonify({"symbols": [s for s in symbols if _is_equity(s)]})
+
+
+@earnings_bp.route("/intelligence/symbol")
+def intelligence_symbol():
+    import re
+    import statistics
+    sym = (request.args.get("symbol") or "").upper().strip()
+    days = request.args.get("days", 14, type=int)
+    if not re.fullmatch(r"[A-Z0-9.-]{1,20}", sym) or not _is_equity(sym) or days not in (7,14,30,45):
+        return jsonify({"error": "Invalid equity symbol or earnings window"}), 400
+    data = _fetch_earnings_data(sym)
+    if data.get("error"):
+        return jsonify(data), 502
+    nd = data.get("next_earnings_date")
+    try:
+        remaining = (date.fromisoformat(nd) - date.today()).days
+    except (ValueError, TypeError):
+        remaining = None
+    model = data.get("recommendation_model") or {}
+    moves = [v for v in (data.get("post_earnings_moves") or []) if isinstance(v,(int,float)) and math.isfinite(v)]
+    surprises = [v["surprise_pct"] for v in (data.get("eps_history") or []) if v.get("surprise_pct") is not None]
+    summary = {
+        "Next earnings (provider estimate)": nd,
+        "Days to earnings": remaining,
+        "Long-term financial score / 10": model.get("long_term_score"),
+        "Near-term financial score / 10": model.get("short_term_score"),
+        "EPS beat rate %": round(100*sum(v>0 for v in surprises)/len(surprises),1) if surprises else None,
+        "Historical mean absolute reaction %": round(statistics.mean(map(abs,moves)),2) if moves else None,
+        "Historical reaction sample": len(moves),
+        "EPS revision trend (not management guidance)": data.get("eps_revision_trend"),
+        "Current quarter consensus EPS": data.get("next_eps_est_avg"),
+        "Current quarter consensus revenue (billions)": data.get("next_rev_est_avg"),
+        "OI / gamma / delta confirmation": "Not verified",
+        "Implied earnings move": "Not available",
+        "POP and executable reward/risk": "Not available",
+    }
+    return jsonify({"symbol":sym,"in_window":remaining is None or 0<=remaining<=days,
+                    "bias":model.get("short_term_label") or "Unknown",
+                    "summary":summary,"financials":data,
+                    "trade_status":"NO TRADE - institutional positioning and live spread pricing not verified",
+                    "as_of":datetime.now().isoformat(),"model_version":"earnings-intelligence-v1"})
