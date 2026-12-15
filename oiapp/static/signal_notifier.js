@@ -464,6 +464,7 @@ function openSourceModal(source = null) {
   $('sn-f-sp-min-oi').value = source?.min_total_oi ?? 50000;
   $('sn-f-sp-min-volume').value = source?.min_avg_daily_volume ?? 1000000;
 
+  loadPatternPicker(source);
   let cfg={};
   if(source?.kind==='mrt_scanner'){try{cfg=JSON.parse(source.query_text||'{}')}catch(e){showModalError('Invalid saved scanner configuration');}}
   for(const k of ['mrt_scanner','momentum_ui']){
@@ -528,6 +529,14 @@ function buildSourcePayload() {
     payload.min_total_oi = Math.max(0, parseInt($('sn-f-sp-min-oi').value || '50000', 10) || 50000);
     payload.min_avg_daily_volume = Math.max(0, parseFloat($('sn-f-sp-min-volume').value || '1000000') || 1000000);
     if (!payload.label) payload.label = 'Swing Positioning Scanner';
+  }
+  if(kind==='price_patterns'){
+    payload.watchlist_id=$('sn-pattern-watchlist').value;
+    const patterns=[...document.querySelectorAll('.sn-pattern-choice:checked')].map(x=>x.value);
+    const timeframe=$('sn-pattern-tf').value,bar_offset=Number($('sn-pattern-offset').value);
+    if(!payload.watchlist_id||!patterns.length||!timeframe||!Number.isInteger(bar_offset)||bar_offset<0||bar_offset>100)throw Error('Select watchlist, patterns, timeframe and valid candle offset');
+    payload.query_text=JSON.stringify({patterns,timeframe,bar_offset});
+    if(!payload.label)payload.label='Price Action Patterns';
   }
   if(['mrt_scanner','momentum_ui'].includes(kind)){
     const cfg=JSON.parse($('sn-'+kind+'-config').value);
@@ -1048,3 +1057,15 @@ async function init() {
 }
 
 window.addEventListener('DOMContentLoaded', init);
+
+async function loadPatternPicker(source){
+  const cfg=source?.kind==='price_patterns'?JSON.parse(source.query_text||'{}'):{};
+  $('sn-pattern-watchlist').innerHTML=watchlistOptionsHtml(source?.watchlist_id||'');
+  $('sn-pattern-offset').value=cfg.bar_offset??1;
+  try{
+    const d=await api('/pattern-scanner/patterns');
+    $('sn-pattern-tf').innerHTML=(d.timeframes||[]).map(t=>'<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
+    $('sn-pattern-tf').value=cfg.timeframe||'1d';
+    $('sn-pattern-choices').innerHTML=(d.patterns||[]).map(p=>'<label style="display:block"><input type="checkbox" class="sn-pattern-choice" value="'+esc(p.key)+'" '+((cfg.patterns||[]).includes(p.key)?'checked':'')+'> '+esc(p.label)+' ('+esc(p.category)+')</label>').join('');
+  }catch(e){showModalError('Pattern picker: '+e.message)}
+}
