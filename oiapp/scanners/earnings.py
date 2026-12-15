@@ -1868,7 +1868,7 @@ article{background:#1e293b;padding:18px;margin:12px 0;border-radius:8px}pre{whit
 </style></head><body><a href="/">OptionsDSS Home</a><h1>Earnings Intelligence</h1>
 <p>Past results, current financial health and forward expectations. Research only until institutional positioning and executable spreads are verified.</p>
 <select id="wl"></select><select id="days"><option>7</option><option selected>14</option><option>30</option><option>45</option></select>
-<button id="run">Analyze watchlist</button><p id="status" role="status"></p><main id="results"></main>
+<button id="run">Analyze watchlist</button><a href="/earnings/intelligence/history">Saved analysis history (JSON)</a><p id="status" role="status"></p><main id="results"></main>
 <script>
 const el=id=>document.getElementById(id);
 async function get(url){const r=await fetch(url);const d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d;}
@@ -1880,7 +1880,7 @@ for(const symbol of d.symbols){el('status').textContent='Analyzing '+symbol+' ('
 try{const x=await get('intelligence/symbol?symbol='+encodeURIComponent(symbol)+'&days='+encodeURIComponent(el('days').value));if(!x.in_window)continue;
 const a=document.createElement('article');const h=document.createElement('h2');h.textContent=symbol+' | '+x.bias; a.append(h);
 for(const [k,v] of Object.entries(x.summary))line(a,k,v);line(a,'Trade status',x.trade_status);
-const detail=document.createElement('details');const title=document.createElement('summary');title.textContent='Financial history and forward estimates';detail.append(title);const pre=document.createElement('pre');pre.textContent=JSON.stringify(x.financials,null,2);detail.append(pre);a.append(detail);el('results').append(a);
+const detail=document.createElement('details');const title=document.createElement('summary');title.textContent='Financial history and forward estimates';detail.append(title);const pre=document.createElement('pre');pre.textContent=JSON.stringify({financials:x.financials,confluence:x.confluence},null,2);detail.append(pre);a.append(detail);el('results').append(a);
 }catch(e){line(el('results'),symbol,e.message);}}
 el('status').textContent='Completed '+n+' symbols. Unknown earnings dates are included for review.';
 }catch(e){el('status').textContent=e.message;}finally{button.disabled=false;}};
@@ -1937,8 +1937,79 @@ def intelligence_symbol():
         "Implied earnings move": "Not available",
         "POP and executable reward/risk": "Not available",
     }
-    return jsonify({"symbol":sym,"in_window":remaining is None or 0<=remaining<=days,
+    payload = {"symbol":sym,"in_window":remaining is None or 0<=remaining<=days or -days<=remaining<0,
                     "bias":model.get("short_term_label") or "Unknown",
                     "summary":summary,"financials":data,
                     "trade_status":"NO TRADE - institutional positioning and live spread pricing not verified",
-                    "as_of":datetime.now().isoformat(),"model_version":"earnings-intelligence-v1"})
+                    "as_of":datetime.now().isoformat(),"model_version":"earnings-intelligence-v2"}
+    if payload["in_window"]:
+        try:
+            payload["confluence"] = _intelligence_confluence(sym,data,model)
+        except Exception as exc:
+            payload["confluence"] = {"status":"NO TRADE","reason":"Confluence unavailable: "+type(exc).__name__}
+        payload["trade_status"] = payload["confluence"]["reason"]
+        _save_intelligence_snapshot(payload)
+    return jsonify(payload)
+
+def _intelligence_confluence(sym, data, model):
+    """Reuse completed-bar momentum and existing historical positioning gates."""
+    from contextlib import closing
+    from datetime import timedelta
+    from ..services.market_data_access import connection, history
+    from ..services.delta_flow import ET
+    from ..services.momentum_engine import detect
+    from .mrt_scanner import analyze
+    today = datetime.now(ET).date()
+    result = {"status": "NO TRADE", "reason": "No aligned completed-bar setup"}
+    frame = history(sym, "1d")
+    if frame is None or len(frame)<100:
+        return result
+    t = detect(frame, {})
+    label = (model.get("short_term_label") or "").lower()
+    if not t or t["bias"] not in label:
+        return result
+    bias = t["bias"]
+    sign = 1 if bias=="bullish" else -1
+    for symbol, tf, key in ((sym,"1w","weekly"),("SPY","1d","market")):
+        f = history(symbol,tf)
+        if f is None or len(f)<50:
+            return dict(result,reason=key+" history unavailable")
+        c=f.Close
+        aligned=sign*(float(c.ewm(span=13,adjust=False).mean().iloc[-1])-float(c.ewm(span=50,adjust=False).mean().iloc[-1]))>0
+        t[key]="aligned" if aligned else "opposed"
+        if not aligned:
+            return dict(result,reason=key+" trend opposed",technical=t)
+    level=t["level"]
+    if sign*(t["spot"]-level)<=0:
+        return result
+    t.update(symbol=sym,zones=[dict(tf="1d",lo=level,hi=level)])
+    with closing(connection()) as con:
+        expiries=[r[0] for r in con.execute("SELECT DISTINCT expiration FROM options WHERE symbol=? AND expiration BETWEEN ? AND ? ORDER BY expiration",(sym,(today+timedelta(days=15)).isoformat(),(today+timedelta(days=45)).isoformat()))]
+        candidates=[]
+        for expiry in sorted(expiries,key=lambda e:abs((date.fromisoformat(e)-today).days-30)):
+            x=dict(t)
+            analyze(con,x,expiry,(date.fromisoformat(expiry)-today).days,"1h",.65,1,today,30,65,defer_spreads=False)
+            candidates.append(x)
+            if x.get("trades"):
+                break
+    return dict(result,reason="Conditional saved-quote candidates require live verification" if any(x.get("trades") for x in candidates) else "No qualified spread",technical=t,candidates=candidates)
+
+
+def _save_intelligence_snapshot(payload):
+    from contextlib import closing
+    from flask import current_app
+    with closing(sqlite3.connect(DB_PATH,timeout=10)) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS earnings_intelligence_history (id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL)")
+        con.execute("INSERT INTO earnings_intelligence_history(symbol,created_at,payload) VALUES(?,?,?)",(payload["symbol"],payload["as_of"],current_app.json.dumps(payload)))
+        con.commit()
+
+
+@earnings_bp.route("/intelligence/history")
+def intelligence_history():
+    from contextlib import closing
+    with closing(sqlite3.connect(DB_PATH,timeout=10)) as con:
+        exists=con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='earnings_intelligence_history'").fetchone()
+        if not exists:
+            return jsonify([])
+        rows=con.execute("SELECT id,symbol,created_at,payload FROM earnings_intelligence_history ORDER BY id DESC LIMIT 100").fetchall()
+    return jsonify([dict(id=r[0],symbol=r[1],created_at=r[2],snapshot=json.loads(r[3])) for r in rows])
