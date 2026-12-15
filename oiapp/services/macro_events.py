@@ -72,13 +72,14 @@ _BUILTIN_EVENTS_2026: List[Dict[str, Any]] = [
     {"date":"2026-10-28", "time":"14:00", "title":"FOMC Rate Decision", "impact":"high", "source":"Fed", "detail":"FOMC day · decision 2:00 ET · press conference usually 2:30 ET"},
     {"date":"2026-12-09", "time":"14:00", "title":"FOMC Rate Decision", "impact":"high", "source":"Fed", "detail":"FOMC day · decision 2:00 ET · press conference usually 2:30 ET"},
 
+    {"date":"2026-12-15","time":"08:30","title":"Producer Price Index","impact":"high","source":"BLS","detail":"November PPI inflation release"},
     # Selected BLS high-impact releases visible in the 2026 BLS calendar snapshot.
     {"date":"2026-06-05", "time":"08:30", "title":"Employment Situation", "impact":"high", "source":"BLS", "detail":"Monthly payrolls / unemployment release"},
     {"date":"2026-06-10", "time":"08:30", "title":"Consumer Price Index", "impact":"high", "source":"BLS", "detail":"CPI inflation release"},
-    {"date":"2026-06-11", "time":"08:30", "title":"Producer Price Index", "impact":"medium", "source":"BLS", "detail":"PPI inflation release"},
+    {"date":"2026-06-11", "time":"08:30", "title":"Producer Price Index", "impact":"high", "source":"BLS", "detail":"PPI inflation release"},
     {"date":"2026-07-02", "time":"08:30", "title":"Employment Situation", "impact":"high", "source":"BLS", "detail":"Monthly payrolls / unemployment release"},
     {"date":"2026-07-14", "time":"08:30", "title":"Consumer Price Index", "impact":"high", "source":"BLS", "detail":"CPI inflation release"},
-    {"date":"2026-07-15", "time":"08:30", "title":"Producer Price Index", "impact":"medium", "source":"BLS", "detail":"PPI inflation release"},
+    {"date":"2026-07-15", "time":"08:30", "title":"Producer Price Index", "impact":"high", "source":"BLS", "detail":"PPI inflation release"},
     {"date":"2026-08-07", "time":"08:30", "title":"Employment Situation", "impact":"high", "source":"BLS", "detail":"Monthly payrolls / unemployment release"},
     {"date":"2026-08-12", "time":"08:30", "title":"Consumer Price Index", "impact":"high", "source":"BLS", "detail":"CPI inflation release"},
 ]
@@ -171,10 +172,32 @@ def get_macro_message_board(days_back: int = 0, days_ahead: int = 3) -> Dict[str
         detail = f" · {e.get('detail')}" if e.get("detail") else ""
         messages.append(f"{tag} {impact}: {e.get('title')} {e.get('date_label')} {e.get('time_label')} ({e.get('status')}){detail}")
     if not messages:
-        messages.append("✅ No high-impact macro events found in the next few days. Check earnings and OI/GEX before entry.")
+        messages.append("⚠️ No events in the local calendar. Coverage is incomplete; verify official economic calendars before entry.")
     return {
         "now_et": now.isoformat(),
         "events": events,
         "messages": messages,
         "source_note": "Built-in high-impact calendar plus optional data/macro_events.json overrides",
     }
+
+
+def send_macro_alerts():
+    """Opt-in scheduled reminder, persisted per event and reminder stage."""
+    import sqlite3
+    from ..config import DB_PATH
+    from .telegram_alerts import send_telegram_message, telegram_configured
+    if not telegram_configured():return
+    now=_now_et()
+    for ev in get_macro_message_board(days_ahead=1)["events"]:
+        if ev["impact"]!="high" or not ev["is_today"]:continue
+        mins=ev["minutes_until"]
+        stage="advance" if 30<mins<=180 else "imminent" if 0<=mins<=30 else "released" if -30<=mins<0 else None
+        if not stage:continue
+        key="|".join([ev["datetime_et"],ev["title"],stage])
+        with sqlite3.connect(DB_PATH,timeout=3) as con:
+            con.execute("CREATE TABLE IF NOT EXISTS macro_alert_log (id TEXT PRIMARY KEY, sent_at TEXT NOT NULL)")
+            if con.execute("SELECT 1 FROM macro_alert_log WHERE id=?",(key,)).fetchone():continue
+        msg=f"OptionsDSS | HIGH IMPACT MACRO\n{ev['title']} | {ev['time_label']} | {ev['status']}\n{ev['detail']}\nSource: {ev['source']}. Scheduled time, not verified release result."
+        if send_telegram_message(msg).get("ok"):
+            with sqlite3.connect(DB_PATH,timeout=3) as con:
+                con.execute("INSERT OR IGNORE INTO macro_alert_log VALUES(?,?)",(key,now.isoformat()))
