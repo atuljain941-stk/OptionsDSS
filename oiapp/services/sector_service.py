@@ -363,6 +363,7 @@ def get_sector_performance(timeframe: str = "daily"):
         if r is not None:
             results.append(r)
 
+    _attach_sector_leaders(results, tf)
     results.sort(key=lambda x: (-x["quadrant"]==1, x["chg_5d"]), reverse=False)
     results.sort(key=lambda x: x["quadrant"])
     cache_entry["ts"] = now
@@ -412,3 +413,40 @@ def refresh_all_sectors(symbols=None):
     con.commit(); con.close()
     print(f"[sector] Refreshed {updated}/{len(symbols)} symbols")
     return updated
+
+
+def _attach_sector_leaders(results, tf):
+    """Rank default-watchlist stocks against their sector on matched cached bars."""
+    import pandas as pd
+    by_sector={r["sector"]:r for r in results}
+    for r in results:r["quadrant_symbols"]=[]
+    con=_conn()
+    try:
+        wl=con.execute("SELECT id FROM watchlists WHERE is_default=1 ORDER BY id LIMIT 1").fetchone()
+        if not wl:return
+        members=con.execute("SELECT DISTINCT w.symbol,s.sector FROM watchlist_symbols w JOIN sector_cache s ON s.symbol=w.symbol WHERE w.watchlist_id=?",(wl[0],)).fetchall()
+        def series(sym):
+            rows=con.execute("SELECT date,close FROM price_cache WHERE symbol=? AND close>0 ORDER BY date DESC LIMIT 400",(sym,)).fetchall()
+            if not rows:return pd.Series(dtype=float)
+            a=pd.Series({pd.Timestamp(d):float(c) for d,c in rows}).sort_index()
+            if tf!="daily":a=a.resample("W-FRI" if tf=="weekly" else "ME").last().dropna()
+            return a
+        benchmarks={k:series(r["etf"]) for k,r in by_sector.items()}
+        groups={k:[] for k in by_sector}
+        for sym,sector in members:
+            if sector not in by_sector or sym in SECTOR_ETFS.values():continue
+            b=benchmarks[sector]
+            a=series(sym)
+            if len(b)<6 or len(a)<6 or a.index[-1]!=b.index[-1]:continue
+            dates=b.index[-6:]
+            a=a.reindex(dates)
+            if a.isna().any():continue
+            ret=(a.iloc[-1]/a.iloc[0]-1)*100
+            br=(b.iloc[-1]/b.iloc[-6]-1)*100
+            relative=ret-br
+            bearish=by_sector[sector]["quadrant"]==4
+            if (bearish and ret<0 and relative<0) or (not bearish and ret>0 and relative>0):
+                groups[sector].append(dict(symbol=sym,relative=round(relative,2)))
+        for k,r in by_sector.items():
+            r["quadrant_symbols"]=[x["symbol"] for x in sorted(groups[k],key=lambda x:x["relative"],reverse=r["quadrant"]!=4)[:5]]
+    finally:con.close()
