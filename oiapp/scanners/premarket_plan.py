@@ -804,3 +804,16 @@ def api_autopilot():
 def autopilot_page():
     from ..services.autopilot_ui import PAGE
     return render_template_string(PAGE)
+
+
+@premarket_plan_bp.route("/api/intelligence-lab")
+def intelligence_lab_report():
+    from ..services.intelligence_lab import report
+    return jsonify(report())
+
+@premarket_plan_bp.route("/api/intelligence-lab/export")
+def intelligence_lab_export():
+    from ..services.intelligence_lab import report
+    from flask import Response
+    return Response(json.dumps(report(include_rows=True),indent=2),mimetype="application/json",
+                    headers={"Content-Disposition":"attachment; filename=optionsdss-research.json"})
