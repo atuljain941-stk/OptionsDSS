@@ -1996,6 +1996,7 @@ def _run_pattern_source(source, dry_run):
     data=run_pattern_scan(source["watchlist_id"],keys,tf,offset)
     if data.get("errors"):return {"ok":False,"error":str(data["errors"]),"sent":0}
     alerts=[]
+    pending=[]
     for row in data["results"]:
         symbol=row["symbol"]
         bar=row.get("bar_time")
@@ -2015,8 +2016,26 @@ def _run_pattern_source(source, dry_run):
                 if old and old[0]=="sent":continue
                 c.execute("INSERT OR IGNORE INTO pattern_alert_trials VALUES(?,?,?)",(ident,json.dumps(dict(row,source_id=source.get("id"),timeframe=tf,criteria=criteria,message=msg),default=str),"pending"))
                 c.commit()
-            if telegram_configured():ok=bool(send_telegram_message(msg).get("ok"))
+        entry={"symbol":symbol,"message":msg,"telegram_ok":False}
+        alerts.append(entry)
+        pending.append((ident,f"{symbol}: {names}",entry))
+    header=f"Price Patterns | {source.get('label') or tf} | {tf} | offset {offset}\\n".replace("\\n","\n")
+    chunks=[]
+    batch=[]
+    size=len(header)
+    for item in pending:
+        if batch and size+len(item[1])+1>3500:
+            chunks.append(batch);batch=[];size=len(header)
+        batch.append(item);size+=len(item[1])+1
+    if batch:chunks.append(batch)
+    for batch in chunks:
+        summary=header+"\n".join(item[1] for item in batch)
+        ok=False
+        if not dry_run:
+            try:
+                if telegram_configured():ok=bool(send_telegram_message(summary).get("ok"))
+            except Exception:pass
             with closing(_conn()) as c:
-                c.execute("UPDATE pattern_alert_trials SET delivery=? WHERE id=?",("sent" if ok else "failed",ident));c.commit()
-        alerts.append({"symbol":symbol,"message":msg,"telegram_ok":ok})
+                c.executemany("UPDATE pattern_alert_trials SET delivery=? WHERE id=?", [("sent" if ok else "failed",item[0]) for item in batch]);c.commit()
+        for _,_,entry in batch:entry["telegram_ok"]=ok
     return {"ok":True,"sent":sum(a["telegram_ok"] for a in alerts),"candidates":len(alerts),"alerts":alerts,"preview":dry_run}
