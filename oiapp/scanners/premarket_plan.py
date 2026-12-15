@@ -817,3 +817,20 @@ def intelligence_lab_export():
     from flask import Response
     return Response(json.dumps(report(include_rows=True),indent=2),mimetype="application/json",
                     headers={"Content-Disposition":"attachment; filename=optionsdss-research.json"})
+
+
+@premarket_plan_bp.route("/positional")
+def positional_page():
+    from ..services.positional_ui import PAGE
+    return render_template_string(PAGE)
+
+@premarket_plan_bp.route("/api/positional",methods=["GET","POST"])
+def positional_api():
+    from ..services.positional_ui import scan,latest
+    import re
+    if request.method=="GET":return jsonify(latest())
+    raw=(request.get_json(silent=True) or {}).get("symbols",[])
+    if not isinstance(raw,list) or len(raw)>30:return jsonify(error="Supply up to 30 symbols"),400
+    symbols=list(dict.fromkeys(str(s).strip().upper() for s in raw if str(s).strip()))
+    if not symbols or any(not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",s) for s in symbols):return jsonify(error="Invalid symbols"),400
+    return jsonify(scan(symbols))
