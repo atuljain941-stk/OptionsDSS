@@ -255,12 +255,15 @@ def _scheduler_loop(app) -> None:
             _run_premarket_context_plan(app)
         elif slot=="09:30":
             start_forward_positioning()
+        elif slot=="16:15":
+            from .intelligence_lab import run
+            run()
         else:
             checkpoint()
     job_defs: Tuple[Tuple[str, str, str, Callable[[], None], Dict, Optional[Sequence[int]]], ...] = (
         ('positioning_autopilot', 'Positioning Autopilot',
          'Opt-in premarket plan, collection, intraday validation, archives and shadow learning. Disable separate overlapping jobs.',
-         autopilot_tick, {"times":["09:25","09:30","09:35","09:45","10:30","12:00","14:30","15:30","16:00"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
+         autopilot_tick, {"times":["09:25","09:30","09:35","09:45","10:30","12:00","14:30","15:30","16:00","16:15"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
         ('forward_positioning_archive', 'Forward positioning recommendation archive',
          'Saves timestamped ETF flow, OI context and recommendation snapshots for historical review.',
          archive_recommendations, {"times":["09:25","10:00","11:30","14:30","15:30","16:00"],"weekdays":[0,1,2,3,4],"timezone":"America/New_York"}, (0,1,2,3,4)),
