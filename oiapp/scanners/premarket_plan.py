@@ -826,11 +826,14 @@ def positional_page():
 
 @premarket_plan_bp.route("/api/positional",methods=["GET","POST"])
 def positional_api():
-    from ..services.positional_ui import enqueue,latest
-    import re
+    from ..services.positional_ui import select_watchlist,latest
     if request.method=="GET":return jsonify(latest())
-    raw=(request.get_json(silent=True) or {}).get("symbols",[])
-    if not isinstance(raw,list) or len(raw)>200:return jsonify(error="Supply up to 200 symbols"),400
-    symbols=list(dict.fromkeys(str(s).strip().upper() for s in raw if str(s).strip()))
-    if not symbols or any(not re.fullmatch(r"[A-Z0-9.^/-]{1,20}",s) for s in symbols):return jsonify(error="Invalid symbols"),400
-    return jsonify(enqueue(symbols))
+    try:
+        return jsonify(select_watchlist(int((request.get_json(silent=True) or {}).get("watchlist_id"))))
+    except (ValueError,TypeError) as exc:
+        return jsonify(error=str(exc)),400
+
+@premarket_plan_bp.route("/api/positional/watchlists")
+def positional_watchlists():
+    from ..services.positional_ui import watchlists
+    return jsonify(watchlists())
