@@ -65,5 +65,8 @@ def analyze(symbol,cache=None):
                 item["trades"]=verticals(u,"bearish",f["spot"],f["upper"],dte/365,.65,.6,width)[:3]
             elif "iron condor" in result["strategies"]:
                 item["trades"]=condors(u,f["spot"],f["lower"],f["upper"],dte/365,.65,.6,width)
+            elif result["state"] in ("bullish expansion","bearish expansion"):
+                from .positional_expansion import expansion
+                item["trades"]=expansion(u,result["state"]=="bullish expansion",f["spot"],f["atr"])
             item["reason"]="Saved quote candidates only; directional or range OI evidence unverified"
         return result
