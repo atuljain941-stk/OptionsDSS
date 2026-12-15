@@ -48,7 +48,7 @@ _WATCHER_STARTED = False
 _WATCHER_LOCK = threading.Lock()
 _WATCHER_TICK_SEC = 30  # how often the background loop wakes up to check sources
 
-SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner")
+SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns")
 
 
 # ── DB helpers ──────────────────────────────────────────────────────────
@@ -1210,6 +1210,8 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
                 source_id=sid,
                 source_label=label,
             )
+        elif kind == "price_patterns":
+            result = _run_pattern_source(source, dry_run)
         elif kind == "mrt_scanner":
             result = _run_mrt_source(source, dry_run or not scheduled)
         elif kind == "dashboard_tile":
@@ -1979,3 +1981,42 @@ def _run_mrt_source(source, dry_run):
                 print(f"[signal_notifier] {mode} {symbol}: Telegram delivery failed or unavailable; not saved as sent alert")
         sent.append({"symbol":symbol,"message":msg,"telegram_ok":ok})
     return {"ok":True,"sent":sum(a["telegram_ok"] for a in sent),"candidates":len(sent),"delivery_failed":0 if dry_run else sum(not a["telegram_ok"] for a in sent),"preview":dry_run,"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
+
+
+def _run_pattern_source(source, dry_run):
+    from .pattern_scanner import run_pattern_scan, PATTERN_REGISTRY, TIMEFRAME_OPTIONS
+    from ..services.telegram_alerts import send_telegram_message, telegram_configured
+    import hashlib
+    cfg=json.loads(source.get("query_text") or "{}")
+    keys=cfg.get("patterns") or []
+    tf=cfg.get("timeframe","1d")
+    offset=int(cfg.get("bar_offset",1))
+    if not keys or any(k not in PATTERN_REGISTRY for k in keys) or tf not in TIMEFRAME_OPTIONS or not 0<=offset<=100 or not source.get("watchlist_id"):
+        return {"ok":False,"error":"Invalid pattern configuration"}
+    data=run_pattern_scan(source["watchlist_id"],keys,tf,offset)
+    if data.get("errors"):return {"ok":False,"error":str(data["errors"]),"sent":0}
+    alerts=[]
+    for row in data["results"]:
+        symbol=row["symbol"]
+        bar=row.get("bar_time")
+        if not bar:continue
+        names=", ".join(p["label"] for p in row["patterns"])
+        criteria="; ".join(PATTERN_REGISTRY[p["key"]]["expr"].format(tf=tf) for p in row["patterns"])
+        ident=hashlib.sha256(json.dumps([source.get("id"),symbol,tf,str(bar),sorted(p["key"] for p in row["patterns"])]).encode()).hexdigest()
+        msg=f"Price Patterns | {symbol} | {tf} | candle offset {offset}\nBar: {bar} | Price: {row.get('price')}\nMatched: {names}\nCriteria: {criteria}"
+        plan=row.get("trade_plan") or {}
+        if plan:msg+=f"\nTarget {plan.get('target')} | Stop {plan.get('stop')} | R/R {plan.get('rr')}"
+        msg+="\nTechnical alert; not an option POP estimate."
+        ok=False
+        if not dry_run:
+            with closing(_conn()) as c:
+                c.execute("CREATE TABLE IF NOT EXISTS pattern_alert_trials (id TEXT PRIMARY KEY, payload TEXT NOT NULL, delivery TEXT NOT NULL)")
+                old=c.execute("SELECT delivery FROM pattern_alert_trials WHERE id=?",(ident,)).fetchone()
+                if old and old[0]=="sent":continue
+                c.execute("INSERT OR IGNORE INTO pattern_alert_trials VALUES(?,?,?)",(ident,json.dumps(dict(row,source_id=source.get("id"),timeframe=tf,criteria=criteria,message=msg),default=str),"pending"))
+                c.commit()
+            if telegram_configured():ok=bool(send_telegram_message(msg).get("ok"))
+            with closing(_conn()) as c:
+                c.execute("UPDATE pattern_alert_trials SET delivery=? WHERE id=?",("sent" if ok else "failed",ident));c.commit()
+        alerts.append({"symbol":symbol,"message":msg,"telegram_ok":ok})
+    return {"ok":True,"sent":sum(a["telegram_ok"] for a in alerts),"candidates":len(alerts),"alerts":alerts,"preview":dry_run}
