@@ -138,14 +138,22 @@ def run(body,save=True):
         result["backfill_requested"]=[]
         if save:
             # Queue only missing required histories; existing scheduler owns pulls.
-            from .scanner_builder import _enqueue_price_backfill,_enqueue_intraday_backfill
+            from .scanner_builder import _ensure_backfill_queue_table,_ensure_intraday_backfill_queue_table
             needed=sorted({(m["symbol"],"intraday" if m["tf"] in ("1h","4h") else "daily") for m in missing if m["tf"] in ("1h","4h","1d","1w")})
-            for sym,kind in needed:
+            if needed:
                 try:
-                    (_enqueue_intraday_backfill if kind=="intraday" else _enqueue_price_backfill)(sym)
-                    result["backfill_requested"].append(dict(symbol=sym,kind=kind))
+                    with closing(_db()) as db:
+                        for kind,table,ensure in (("daily","price_backfill_queue",_ensure_backfill_queue_table),("intraday","intraday_backfill_queue",_ensure_intraday_backfill_queue_table)):
+                            group=[(sym,) for sym,k in needed if k==kind]
+                            if not group:continue
+                            ensure(db)
+                            db.executemany(f"""INSERT INTO {table}(symbol,queued_at,status) VALUES(?,datetime('now'),'pending')
+                                ON CONFLICT(symbol) DO UPDATE SET queued_at=datetime('now'),status='pending'
+                                WHERE {table}.status IN ('done','failed') AND {table}.queued_at<datetime('now','-1 day')""",group)
+                        db.commit()
+                    result["backfill_requested"]=[dict(symbol=sym,kind=kind) for sym,kind in needed]
                 except Exception as exc:
-                    result.setdefault("backfill_errors",[]).append(dict(symbol=sym,error=str(exc)[:120]))
+                    result["backfill_errors"]=[str(exc)[:120]]
         if save:
             with closing(_db()) as db:
                 _schema(db)
