@@ -48,7 +48,7 @@ _WATCHER_STARTED = False
 _WATCHER_LOCK = threading.Lock()
 _WATCHER_TICK_SEC = 30  # how often the background loop wakes up to check sources
 
-SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns")
+SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns", "impulse_cisd")
 
 
 # ── DB helpers ──────────────────────────────────────────────────────────
@@ -1210,6 +1210,12 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
                 source_id=sid,
                 source_label=label,
             )
+        elif kind == "impulse_cisd":
+            from .impulse_cisd import run, publish
+            cfg=json.loads(source.get("query_text") or "{}")
+            cfg["watchlist_id"]=source.get("watchlist_id")
+            data=run(cfg,save=scheduled and not dry_run)
+            result=publish(data,sid) if scheduled and not dry_run else {"ok":True,"sent":0,"candidates":sum(r["stage"]=="Confirmed" for r in data["rows"]),"alerts":[{"symbol":r["symbol"],"message":f'{r["symbol"]} {r["direction"]} {r["impulse_tf"]}/{r["entry_tf"]} @ {r["entry"]:.2f}'} for r in data["rows"] if r["stage"]=="Confirmed"],"preview":True}
         elif kind == "price_patterns":
             result = _run_pattern_source(source, dry_run)
         elif kind == "mrt_scanner":
@@ -1270,7 +1276,7 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
-    if sid is not None and not dry_run and (kind != 'mrt_scanner' or scheduled):
+    if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd') or scheduled):
         _mark_source_run(sid, int(result.get("sent") or 0), None if result.get("ok") else result.get("error"))
     return result
 
