@@ -7582,7 +7582,7 @@ def _scan_timeframe_snapshot(symbol, benchmark, tf, pattern_tf=None, bar_offset=
 
 
 
-def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0, defer_flow=False) -> Dict[str, Any]:
+def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0, defer_flow=False, defer_metadata=False) -> Dict[str, Any]:
     tfs = list(dict.fromkeys([_normalize_tf(tf) for tf in required_tfs if tf]))
     if "1d" not in tfs:
         tfs.append("1d")
@@ -7595,25 +7595,13 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
             pattern_bar_time = stamp
 
     base = timeframes["1d"]["series"]
-    sector_name = _symbol_sector(symbol)
-    sector_etf = _sector_etf_for_symbol(symbol)
     ctx = {
         "symbol": symbol,
         "benchmark": benchmark,
         "timeframes": timeframes,
         "options_history": [] if defer_flow else list(_options_history(symbol)),
         "leadership": None,
-        "beta": get_beta(symbol),
-        "sector": sector_name,
-        "sector_name": sector_name,
-        "sector_etf": sector_etf,
     }
-    earn = get_earnings_info(symbol) or {}
-    ctx["earn_days"] = earn.get("earn_days")
-    ctx["earn_score"] = earn.get("earn_score")
-    ctx["earn_date"] = earn.get("earn_date")
-    ctx["next_earn_date"] = earn.get("next_earn_date")
-    ctx["last_earn_date"] = earn.get("last_earn_date")
     for key in ("close", "open", "high", "low", "volume", "rsi3", "rsi14", "ema5", "ema9", "ema13", "ema20", "ema50", "ema200", "ema_rsi14_13", "ema_rsi14_90", "rsi_diff_90", "macd", "macd_signal", "macd_hist", "relative_strength"):
         series = base.get(key)
         prev, now = _series_latest(series) if series is not None else (None, None)
@@ -7622,16 +7610,31 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
     if pattern_tf:
         ctx["pattern_bar_time"] = pattern_bar_time
     ctx["price"] = ctx.get("close")
-    ctx["sector_rs"] = _sector_rs_value(ctx, 20, tf="1d", shift=0)
     if ctx.get("rsi14") is not None and ctx.get("ema_rsi14_90") is not None:
         try:
             ctx["rsi_diff_90"] = float(ctx.get("rsi14")) - float(ctx.get("ema_rsi14_90"))
         except Exception:
             ctx["rsi_diff_90"] = None
 
+    if not defer_metadata:
+        _enrich_scan_metadata(ctx)
     if not defer_flow:
         _enrich_scan_flow(ctx, load_history=False)
     return ctx
+
+
+def _enrich_scan_metadata(ctx):
+    symbol = ctx["symbol"]
+    sector_name = _symbol_sector(symbol)
+    sector_etf = _SECTOR_ETF_BY_NAME.get(sector_name)
+    if not sector_etf:
+        mapped = _sector_compare_key(sector_name)
+        sector_etf = mapped if mapped in _SECTOR_NAME_BY_ETF else None
+    ctx.update(beta=get_beta(symbol), sector=sector_name, sector_name=sector_name, sector_etf=sector_etf)
+    earn = get_earnings_info(symbol) or {}
+    for key in ("earn_days", "earn_score", "earn_date", "next_earn_date", "last_earn_date"):
+        ctx[key] = earn.get(key)
+    ctx["sector_rs"] = _sector_rs_value(ctx, 20, tf="1d", shift=0)
 
 
 def _enrich_scan_flow(ctx, load_history=True):
@@ -11238,7 +11241,7 @@ def _adaptive_cost(node, loaded):
 def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan):
     """Price-only fast path: evaluate clauses before preparing unused timeframes."""
     try:
-        ctx = _symbol_ctx(symbol, benchmark, ["1d"], defer_flow=True)
+        ctx = _symbol_ctx(symbol, benchmark, ["1d"], defer_flow=True, defer_metadata=True)
         def ensure(c, tfs):
             for tf in tfs:
                 if tf not in c["timeframes"]:
@@ -11249,6 +11252,7 @@ def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan):
             # Keep full history validation for matches and their original
             # reason text / result columns. No missing branch can pass silently.
             ensure(ctx, required_tfs)
+            _enrich_scan_metadata(ctx)
         ctx["_optimizer_hit"] = hit
         return ctx, None
     except Exception as exc:
