@@ -37,6 +37,11 @@ def valid(frame):
 def volume_ratio(frame, i, n=20):
     if "Volume" not in frame or i<5:return None
     prev=frame.Volume.iloc[max(0,i-n):i]
+    if isinstance(frame.index,pd.DatetimeIndex) and frame.index.tz is not None:
+        # Compare the same regular-session slot (including short final bars).
+        idx=frame.index.tz_convert("America/New_York");stamp=idx[i]
+        mask=(idx[:i].hour==stamp.hour)&(idx[:i].minute==stamp.minute)
+        prev=frame.Volume.iloc[:i].loc[mask].tail(n)
     if len(prev)<5 or prev.isna().any() or (prev<=0).any():return None
     v=float(frame.Volume.iloc[i]);base=float(prev.mean())
     return v/base if math.isfinite(v) and v>0 and base>0 else None
@@ -63,7 +68,7 @@ def impulses(frame,tf,c):
                 baseline=float(atr.iloc[start-1])
                 move=sign*(float(w.Close.iloc[-1])-float(frame.Close.iloc[start-1]))
                 path=float(frame.Close.iloc[start-1:end+1].diff().abs().sum())
-                if baseline<=0 or path<=0 or move/baseline<c["min_atr"] or move/path<c["efficiency"]:continue
+                if not math.isfinite(baseline) or baseline<=0 or path<=0 or move/baseline<c["min_atr"] or move/path<c["efficiency"]:continue
                 low,high=float(w.Low.min()),float(w.High.max())
                 if high<=low:continue
                 if side=="bullish" and (float(w.High.iloc[-1])!=high or float(w.Low.iloc[0])!=low):continue
