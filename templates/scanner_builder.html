@@ -949,8 +949,8 @@ function scannerOptimizerSummary(d){
   const rows=(p.conditions||[]).map(x=>'<tr><td style="white-space:normal">'+esc(x.condition)+'</td><td>'+Number(x.evaluated)+'</td><td>'+Number(x.passed)+'</td><td>'+Number(x.errors)+'</td><td>'+Number(x.worker_ms).toFixed(1)+'</td></tr>').join('');
   const errors=(d.errors||[]).slice(0,8).map(x=>esc(x.symbol)+': '+esc(x.error)).join(' · ');
   const warning=p.partial?'<div style="color:#fbbf24">Partial coverage: '+Number(d.error_count||0)+' load errors · '+Number((d.timed_out_symbols||[]).length)+' timed out. No-match is not an all-clear.</div>':'';
-  return '<details style="margin-top:8px"><summary style="cursor:pointer;color:#93c5fd">Execution profile · '+esc(p.mode)+' · '+Number(p.universe)+' symbols · '+Number(p.full_contexts)+' fully loaded</summary>'
-    +'<div style="margin:5px 0">Timeframes retained in evaluated contexts: '+tf+'</div>'+warning
+  return warning+'<details style="margin-top:8px"><summary style="cursor:pointer;color:#93c5fd">Execution profile · '+esc(p.mode)+' · '+Number(p.universe)+' symbols · '+Number(p.full_contexts)+' fully loaded</summary>'
+    +'<div style="margin:5px 0">Timeframes retained in evaluated contexts: '+tf+'</div>'
     +'<div>Leadership population: '+esc(p.leadership_scope||'')+' · Learning statistics: '+(p.stats_saved?'saved':'not saved')+'</div>'
     +(rows?'<div style="overflow:auto"><table><thead><tr><th>Condition</th><th>Evaluated</th><th>Passed</th><th>Errors</th><th>Worker ms</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'')
     +'<small>Observed evaluations; nested group times overlap and are not wall-clock duration.</small>'
