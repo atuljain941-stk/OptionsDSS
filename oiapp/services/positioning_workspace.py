@@ -61,7 +61,7 @@ def _reference_spot(con,symbol,day,stamp,rows):
         if other and _positive(other[0]):
             return _positive(other[0]), "nearby_saved_quote"
     try:
-        old = con.execute("SELECT close FROM price_cache WHERE symbol=? AND date<? AND close>0 ORDER BY date DESC LIMIT 1",(symbol,day)).fetchone()
+        old = con.execute("SELECT close FROM price_cache WHERE symbol=? AND date<? AND date>=date(?,'-7 days') AND close>0 ORDER BY date DESC LIMIT 1",(symbol,day,day)).fetchone()
         if old and _positive(old[0]):
             return _positive(old[0]), "prior_close_reference"
     except sqlite3.Error:
@@ -103,13 +103,15 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
             identity = None
         hits = 0
         for exp in expiries:
-            dates = con.execute("""SELECT date,MAX(fetch_ts) FROM options
-                WHERE symbol=? AND expiration=? AND (? IS NULL OR date<=?)
-                GROUP BY date ORDER BY date DESC LIMIT ?""",
+            dates = con.execute("""SELECT date,fetch_ts FROM (
+                SELECT date,fetch_ts,ROW_NUMBER() OVER (PARTITION BY date ORDER BY julianday(fetch_ts) DESC,fetch_ts DESC) AS rn
+                FROM options WHERE symbol=? AND expiration=? AND (? IS NULL OR date<=?)
+                GROUP BY date,fetch_ts) WHERE rn=1 ORDER BY date DESC LIMIT ?""",
                 (symbol,exp,latest,latest,days+1)).fetchall()
             if prior and prior not in [r[0] for r in dates]:
-                dates += con.execute("""SELECT date,MAX(fetch_ts) FROM options
-                    WHERE symbol=? AND expiration=? AND date=? GROUP BY date""",
+                dates += con.execute("""SELECT date,fetch_ts FROM options
+                    WHERE symbol=? AND expiration=? AND date=? GROUP BY date,fetch_ts
+                    ORDER BY julianday(fetch_ts) DESC,fetch_ts DESC LIMIT 1""",
                     (symbol,exp,prior)).fetchall()
             for day,stamp in dates:
                 key_cache = exp + ":" + day
@@ -229,7 +231,7 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
             if contracts is None:
                 break
         summary["gamma_flip"] = None
-        if contracts and summary["spot"]:
+        if contracts and summary["spot"] and not spot_sources.get("prior_close_reference") and not spot_sources.get("missing"):
             prev = None
             crossings = []
             for i in range(41):
