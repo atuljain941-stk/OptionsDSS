@@ -97,12 +97,20 @@ def run(body,save=True):
                 daily=history(sym,"1d")
                 if not valid(daily) or daily.index[-1].date()!=last_day or len(daily)<25:
                     missing.append(dict(symbol=sym,tf="1d",reason="Missing/stale daily history"));continue
+                daily_dates=set(pd.DatetimeIndex(daily.index).date)
+                if not set(closed.index[-25:].date).issubset(daily_dates):
+                    missing.append(dict(symbol=sym,tf="1d",reason="Gaps in recent daily history"));continue
                 daily_ok+=1
                 setups=[]
                 for tf in c["impulse_tfs"]:
                     f=daily if tf=="1d" else completed(daily,"1w",now=now)
                     if not valid(f) or len(f)<25:
                         missing.append(dict(symbol=sym,tf=tf,reason="Insufficient completed impulse history"));continue
+                    if tf=="1w":
+                        first=f.index[-25]-pd.Timedelta(days=4)
+                        expected_days=set(closed.loc[first:f.index[-1]].index.date)
+                        if not expected_days.issubset(daily_dates):
+                            missing.append(dict(symbol=sym,tf=tf,reason="Gaps in weekly source history"));continue
                     setups.extend(impulses(f,tf,c))
                 if not setups and sym not in prior_events:continue
                 shortlist+=bool(setups)
