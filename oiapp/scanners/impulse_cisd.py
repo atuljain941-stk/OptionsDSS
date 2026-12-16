@@ -26,6 +26,7 @@ def _schema(db):
         id TEXT PRIMARY KEY, scope TEXT NOT NULL, captured TEXT NOT NULL,
         payload TEXT NOT NULL, delivery TEXT NOT NULL DEFAULT 'pending')""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_cisd_events_scope ON cisd_events(scope,captured)")
+    db.execute("""CREATE TABLE IF NOT EXISTS cisd_setups (id TEXT PRIMARY KEY, scope TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, stage TEXT NOT NULL, payload TEXT NOT NULL)""")
 
 def _db():
     return sqlite3.connect(DB_PATH,timeout=3)
@@ -139,7 +140,7 @@ def run(body,save=True):
             # Queue only missing required histories; existing scheduler owns pulls.
             from .scanner_builder import _enqueue_price_backfill,_enqueue_intraday_backfill
             needed=sorted({(m["symbol"],"intraday" if m["tf"] in ("1h","4h") else "daily") for m in missing if m["tf"] in ("1h","4h","1d","1w")})
-            for sym,kind in needed[:30]:
+            for sym,kind in needed:
                 try:
                     (_enqueue_intraday_backfill if kind=="intraday" else _enqueue_price_backfill)(sym)
                     result["backfill_requested"].append(dict(symbol=sym,kind=kind))
@@ -149,6 +150,11 @@ def run(body,save=True):
             with closing(_db()) as db:
                 _schema(db)
                 db.execute("INSERT OR REPLACE INTO cisd_runs VALUES(?,?,?)",(scope,stamp,_json(result)))
+                for r in rows:
+                    setup_id=_hash([scope,r["symbol"],r["direction"],r["impulse_tf"],r["impulse_start"],r["impulse_end"],r["entry_tf"]])
+                    db.execute("""INSERT INTO cisd_setups VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                        last_seen=excluded.last_seen,stage=excluded.stage,payload=excluded.payload""",
+                        (setup_id,scope,stamp,stamp,r["stage"],_json(r)))
                 for r in rows+graded:
                     if r.get("event_id"):
                         db.execute("""INSERT INTO cisd_events(id,scope,captured,payload) VALUES(?,?,?,?)
@@ -192,7 +198,8 @@ def publish(result,source_id):
                 db.executemany("INSERT OR IGNORE INTO cisd_deliveries VALUES(?,?,?)",[(str(source_id),r["event_id"],result["captured"]) for _,rs in batch for r in rs]);db.commit()
             sent+=1
         alerts.append(dict(message=msg,telegram_ok=ok))
-    return dict(ok=all(a["telegram_ok"] for a in alerts),sent=sent,candidates=len(pending),alerts=alerts,missing=len(result["missing"]))
+    ok=all(a["telegram_ok"] for a in alerts)
+    return dict(ok=ok,sent=sent,candidates=len(pending),alerts=alerts,missing=len(result["missing"]),error=None if ok else "One or more Telegram digests failed")
 
 @bp.route("/")
 def page():return render_template("impulse_cisd.html")
