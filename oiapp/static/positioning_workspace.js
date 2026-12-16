@@ -63,7 +63,11 @@
    if(args.latest)q.set('latest',args.latest);
    if(args.prior)q.set('prior',args.prior);
    try{
-     const r=await fetch('/api/positioning_workspace?'+q),d=await r.json();
+     const controller=new AbortController();
+     const timeout=setTimeout(()=>controller.abort(),30000);
+     let r,d;
+     try {r=await fetch('/api/positioning_workspace?'+q,{signal:controller.signal});d=await r.json();}
+     finally {clearTimeout(timeout);}
      if(states[prefix].token!==token)return;
      if(!r.ok||d.error)throw Error(d.error||'Positioning unavailable');
      states[prefix].data=d;
@@ -75,7 +79,7 @@
      status.textContent+=' · Spot basis: '+Object.entries(d.spot_sources||{}).filter(([k,v])=>v>0).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(', ');
      readout(prefix,d);
      await draw(prefix);
-   }catch(e){if(states[prefix].token!==token)return;status.textContent=e.message;if(el(prefix+'-analysis'))el(prefix+'-analysis').textContent='Positioning unavailable: '+e.message;for(const suffix of ['gamma','delta','heat']){const node=el(prefix+'-'+suffix);Plotly.purge(node);node.textContent='Unavailable: '+e.message;}}
+   }catch(e){if(states[prefix].token!==token)return;if(e.name==='AbortError')e=Error('Saved positioning request timed out; refresh to retry');status.textContent=e.message;if(el(prefix+'-analysis'))el(prefix+'-analysis').textContent='Positioning unavailable: '+e.message;for(const suffix of ['gamma','delta','heat']){const node=el(prefix+'-'+suffix);Plotly.purge(node);node.textContent='Unavailable: '+e.message;}}
  }
  window.loadPositioningWorkspace=load;
  for(const prefix of ['dash-pos','agg-pos']){
@@ -88,6 +92,7 @@
    line('Positioning Intelligence —',a.bias||'Unavailable');
    line('Regime:',(a.regime||'')+' · '+(a.flip_context||'')+' · Data: '+(a.confidence||'n/a'));
    line('Snapshot:',d.latest+' vs '+(d.prior||'no comparable prior')+' · Spot reference '+fmt(summary.spot)+' · PCR '+fmt(summary.pcr)+' · Gamma flip '+fmt(summary.gamma_flip));
+   line('Coverage:',Object.entries(d.coverage||{}).map(([k,v])=>k+' '+v.available+'/'+v.total+' ('+(v.provider||0)+' provider, '+(v.model||0)+' model)').join(' · ')+' | Spot: '+Object.entries(d.spot_sources||{}).filter(([k,v])=>v>0).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(', '));
    for(const [m,label] of [['oi','OI walls'],['gamma','Gamma walls ($/1%)'],['delta','Delta walls ($)']]){
      line(label+':','Calls '+list(a.walls?.[m]?.c,m==='oi'?'':'
    const state=states[prefix], d=state?.data;
