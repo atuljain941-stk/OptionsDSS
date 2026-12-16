@@ -144,6 +144,9 @@ function _smartNavCurrentTab() {
 
 function _smartNavCloseAllGroups() {
   document.querySelectorAll('#tab-bar .nav-group[open]').forEach(g => { g.open = false; });
+  document.body.classList.remove('nav-menu-open');
+  const toggle = document.getElementById('pw-menu-toggle');
+  if (toggle) { toggle.setAttribute('aria-expanded','false'); toggle.title='Open navigation menu'; }
 }
 
 function _smartNavBuildLabels() {
@@ -344,6 +347,7 @@ function _smartNavClamp(value, min, max) {
 }
 
 function _smartNavAlignDropdown(group) {
+  if (document.body.classList.contains('nav-menu-open')) return;
   const menu = group?.querySelector?.('.nav-items');
   const summary = group?.querySelector?.('summary');
   if (!menu || !summary || !group.open) return;
@@ -408,8 +412,9 @@ function initSmartNavigation() {
   });
 
   document.addEventListener('click', ev => {
-    const nav = document.getElementById('nav-wrap');
-    if (nav && !nav.contains(ev.target)) _smartNavCloseAllGroups();
+    const menu = document.getElementById('tab-bar');
+    if (menu && !menu.contains(ev.target) && !ev.target.closest('#pw-menu-toggle')) _smartNavCloseAllGroups();
+    if (menu && menu.contains(ev.target) && ev.target.closest('.nav-item') && !ev.target.closest('.nav-star')) _smartNavCloseAllGroups();
   });
   document.addEventListener('keydown', ev => {
     if (ev.key === 'Escape') _smartNavCloseAllGroups();
@@ -639,13 +644,27 @@ function _setTopbarMessage(messages, events, news) {
     pieces.push(`<button type="button" class="market-message-item news" data-topbar-news-idx="${idx}" title="${_topbarEsc(title)}">📰 ${_topbarEsc(headline)}${_topbarEsc(sym)}${_topbarEsc(source)}${_topbarEsc(pub)}</button>`);
   });
   if (!pieces.length) pieces.push(`<span class="market-message-item macro">✅ No major macro/news items loaded.</span>`);
-  track.innerHTML = pieces.join(`<span class="market-message-sep">•</span>`);
+  const markup = pieces.join(`<span class="market-message-sep">•</span>`);
+  if (track.dataset.lastMarkup !== markup) {
+    track.innerHTML = markup;
+    track.dataset.lastMarkup = markup;
+  }
   track.querySelectorAll('[data-topbar-news-idx]').forEach(btn => {
-    btn.addEventListener('click', ev => {
+    btn.onclick = ev => {
       ev.stopPropagation();
       _openTopbarNewsItem(btn.getAttribute('data-topbar-news-idx'));
-    });
+    };
   });
+  const reader = document.getElementById('topbar-news-reader');
+  if (reader) {
+    const list = macroMsgs.map(m => '<div class="news-reader-macro">'+_topbarEsc(m)+'</div>')
+      .concat(newsItems.slice(0,8).map((n,i)=>'<button type="button" data-reader-index="'+i+'">'+_topbarEsc(n.headline)+(n.source?' · '+_topbarEsc(n.source):'')+'</button>')).join('');
+    if (reader.dataset.lastMarkup !== list) {
+      reader.innerHTML = list || '<div>No headlines loaded.</div>';
+      reader.dataset.lastMarkup = list;
+      reader.querySelectorAll('[data-reader-index]').forEach(b=>b.onclick=()=>_openTopbarNewsItem(b.dataset.readerIndex));
+    }
+  }
   const hot = (events || []).some(e => e && e.is_today && String(e.impact || '').toLowerCase() === 'high');
   board.classList.toggle('is-hot', !!hot);
   board.classList.toggle('is-quiet', !hot);
