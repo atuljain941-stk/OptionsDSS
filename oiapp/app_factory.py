@@ -386,6 +386,8 @@ def create_app():
     try:
         from .scanners.trade_opportunity_scanner import trade_opp_bp
         app.register_blueprint(trade_opp_bp)
+        from .scanners.impulse_cisd import bp as impulse_cisd_bp
+        app.register_blueprint(impulse_cisd_bp)
         from .scanners.mrt_scanner import mrt_bp
         app.register_blueprint(mrt_bp)
         from .scanners.tct_scanner import tct_bp
