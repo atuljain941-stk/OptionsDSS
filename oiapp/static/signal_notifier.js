@@ -200,7 +200,7 @@ function fmtSourceMeta(s) {
   return parts;
 }
 
-const KIND_LABELS = { trade_scanner: 'Trade Scanner', dashboard_tile: 'Dashboard Tile', scanner_query: 'Scanner Query', swing_positioning: 'Swing Positioning Scanner' };
+const KIND_LABELS = { trade_scanner: 'Trade Scanner', dashboard_tile: 'Dashboard Tile', scanner_query: 'Scanner Query', swing_positioning: 'Swing Positioning Scanner', impulse_cisd: 'Impulse & CISD', price_patterns: 'Price Action Patterns' };
 
 function renderSources() {
   const wrap = $('sn-sources');
