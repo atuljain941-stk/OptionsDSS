@@ -134,6 +134,17 @@ def run(body,save=True):
                     shortlisted=shortlist,hourly_loads=hourly_loads,missing=missing,rows=rows,
                     elapsed=round(time.monotonic()-started,2),note="Completed saved bars only; price-action research, not POP. Missing coverage is not a rejection.")
         result["resolved_updates"]=len(graded)
+        result["backfill_requested"]=[]
+        if save:
+            # Queue only missing required histories; existing scheduler owns pulls.
+            from .scanner_builder import _enqueue_price_backfill,_enqueue_intraday_backfill
+            needed=sorted({(m["symbol"],"intraday" if m["tf"] in ("1h","4h") else "daily") for m in missing if m["tf"] in ("1h","4h","1d","1w")})
+            for sym,kind in needed[:30]:
+                try:
+                    (_enqueue_intraday_backfill if kind=="intraday" else _enqueue_price_backfill)(sym)
+                    result["backfill_requested"].append(dict(symbol=sym,kind=kind))
+                except Exception as exc:
+                    result.setdefault("backfill_errors",[]).append(dict(symbol=sym,error=str(exc)[:120]))
         if save:
             with closing(_db()) as db:
                 _schema(db)
@@ -158,7 +169,7 @@ def publish(result,source_id):
             if db.execute("SELECT 1 FROM cisd_deliveries WHERE source_id=? AND event_id=?",(str(source_id),r["event_id"])).fetchone():continue
             pending.append(r)
         db.commit()
-    if not pending:return dict(ok=True,sent=0,candidates=0,alerts=[])
+    if not pending:return dict(ok=True,sent=0,candidates=0,alerts=[],missing=len(result["missing"]))
     if not telegram_configured():return dict(ok=False,error="Telegram not configured",sent=0,candidates=len(pending))
     groups={}
     for r in pending:
@@ -181,7 +192,7 @@ def publish(result,source_id):
                 db.executemany("INSERT OR IGNORE INTO cisd_deliveries VALUES(?,?,?)",[(str(source_id),r["event_id"],result["captured"]) for _,rs in batch for r in rs]);db.commit()
             sent+=1
         alerts.append(dict(message=msg,telegram_ok=ok))
-    return dict(ok=all(a["telegram_ok"] for a in alerts),sent=sent,candidates=len(pending),alerts=alerts)
+    return dict(ok=all(a["telegram_ok"] for a in alerts),sent=sent,candidates=len(pending),alerts=alerts,missing=len(result["missing"]))
 
 @bp.route("/")
 def page():return render_template("impulse_cisd.html")
