@@ -54,6 +54,23 @@ def _event_id(scope,r):
     return _hash([scope,r["symbol"],r["direction"],r["impulse_tf"],r["impulse_start"],
                   r["impulse_end"],r["entry_tf"],r["trigger_time"]])
 
+def _grade(event,frame,schedule,now):
+    if frame is None or frame.empty or event.get("outcome"):return event
+    trigger=pd.Timestamp(event["trigger_time"])
+    if trigger.tz is None:return event
+    day=trigger.tz_convert("America/New_York").date()
+    expected=_expected(schedule,now,day-timedelta(days=1),event["entry_tf"])
+    expected=expected[expected>trigger]
+    if not _coverage(frame,expected):return event
+    bull=event["direction"]=="bullish"
+    for stamp,r in frame.loc[frame.index>trigger].iterrows():
+        stop=r.Low<=event["stop"] if bull else r.High>=event["stop"]
+        target=r.High>=event["target"] if bull else r.Low<=event["target"]
+        if stop or target:
+            return {**event,"stage":"Resolved","outcome":"ambiguous" if stop and target else "stop" if stop else "target",
+                    "outcome_time":str(stamp),"reason":"Post-confirmation structural level reached"}
+    return event
+
 def run(body,save=True):
     c=config(body);wl=int(body["watchlist_id"]);scope=_hash([VERSION,wl,c])
     if not LOCK.acquire(blocking=False):raise RuntimeError("Impulse/CISD scan already running")
@@ -64,7 +81,16 @@ def run(body,save=True):
         with closing(connection()) as db:
             symbols=[r[0] for r in db.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(wl,))]
         if not symbols or len(symbols)>300:raise ValueError("Select a watchlist of 1–300 symbols")
-        rows=[];missing=[];daily_ok=0;shortlist=0;hourly_loads=0
+        prior_events={}
+        if save:
+            with closing(_db()) as db:
+                _schema(db)
+                for payload, in db.execute("SELECT payload FROM cisd_events WHERE scope=?",(scope,)):
+                    event=json.loads(payload)
+                    if event.get("trigger_time") and not event.get("outcome") and pd.Timestamp(event["trigger_time"]).date()>=now.date()-timedelta(days=60):
+                        prior_events.setdefault(event["symbol"],[]).append(event)
+                db.commit()
+        rows=[];missing=[];graded=[];daily_ok=0;shortlist=0;hourly_loads=0
         for sym in symbols:
             try:
                 daily=history(sym,"1d")
@@ -77,13 +103,16 @@ def run(body,save=True):
                     if not valid(f) or len(f)<25:
                         missing.append(dict(symbol=sym,tf=tf,reason="Insufficient completed impulse history"));continue
                     setups.extend(impulses(f,tf,c))
-                if not setups:continue
-                shortlist+=1
+                if not setups and sym not in prior_events:continue
+                shortlist+=bool(setups)
                 # One H1 read, reuse for H4; no intraday work for rejected symbols.
                 hourly_loads+=1
                 hourly=history(sym,"1h")
                 frames={"1h":hourly}
                 if "4h" in c["entry_tfs"]:frames["4h"]=completed(hourly,"4h",now=now)
+                for event in prior_events.get(sym,[]):
+                    updated=_grade(event,frames.get(event["entry_tf"]),schedule,now)
+                    if updated.get("outcome"):graded.append(updated)
                 for imp in setups:
                     for tf in c["entry_tfs"]:
                         expected=_expected(schedule,now,imp["impulse_end"],tf)
@@ -104,14 +133,15 @@ def run(body,save=True):
         result=dict(scope=scope,captured=stamp,config=c,watchlist_id=wl,universe=len(symbols),daily_ok=daily_ok,
                     shortlisted=shortlist,hourly_loads=hourly_loads,missing=missing,rows=rows,
                     elapsed=round(time.monotonic()-started,2),note="Completed saved bars only; price-action research, not POP. Missing coverage is not a rejection.")
+        result["resolved_updates"]=len(graded)
         if save:
             with closing(_db()) as db:
                 _schema(db)
                 db.execute("INSERT OR REPLACE INTO cisd_runs VALUES(?,?,?)",(scope,stamp,_json(result)))
-                for r in rows:
+                for r in rows+graded:
                     if r.get("event_id"):
                         db.execute("""INSERT INTO cisd_events(id,scope,captured,payload) VALUES(?,?,?,?)
-                            ON CONFLICT(id) DO UPDATE SET payload=excluded.payload""",(r["event_id"],scope,stamp,_json(r)))
+                            ON CONFLICT(id) DO UPDATE SET payload=excluded.payload WHERE json_extract(cisd_events.payload,'$.outcome') IS NULL""",(r["event_id"],scope,stamp,_json(r)))
                 db.commit()
         return result
     finally:LOCK.release()
