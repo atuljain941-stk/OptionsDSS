@@ -4,6 +4,8 @@ import json
 import sqlite3
 from . import analytics_cache as ac
 from statistics import median
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
 from ..db import _connect
 
 def _number(v):
@@ -12,6 +14,80 @@ def _number(v):
         return v if math.isfinite(v) else None
     except (ValueError, TypeError):
         return None
+
+def _positive(v):
+    v = _number(v)
+    return v if v is not None and v > 0 else None
+
+
+def _years_to_expiry(exp, stamp):
+    # Existing collector timestamps are local wall-clock strings; use ET
+    # for legacy naive stamps. Explicit timezone offsets are respected.
+    try:
+        et = ZoneInfo("America/New_York")
+        at = datetime.fromisoformat(str(stamp))
+        at = at.replace(tzinfo=et) if at.tzinfo is None else at.astimezone(et)
+        end = datetime.combine(date.fromisoformat(exp), time(16), tzinfo=et)
+        t = (end-at).total_seconds() / (365.0*86400)
+        return t if t > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _model_greeks(spot, strike, iv, years, side):
+    # Both stored provider IV fields are decimal fractions. No default IV,
+    # no one-day floor for 0DTE, and no invented Greeks after expiry.
+    if not all(v is not None and v > 0 for v in (spot,strike,iv,years)) or iv > 3:
+        return None, None
+    sig = iv * math.sqrt(years)
+    d1 = (math.log(spot/strike) + .5*sig*sig) / sig
+    cdf = .5*(1+math.erf(d1/math.sqrt(2)))
+    gamma = math.exp(-.5*d1*d1)/(math.sqrt(2*math.pi)*spot*sig)
+    return (cdf if side=="c" else cdf-1), gamma
+
+
+def _reference_spot(con,symbol,day,stamp,rows):
+    spots = [v for row in rows if (v := _positive(row[5])) is not None]
+    if spots:
+        return median(spots), "snapshot"
+    # Only earlier, same-session stored quotes, never today's live price
+    # for an old snapshot. Keep fallback provenance explicit.
+    if stamp:
+        other = con.execute("""SELECT underlying FROM options
+            WHERE symbol=? AND date=? AND underlying>0
+            AND julianday(fetch_ts)<=julianday(?)
+            AND julianday(fetch_ts)>=julianday(?)-30.0/1440
+            ORDER BY julianday(fetch_ts) DESC LIMIT 1""",(symbol,day,stamp,stamp)).fetchone()
+        if other and _positive(other[0]):
+            return _positive(other[0]), "nearby_saved_quote"
+    try:
+        old = con.execute("SELECT close FROM price_cache WHERE symbol=? AND date<? AND date>=date(?,'-7 days') AND close>0 ORDER BY date DESC LIMIT 1",(symbol,day,day)).fetchone()
+        if old and _positive(old[0]):
+            return _positive(old[0]), "prior_close_reference"
+    except sqlite3.Error:
+        pass
+    return None, "missing"
+
+
+def _cell(side,k,oi,delta,gamma,spot,iv,spot_source,years):
+    oi,delta,gamma,iv = map(_number,(oi,delta,gamma,iv))
+    oi = oi if oi is not None and oi>=0 else None
+    delta = delta if delta is not None and ((0<=delta<=1) if side=="c" else (-1<=delta<=0)) else None
+    gamma = gamma if gamma is not None and gamma>=0 else None
+    ds,gs = ("provider" if delta is not None else "missing"),("provider" if gamma is not None else "missing")
+    if spot_source in ("snapshot","nearby_saved_quote") and (delta is None or gamma is None):
+        md,mg = _model_greeks(spot,k,iv,years,side)
+        if delta is None and md is not None: delta,ds = md,"model"
+        if gamma is None and mg is not None: gamma,gs = mg,"model"
+    sign = 1 if side=="c" else -1
+    gu = gamma*100*spot**2*.01*sign if gamma is not None and spot else None
+    du = abs(delta)*100*spot*sign if delta is not None and spot else None
+    return {"oi":oi,"gamma":gu*oi if gu is not None and oi is not None else None,
+            "delta":du*oi if du is not None and oi is not None else None,
+            "spot":spot,"iv":iv,"gamma_unit":gu,"delta_unit":du,
+            "gamma_source":gs,"delta_source":ds,"spot_source":spot_source,
+            "years":years}
+
 
 def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
     con = _connect()
@@ -27,13 +103,15 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
             identity = None
         hits = 0
         for exp in expiries:
-            dates = con.execute("""SELECT date,MAX(fetch_ts) FROM options
-                WHERE symbol=? AND expiration=? AND (? IS NULL OR date<=?)
-                GROUP BY date ORDER BY date DESC LIMIT ?""",
+            dates = con.execute("""SELECT date,fetch_ts FROM (
+                SELECT date,fetch_ts,ROW_NUMBER() OVER (PARTITION BY date ORDER BY julianday(fetch_ts) DESC,fetch_ts DESC) AS rn
+                FROM options WHERE symbol=? AND expiration=? AND (? IS NULL OR date<=?)
+                GROUP BY date,fetch_ts) WHERE rn=1 ORDER BY date DESC LIMIT ?""",
                 (symbol,exp,latest,latest,days+1)).fetchall()
             if prior and prior not in [r[0] for r in dates]:
-                dates += con.execute("""SELECT date,MAX(fetch_ts) FROM options
-                    WHERE symbol=? AND expiration=? AND date=? GROUP BY date""",
+                dates += con.execute("""SELECT date,fetch_ts FROM options
+                    WHERE symbol=? AND expiration=? AND date=? GROUP BY date,fetch_ts
+                    ORDER BY julianday(fetch_ts) DESC,fetch_ts DESC LIMIT 1""",
                     (symbol,exp,prior)).fetchall()
             for day,stamp in dates:
                 key_cache = exp + ":" + day
@@ -42,7 +120,7 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
                     try:
                         rev = con.execute("SELECT revision FROM analytics_oi_date_revision WHERE symbol=? AND date=?", (symbol,day)).fetchone()
                         source = identity[0]+":"+str(rev[0] if rev else 0)+":"+str(stamp)
-                        hit = cache.execute("SELECT payload FROM summaries WHERE kind='positioning_chain_v2' AND symbol=? AND cutoff=? AND version=? AND source=?", (symbol,key_cache,ac.VERSION,source)).fetchone()
+                        hit = cache.execute("SELECT payload FROM summaries WHERE kind='positioning_chain_v3' AND symbol=? AND cutoff=? AND version=? AND source=?", (symbol,key_cache,ac.VERSION,source)).fetchone()
                         if hit:
                             snapshots[exp,day] = {(side,k):cell for side,k,cell in json.loads(hit[0])}
                             hits += 1
@@ -53,6 +131,8 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
                     FROM options WHERE symbol=? AND expiration=? AND date=?
                     AND fetch_ts IS ?""",(symbol,exp,day,stamp)).fetchall()
                 cells = {}
+                ref_spot, ref_source = _reference_spot(con,symbol,day,stamp,rows)
+                years = _years_to_expiry(exp,stamp)
                 for typ,k,oi,delta,gamma,spot,iv in rows:
                     side = str(typ).lower()[:1]
                     k = _number(k)
@@ -61,14 +141,13 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
                     key = (side,k)
                     if key in cells:
                         raise ValueError("Ambiguous duplicate strike/type in saved chain")
-                    oi,delta,gamma,spot = map(_number,(oi,delta,gamma,spot))
-                    g = gamma*oi*100*spot**2*.01*(1 if side=="c" else -1) if gamma is not None and oi is not None and spot and gamma>=0 else None
-                    d = abs(delta)*oi*100*spot*(1 if side=="c" else -1) if delta is not None and oi is not None and spot and abs(delta)<=1 else None
-                    cells[key] = {"oi":oi,"gamma":g,"delta":d,"spot":spot,"iv":_number(iv),"gamma_unit":gamma*100*spot**2*.01*(1 if side=="c" else -1) if gamma is not None and gamma>=0 and spot else None,"delta_unit":abs(delta)*100*spot*(1 if side=="c" else -1) if delta is not None and abs(delta)<=1 and spot else None}
+                    own_spot = _positive(spot)
+                    cells[key] = _cell(side,k,oi,delta,gamma,own_spot or ref_spot,iv,
+                                       "snapshot" if own_spot else ref_source,years)
                 snapshots[exp,day] = cells
-                if source and cache:
+                if source and cache and ref_source == 'snapshot':
                     try:
-                        cache.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)",("positioning_chain_v2",symbol,key_cache,ac.VERSION,source,json.dumps([[side,k,cell] for (side,k),cell in cells.items()],allow_nan=False)))
+                        cache.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?,?,?)",("positioning_chain_v3",symbol,key_cache,ac.VERSION,source,json.dumps([[side,k,cell] for (side,k),cell in cells.items()],allow_nan=False)))
                         cache.commit()
                     except (sqlite3.Error,ValueError):
                         cache.rollback()
@@ -123,7 +202,12 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
             return max(values,key=values.get) if values else None
         summary = {"spot":median(spots) if spots else None,"pcr":puts/calls if calls and puts is not None else None,"call_wall":wall("c"),"put_wall":wall("p")}
         all_cells = [cell for exp in expiries for cell in snapshots[exp,now].values()]
-        coverage = {metric: {"available":sum(cell.get(metric) is not None for cell in all_cells),"total":len(all_cells)} for metric in ("gamma","delta")}
+        coverage = {metric: {"available":sum(cell.get(metric) is not None for cell in all_cells),
+                    "provider":sum(cell.get(metric) is not None and cell.get(metric+"_source")=="provider" for cell in all_cells),
+                    "model":sum(cell.get(metric) is not None and cell.get(metric+"_source")=="model" for cell in all_cells),
+                    "total":len(all_cells)} for metric in ("gamma","delta")}
+        spot_sources = {src:sum(cell.get("spot_source")==src for cell in all_cells)
+                        for src in ("snapshot","nearby_saved_quote","prior_close_reference","missing")}
         oi_by_strike = {}
         for exp in expiries:
             for (side,k),cell in snapshots[exp,now].items():
@@ -134,28 +218,25 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
             summary["max_pain"] = min(candidates,key=lambda x:sum(oi*max(0,x-k if side=="c" else k-x) for (side,k),oi in oi_by_strike.items()))
         else:
             summary["max_pain"] = None
-        from datetime import date
-        from .option_models import gex_gamma
         contracts = []
         for exp in expiries:
-            dte = max(1,(date.fromisoformat(exp)-date.fromisoformat(now[:10])).days)
             for (side,k),cell in snapshots[exp,now].items():
                 iv = cell.get("iv")
                 if cell.get("oi") == 0:
                     continue
-                if iv is None or iv <= 0 or cell.get("oi") is None or k <= 0:
+                if iv is None or not 0 < iv <= 3 or cell.get("oi") is None or k <= 0 or not cell.get("years"):
                     contracts = None
                     break
-                contracts.append((side,k,cell["oi"],dte,iv*100 if iv<=3 else iv))
+                contracts.append((side,k,cell["oi"],cell["years"],iv))
             if contracts is None:
                 break
         summary["gamma_flip"] = None
-        if contracts and summary["spot"]:
+        if contracts and summary["spot"] and not spot_sources.get("prior_close_reference") and not spot_sources.get("missing"):
             prev = None
             crossings = []
             for i in range(41):
                 spot = summary["spot"]*(.9+i*.005)
-                g = sum(gex_gamma(spot,k,dte,iv)*oi*(1 if side=="c" else -1) for side,k,oi,dte,iv in contracts)
+                g = sum(_model_greeks(spot,k,iv,years,side)[1]*oi*(1 if side=="c" else -1) for side,k,oi,years,iv in contracts)
                 if prev and prev[1]*g<0:
                     crossings.append(prev[0]+(spot-prev[0])*abs(prev[1])/(abs(prev[1])+abs(g)))
                 prev = (spot,g)
@@ -169,7 +250,9 @@ def workspace(symbol, expiries, strikes, days=5, latest=None, prior=None):
         for metric in ("gamma","delta"):
             a,b = totals(metric,"c"), totals(metric,"p")
             summary["net_"+metric] = a+b if a is not None and b is not None else None
-        return {"coverage":coverage,"cache_hits":hits,"summary":summary,"strikes":strikes,"expiries":expiries,"latest":now,"prior":before,"dates":dates[1:],"metrics":out}
+        from .positioning_readout import analyze
+        analysis = analyze(snapshots,expiries,now,before,summary,coverage,spot_sources)
+        return {"coverage":coverage,"spot_sources":spot_sources,"analysis":analysis,"cache_hits":hits,"summary":summary,"strikes":strikes,"expiries":expiries,"latest":now,"prior":before,"dates":dates[1:],"metrics":out}
     finally:
         if cache is not None:
             cache.close()

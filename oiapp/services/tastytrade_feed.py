@@ -1128,7 +1128,7 @@ class TastytradeFeed:
                   f"{oi_sources_used['summary']} from Summary, {oi_sources_used['rest']} from REST fallback, "
                   f"{oi_sources_used['static_attr']} from static attr, "
                   f"{oi_sources_used['none']} had none (out of {len(all_options)} strikes)")
-            return {"ok": True, "underlying": underlying_symbol, "by_expiry": by_expiry, "error": None,
+            return {"ok": True, "underlying": underlying_symbol, "spot": spot_price, "by_expiry": by_expiry, "error": None,
                     "oi_sources_used": oi_sources_used}
 
         try:

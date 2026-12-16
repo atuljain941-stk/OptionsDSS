@@ -128,7 +128,7 @@ def enqueue_watchlist(symbols: List[str], max_dte: int = DEFAULT_MAX_DTE) -> Dic
         con.close()
 
 
-def _write_chain_rows(symbol: str, expiry: str, rows: List[dict]) -> int:
+def _write_chain_rows(symbol: str, expiry: str, rows: List[dict], spot=None) -> int:
     """Only positive-OI rows are written here; zero or missing OI is skipped.
     Same DELETE-then-INSERT pattern db.py's store_option_chain already uses
     for same-day re-fetches, so re-running a backfill for a symbol that
@@ -158,7 +158,7 @@ def _write_chain_rows(symbol: str, expiry: str, rows: List[dict]) -> int:
                 (
                     symbol, expiry, r["type"], r["strike"],
                     r.get("last"), r.get("oi"), r.get("volume"), today,
-                    None, None, r.get("last"), r.get("iv"), None, fetch_ts,
+                    None, None, r.get("last"), r.get("iv"), spot, fetch_ts,
                     r.get("delta"), r.get("gamma"), r.get("theta"), r.get("vega"), "tastytrade",
                 )
                 for r in keep_rows
@@ -198,7 +198,7 @@ def fetch_and_store_symbol(symbol: str, max_dte: int = DEFAULT_MAX_DTE) -> Dict[
     by_expiry = result.get("by_expiry") or {}
     total_written = 0
     for expiry, rows in by_expiry.items():
-        total_written += _write_chain_rows(symbol, expiry, rows)
+        total_written += _write_chain_rows(symbol, expiry, rows, result.get("spot"))
     oi_sources = result.get("oi_sources_used") or {}
     resp = {"ok": True, "expiries_covered": len(by_expiry), "rows_written": total_written,
             "oi_sources_used": oi_sources}

@@ -10,7 +10,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <style>.position-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px}.position-grid .card,.position-heat{padding:7px;min-width:0}.position-chart{height:clamp(155px,23vh,255px)}.position-heat{margin-bottom:8px}@media(max-width:800px){.position-grid{grid-template-columns:1fr}}
 .news-settings-pop{width:min(520px,calc(100vw - 20px));flex-wrap:wrap}#topbar-news-reader{flex:0 0 100%;max-height:50vh;overflow:auto;border-top:1px solid var(--border);padding-top:5px;font-size:12px}#topbar-news-reader button,#topbar-news-reader .news-reader-macro{display:block;width:100%;text-align:left;padding:7px 5px;border:0;border-bottom:1px solid var(--border);background:transparent;color:var(--text);white-space:normal;font:inherit}#topbar-news-reader button{cursor:pointer}#topbar-news-reader button:hover{color:var(--accent)}#topbar-news-reader .news-reader-macro{color:var(--yellow)}
-</style></head>
+.positioning-readout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px;font-size:11px;line-height:1.45;padding:8px 10px;margin-bottom:8px}.positioning-readout>div:first-child,.positioning-readout>div:nth-child(2),.positioning-readout>small{grid-column:1/-1}.positioning-readout>div:first-child{font-size:13px;color:var(--accent)}.positioning-readout b{color:var(--text)}@media(max-width:850px){.positioning-readout{grid-template-columns:1fr}}</style></head>
 <body>
 <div id="app-shell">
 
@@ -490,6 +490,7 @@
         <button class="btn btn-ghost" id="oi-change-dates-reset-btn" title="Clear both dates and go back to auto (latest vs nearest prior snapshot)">↺ Auto</button>
         <button class="btn btn-ghost" id="dash-oi-refresh-btn" title="Refresh only the OI/Volume and ΔOI charts above — Futures OI and the sections below are not affected" style="margin-left:auto">🔄 Refresh OI/Volume</button>
       </div>
+      <div id="dash-pos-analysis" class="card positioning-readout" aria-live="polite">Positioning Intelligence — select a symbol and expiry.</div>
       <div class="row" style="margin-bottom:14px">
         <div class="col-half card" style="padding:10px">
           <div class="card-title">OI &amp; Volume by Strike</div>
@@ -623,6 +624,7 @@
       </div>
       <div class="stat-row"><div class="stat-chip"><div class="s-label">Spot</div><div class="s-val" id="agg-spot">—</div></div></div>
       <div id="agg-oi-sig-info" style="font-size:11px;color:var(--muted);margin:4px 0 10px 0"></div>
+      <div id="agg-pos-analysis" class="card positioning-readout" aria-live="polite">Positioning Intelligence — select expiries.</div>
       <div class="position-grid"><div class="card"><div class="card-title">Aggregate OI / Volume</div><div id="agg-oi-change-summary" style="font-size:10px"></div><div id="aggregate-chart" class="position-chart"></div></div><div class="card"><div class="card-title">Aggregate OI Change</div><div id="aggregate-oi-change-chart" class="position-chart"></div></div></div><div id="agg-pos-summary" style="font-size:11px;padding:5px 0"></div><div class="position-grid"><div class="card"><div class="card-title">Gamma exposure ($ / 1% move)</div><div id="agg-pos-gamma" class="position-chart"></div></div><div class="card"><div class="card-title">Delta exposure ($ notional)</div><div id="agg-pos-delta" class="position-chart"></div></div></div><div class="card position-heat"><div class="card-title">Historical positioning <select id="agg-pos-metric"><option value="oi">OI change</option><option value="gamma">Gamma change</option><option value="delta">Delta change</option></select> <select id="agg-pos-side"><option value="c">Calls</option><option value="p">Puts</option></select> <select id="agg-pos-days"><option>5</option><option>10</option><option>15</option><option>30</option></select> <select id="agg-pos-mode"><option value="split">Call / Put</option><option value="net">Net</option><option value="abs">Absolute</option><option value="change">Change</option><option value="driven">OI-driven change</option></select></div><div id="agg-pos-status" style="font-size:10px;color:var(--muted)"></div><div id="agg-pos-heat" style="height:145px"></div></div><details id="pos-single"><summary>Single expiry OI / Volume</summary><div id="agg-options-chart" style="height:260px"></div></details>      <details id="pos-pcr"><summary>Strike PCR history and expiry comparison</summary><div class="row" id="agg-row-2" style="margin-bottom:14px">
         <div class="col-half card" style="padding:10px">
           <div class="card-title">Selected Strike PCR History</div>
@@ -4019,5 +4021,5 @@
 </script>
 
 
-<script src="/static/positioning_workspace.js?v=3"></script></body>
+<script src="/static/positioning_workspace.js?v=4"></script></body>
 </html>
