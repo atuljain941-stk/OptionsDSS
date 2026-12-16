@@ -1876,10 +1876,42 @@ def _ensure_backfill_queue_table(con) -> None:
 
 import threading as _bf_track_threading
 _recently_enqueued_backfills_lock = _bf_track_threading.Lock()
-_recently_enqueued_backfills: set = set()  # {(symbol, "daily"|"intraday"), ...} -- cleared per scan run
+_recently_enqueued_backfills: set = set()  # legacy non-API callers
+_backfill_request_local = _bf_track_threading.local()
+
+
+class _ScanBackfills:
+    def __init__(self):
+        self.items = set()
+        self.lock = _bf_track_threading.Lock()
+
+    def add(self, symbol, kind):
+        with self.lock:
+            self.items.add((symbol.upper().strip(), kind))
+
+    def contains(self, symbol, kind):
+        with self.lock:
+            return (symbol.upper().strip(), kind) in self.items
+
+    def summary(self):
+        with self.lock:
+            return {kind: sorted(s for s,k in self.items if k == kind) for kind in ("daily","intraday")}
+
+
+def _with_scan_backfills(tracker, fn, *args):
+    previous = getattr(_backfill_request_local, "tracker", None)
+    _backfill_request_local.tracker = tracker
+    try:
+        return fn(*args)
+    finally:
+        _backfill_request_local.tracker = previous
 
 
 def _track_enqueued_backfill(symbol: str, kind: str) -> None:
+    tracker = getattr(_backfill_request_local, "tracker", None)
+    if tracker is not None:
+        tracker.add(symbol, kind)
+        return
     with _recently_enqueued_backfills_lock:
         _recently_enqueued_backfills.add((symbol.upper().strip(), kind))
 
@@ -1901,11 +1933,16 @@ def _enqueue_price_backfill(symbol: str) -> None:
     backfill (a cheap DB write, no network call) -- safe to call from
     inside an interactive scan's hot path. The actual fetch happens later,
     off this request entirely, via run_pending_price_backfills()."""
+    tracker = getattr(_backfill_request_local, "tracker", None)
+    if tracker is not None and tracker.contains(symbol, "daily"):
+        return
     con = _conn()
     try:
         _ensure_backfill_queue_table(con)
         con.execute(
-            "INSERT OR IGNORE INTO price_backfill_queue (symbol, queued_at, status) VALUES (?, datetime('now'), 'pending')",
+            "INSERT INTO price_backfill_queue (symbol, queued_at, status) VALUES (?, datetime('now'), 'pending') "
+            "ON CONFLICT(symbol) DO UPDATE SET queued_at=datetime('now'), status='pending' "
+            "WHERE price_backfill_queue.status IN ('done','failed') AND price_backfill_queue.queued_at < datetime('now','-1 day')",
             (symbol,),
         )
         con.commit()
@@ -2005,11 +2042,16 @@ def _enqueue_intraday_backfill(symbol: str) -> None:
     heavier fetch (~3,300 hourly bars vs ~2,800 daily bars over a similar
     window) and worth rate-limiting independently rather than competing
     with daily backfills for the same queue's throughput."""
+    tracker = getattr(_backfill_request_local, "tracker", None)
+    if tracker is not None and tracker.contains(symbol, "intraday"):
+        return
     con = _conn()
     try:
         _ensure_intraday_backfill_queue_table(con)
         con.execute(
-            "INSERT OR IGNORE INTO intraday_backfill_queue (symbol, queued_at, status) VALUES (?, datetime('now'), 'pending')",
+            "INSERT INTO intraday_backfill_queue (symbol, queued_at, status) VALUES (?, datetime('now'), 'pending') "
+            "ON CONFLICT(symbol) DO UPDATE SET queued_at=datetime('now'), status='pending' "
+            "WHERE intraday_backfill_queue.status IN ('done','failed') AND intraday_backfill_queue.queued_at < datetime('now','-1 day')",
             (symbol,),
         )
         con.commit()
@@ -3118,6 +3160,14 @@ def _prepare_snapshot_cached(df: pd.DataFrame, bench_df: Optional[pd.DataFrame],
 
     symbol_u = symbol.upper().strip()
     as_of_date = pd.Timestamp(df.index[-1]).strftime("%Y-%m-%d")
+    if tf in ("1h", "2h", "4h"):
+        # The old date-only key served the first snapshot all day. Include
+        # actual bar identity, length and last-bar revisions, plus benchmark.
+        import hashlib
+        last = df.iloc[-1]
+        bench_key = (str(bench_df.index[-1]), len(bench_df), str(bench_df["Close"].iloc[-1])) if bench_df is not None and not bench_df.empty else None
+        sig = hashlib.sha256(repr((len(df), tuple(last.get(k) for k in ("Open","High","Low","Close","Volume")), bench_key)).encode()).hexdigest()[:16]
+        as_of_date = pd.Timestamp(df.index[-1]).isoformat() + "|" + sig
 
     mem_hit = _snapshot_memory_get(symbol_u, tf, as_of_date)
     if mem_hit is not None:
@@ -11744,7 +11794,7 @@ def api_run():
                              "note": f"0 of {_before_prefilter} symbols passed the snapshot-free "
                                      f"pre-filter conditions -- no price history was loaded."})
 
-    _reset_enqueued_backfill_tracking()
+    _scan_backfills = _ScanBackfills()
 
     from concurrent.futures import as_completed, TimeoutError as _cf_TimeoutError
     from ..services import unified_scheduler
@@ -11773,9 +11823,9 @@ def api_run():
     try:
         ex = get_executor()
         if _staged:
-            futs = {ex.submit(_scan_symbol_adaptive, sym, root, benchmark, req_tfs, _plan): sym for sym in symbols}
+            futs = {ex.submit(_with_scan_backfills, _scan_backfills, _scan_symbol_adaptive, sym, root, benchmark, req_tfs, _plan): sym for sym in symbols}
         else:
-            futs = {ex.submit(_scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow): sym for sym in symbols}
+            futs = {ex.submit(_with_scan_backfills, _scan_backfills, _scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow): sym for sym in symbols}
         # Hard ceiling on the WHOLE scan, not just per-symbol: without
         # this, a single symbol whose worker thread genuinely hangs (not
         # slow -- actually stuck, e.g. a network call that never times
@@ -11891,7 +11941,7 @@ def api_run():
     # Diagnostics must not force deferred timeframe work on rejected symbols.
     _fully_loaded = [r for r in snapshots if all(tf in r.get("timeframes", {}) for tf in req_tfs)]
     query_debug = _build_query_debug_summary(root, _fully_loaded if _staged else snapshots)
-    backfill_queued = _get_enqueued_backfill_summary()
+    backfill_queued = _scan_backfills.summary()
     _optimizer_profile = {
         "mode": "staged" if _staged else "adaptive-full" if _plan is not None else "legacy",
         "universe": _universe_size,
@@ -11899,7 +11949,9 @@ def api_run():
         "full_contexts": len(_fully_loaded),
         "timeframes_loaded": {tf: sum(tf in r.get("timeframes", {}) for r in snapshots) for tf in req_tfs},
         "conditions": _plan.profile() if _plan is not None else [],
-        "history_errors": [e for e in errors if "history" in e["error"].lower()],
+        "history_error_count": sum("history" in e["error"].lower() for e in errors),
+        "history_errors": [e for e in errors if "history" in e["error"].lower()][:50],
+        "partial": bool(errors or timed_out_symbols),
         "leadership_scope": "daily eligible contexts; rejected symbols need not load other timeframes" if _staged else "full contexts",
         "stats_saved": bool(_plan is not None and not timed_out_symbols and save_stats(DB_PATH, _scope, _plan)),
     }
