@@ -1,0 +1,181 @@
+"""Saved-data price action scanner; no options or provider calls."""
+import hashlib
+import json
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from datetime import datetime,timedelta
+import pandas as pd
+from flask import Blueprint,jsonify,request,render_template
+from ..config import DB_PATH
+from ..services.market_data_access import connection,history
+from ..services.mrt_bars import completed,schedule_for
+from ..services.delta_flow import ET
+from ..services.impulse_cisd import VERSION,config,impulses,entry_state,valid
+
+bp=Blueprint("impulse_cisd",__name__,url_prefix="/impulse-cisd")
+LOCK=threading.Lock()
+
+def _json(x):return json.dumps(x,sort_keys=True,allow_nan=False)
+def _hash(x):return hashlib.sha256(_json(x).encode()).hexdigest()
+
+def _schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS cisd_runs (scope TEXT PRIMARY KEY, captured TEXT NOT NULL, payload TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS cisd_events (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, captured TEXT NOT NULL,
+        payload TEXT NOT NULL, delivery TEXT NOT NULL DEFAULT 'pending')""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_cisd_events_scope ON cisd_events(scope,captured)")
+
+def _db():
+    return sqlite3.connect(DB_PATH,timeout=3)
+
+def _schedule(now):
+    return schedule_for(now.year-1,(now.date()+timedelta(days=7)).isoformat())
+
+def _expected(schedule,now,after,tf):
+    expected=[]
+    for day,row in schedule.loc[pd.Timestamp(after)+pd.Timedelta(days=1):pd.Timestamp(now.date())].iterrows():
+        left=row.market_open
+        while left<row.market_close:
+            right=min(left+pd.Timedelta(hours=int(tf[0])),row.market_close)
+            if right<=now:expected.append(left)
+            left=right
+    return pd.DatetimeIndex(expected)
+
+def _coverage(frame,expected):
+    if not len(expected):return True
+    if frame is None or frame.empty:return False
+    idx=pd.DatetimeIndex(frame.index)
+    if idx.tz is None:return False
+    return bool(expected.isin(idx).all())
+
+def _event_id(scope,r):
+    return _hash([scope,r["symbol"],r["direction"],r["impulse_tf"],r["impulse_start"],
+                  r["impulse_end"],r["entry_tf"],r["trigger_time"]])
+
+def run(body,save=True):
+    c=config(body);wl=int(body["watchlist_id"]);scope=_hash([VERSION,wl,c])
+    if not LOCK.acquire(blocking=False):raise RuntimeError("Impulse/CISD scan already running")
+    try:
+        started=time.monotonic();now=pd.Timestamp(datetime.now(ET));stamp=now.isoformat()
+        schedule=_schedule(now);closed=schedule[schedule.market_close<=now]
+        last_day=closed.index[-1].date()
+        with closing(connection()) as db:
+            symbols=[r[0] for r in db.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(wl,))]
+        if not symbols or len(symbols)>300:raise ValueError("Select a watchlist of 1–300 symbols")
+        rows=[];missing=[];daily_ok=0;shortlist=0;hourly_loads=0
+        for sym in symbols:
+            try:
+                daily=history(sym,"1d")
+                if not valid(daily) or daily.index[-1].date()!=last_day or len(daily)<25:
+                    missing.append(dict(symbol=sym,tf="1d",reason="Missing/stale daily history"));continue
+                daily_ok+=1
+                setups=[]
+                for tf in c["impulse_tfs"]:
+                    f=daily if tf=="1d" else completed(daily,"1w",now=now)
+                    if not valid(f) or len(f)<25:
+                        missing.append(dict(symbol=sym,tf=tf,reason="Insufficient completed impulse history"));continue
+                    setups.extend(impulses(f,tf,c))
+                if not setups:continue
+                shortlist+=1
+                # One H1 read, reuse for H4; no intraday work for rejected symbols.
+                hourly_loads+=1
+                hourly=history(sym,"1h")
+                frames={"1h":hourly}
+                if "4h" in c["entry_tfs"]:frames["4h"]=completed(hourly,"4h",now=now)
+                for imp in setups:
+                    for tf in c["entry_tfs"]:
+                        expected=_expected(schedule,now,imp["impulse_end"],tf)
+                        f=frames.get(tf)
+                        if len(expected) and not _coverage(f,expected):
+                            missing.append(dict(symbol=sym,tf=tf,reason="Missing/stale entry bars since impulse"))
+                            r={**imp,"entry_tf":tf,"stage":"Data unavailable","reason":"Incomplete entry history"}
+                        elif not len(expected):
+                            r={**imp,"entry_tf":tf,"stage":"Awaiting pullback","reason":"No completed entry bars after impulse"}
+                        else:r=entry_state(imp,f,tf,c)
+                        r["symbol"]=sym
+                        if r.get("trigger_time"):r["event_id"]=_event_id(scope,r)
+                        rows.append(r)
+            except Exception as exc:
+                missing.append(dict(symbol=sym,tf="unknown",reason=str(exc)[:200]))
+        rank={"Confirmed":0,"CISD watch":1,"Pullback":2,"Awaiting pullback":3,"Confirmed — watch only":4,"Data unavailable":5,"Resolved":6,"Invalidated":7}
+        rows.sort(key=lambda r:(rank.get(r["stage"],9),-r.get("rr",0) if r.get("rr") is not None else 0,r["symbol"]))
+        result=dict(scope=scope,captured=stamp,config=c,watchlist_id=wl,universe=len(symbols),daily_ok=daily_ok,
+                    shortlisted=shortlist,hourly_loads=hourly_loads,missing=missing,rows=rows,
+                    elapsed=round(time.monotonic()-started,2),note="Completed saved bars only; price-action research, not POP. Missing coverage is not a rejection.")
+        if save:
+            with closing(_db()) as db:
+                _schema(db)
+                db.execute("INSERT OR REPLACE INTO cisd_runs VALUES(?,?,?)",(scope,stamp,_json(result)))
+                for r in rows:
+                    if r.get("event_id"):
+                        db.execute("""INSERT INTO cisd_events(id,scope,captured,payload) VALUES(?,?,?,?)
+                            ON CONFLICT(id) DO UPDATE SET payload=excluded.payload""",(r["event_id"],scope,stamp,_json(r)))
+                db.commit()
+        return result
+    finally:LOCK.release()
+
+def publish(result,source_id):
+    """One digest per source/run. Separate delivery key per source."""
+    from ..services.telegram_alerts import telegram_configured,send_telegram_message
+    pending=[]
+    with closing(_db()) as db:
+        _schema(db)
+        db.execute("CREATE TABLE IF NOT EXISTS cisd_deliveries (source_id TEXT,event_id TEXT, sent TEXT, PRIMARY KEY(source_id,event_id))")
+        for r in result["rows"]:
+            if r["stage"]!="Confirmed":continue
+            if db.execute("SELECT 1 FROM cisd_deliveries WHERE source_id=? AND event_id=?",(str(source_id),r["event_id"])).fetchone():continue
+            pending.append(r)
+        db.commit()
+    if not pending:return dict(ok=True,sent=0,candidates=0,alerts=[])
+    if not telegram_configured():return dict(ok=False,error="Telegram not configured",sent=0,candidates=len(pending))
+    groups={}
+    for r in pending:
+        groups.setdefault(r["symbol"],[]).append(r)
+    lines=[]
+    for sym,rs in groups.items():
+        detail="; ".join(f'{r["direction"]} {r["impulse_tf"]}/{r["entry_tf"]} @ {r["entry"]:.2f} stop {r["stop"]:.2f} target {r["target"]:.2f} {r["rr"]:.1f}R' for r in rs)
+        lines.append((sym+": "+detail,rs))
+    chunks=[];batch=[];size=80
+    for line,rs in lines:
+        if batch and size+len(line)+1>3500:chunks.append(batch);batch=[];size=80
+        batch.append((line,rs));size+=len(line)+1
+    if batch:chunks.append(batch)
+    sent=0;alerts=[]
+    for batch in chunks:
+        msg="OptionsDSS | Impulse CISD — price action\n"+"\n".join(x[0] for x in batch)
+        ok=bool(send_telegram_message(msg).get("ok"))
+        if ok:
+            with closing(_db()) as db:
+                db.executemany("INSERT OR IGNORE INTO cisd_deliveries VALUES(?,?,?)",[(str(source_id),r["event_id"],result["captured"]) for _,rs in batch for r in rs]);db.commit()
+            sent+=1
+        alerts.append(dict(message=msg,telegram_ok=ok))
+    return dict(ok=all(a["telegram_ok"] for a in alerts),sent=sent,candidates=len(pending),alerts=alerts)
+
+@bp.route("/")
+def page():return render_template("impulse_cisd.html")
+
+@bp.route("/api/watchlists")
+def watchlists():
+    with closing(connection()) as db:
+        return jsonify([dict(id=r[0],name=r[1],count=r[2]) for r in db.execute("""SELECT w.id,w.name,COUNT(DISTINCT s.symbol) FROM watchlists w LEFT JOIN watchlist_symbols s ON s.watchlist_id=w.id GROUP BY w.id,w.name ORDER BY w.name""")])
+
+@bp.route("/api/scan",methods=["POST"])
+def scan():
+    try:return jsonify(run(request.get_json(silent=True) or {}))
+    except (ValueError,KeyError,TypeError) as exc:return jsonify(error=str(exc)),400
+    except RuntimeError as exc:return jsonify(error=str(exc)),409
+
+@bp.route("/api/latest")
+def latest():
+    with closing(_db()) as db:
+        _schema(db)
+        row=db.execute("SELECT payload FROM cisd_runs ORDER BY captured DESC LIMIT 1").fetchone()
+        return jsonify(json.loads(row[0]) if row else {"rows":[]})
+
+@bp.route("/api/history")
+def events():
+    with closing(_db()) as db:
+        _schema(db)
+        return jsonify(rows=[json.loads(r[0]) for r in db.execute("SELECT payload FROM cisd_events ORDER BY captured DESC LIMIT 200")])
