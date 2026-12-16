@@ -8555,7 +8555,7 @@ def split_prefilter_conditions(root):
     return prefilter_node, root
 
 
-def prefilter_symbols(prefilter_node, symbols):
+def prefilter_symbols(prefilter_node, symbols, plan=None):
     """Evaluates a snapshot-free condition across a symbol list using
     only {"symbol": sym} as context -- no price history, no bulk
     preload, no per-symbol snapshot building. Returns the surviving
@@ -8571,7 +8571,8 @@ def prefilter_symbols(prefilter_node, symbols):
     for sym in symbols:
         try:
             ctx = {"symbol": sym}
-            if bool(_eval(prefilter_node, ctx, shift=0, tf_default="1d")):
+            hit = plan.evaluate(prefilter_node, ctx, lambda n,c: _eval(n,c,shift=0,tf_default="1d"), lambda c,t: None) if plan is not None else bool(_eval(prefilter_node, ctx, shift=0, tf_default="1d"))
+            if hit:
                 survivors.append(sym)
         except Exception:
             survivors.append(sym)
@@ -11789,12 +11790,16 @@ def api_run():
     _prefilter_node, _ = split_prefilter_conditions(root)
     if _prefilter_node is not None:
         _before_prefilter = len(symbols)
-        symbols = prefilter_symbols(_prefilter_node, symbols)
+        symbols = prefilter_symbols(_prefilter_node, symbols, _plan)
         print(f"[scanner_builder] pre-filter: {_before_prefilter} -> {len(symbols)} symbol(s) "
               f"before loading any price history")
         if not symbols:
             profiling.request_scope_end()
             return jsonify({"count": 0, "results": [], "errors": [], "timed_out_symbols": [],
+                             "optimizer_profile": {"mode": "prefilter", "universe": _universe_size,
+                                 "full_contexts": 0, "timeframes_loaded": {},
+                                 "conditions": _plan.profile() if _plan else [],
+                                 "stats_saved": bool(_plan and save_stats(DB_PATH, _scope, _plan))},
                              "note": f"0 of {_before_prefilter} symbols passed the snapshot-free "
                                      f"pre-filter conditions -- no price history was loaded."})
 
