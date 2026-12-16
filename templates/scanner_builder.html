@@ -942,6 +942,26 @@ function getRowValue(row,col){
   if(expr==='close[1d]'||expr==='price') return row.price ?? row.close;
   return row[expr] ?? row[col.expr] ?? null;
 }
+function scannerOptimizerSummary(d){
+  const p=d&&d.optimizer_profile;
+  if(!p)return '';
+  const tf=Object.entries(p.timeframes_loaded||{}).map(([k,v])=>esc(k)+': '+Number(v)).join(' · ');
+  const rows=(p.conditions||[]).map(x=>'<tr><td style="white-space:normal">'+esc(x.condition)+'</td><td>'+Number(x.evaluated)+'</td><td>'+Number(x.passed)+'</td><td>'+Number(x.errors)+'</td><td>'+Number(x.worker_ms).toFixed(1)+'</td></tr>').join('');
+  const errors=(d.errors||[]).slice(0,8).map(x=>esc(x.symbol)+': '+esc(x.error)).join(' · ');
+  const warning=p.partial?'<div style="color:#fbbf24">Partial coverage: '+Number(d.error_count||0)+' load errors · '+Number((d.timed_out_symbols||[]).length)+' timed out. No-match is not an all-clear.</div>':'';
+  return warning+'<details style="margin-top:8px"><summary style="cursor:pointer;color:#93c5fd">Execution profile · '+esc(p.mode)+' · '+Number(p.universe)+' symbols · '+Number(p.full_contexts)+' fully loaded</summary>'
+    +'<div style="margin:5px 0">Timeframes retained in evaluated contexts: '+tf+'</div>'
+    +'<div>Leadership population: '+esc(p.leadership_scope||'')+' · Learning statistics: '+(p.stats_saved?'saved':'not saved')+'</div>'
+    +(rows?'<div style="overflow:auto"><table><thead><tr><th>Condition</th><th>Evaluated</th><th>Passed</th><th>Errors</th><th>Worker ms</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'')
+    +'<small>Observed evaluations; nested group times overlap and are not wall-clock duration.</small>'
+    +(errors?'<div style="color:#fbbf24">'+errors+'</div>':'')+'</details>';
+}
+function scannerBackfillSummary(d){
+  const b=d&&d.backfill_queued||{};
+  const daily=(b.daily||[]).length, intraday=(b.intraday||[]).length;
+  if(!daily&&!intraday)return '';
+  return '<div style="margin-top:6px;color:#38bdf8">Backfill requested: '+daily+' daily · '+intraday+' intraday symbols (may include benchmark or usable thin history). This is not the skipped-symbol count. Check Scheduler Hub for backfill processing.</div>';
+}
 function renderResults(d){
   window._lastScanData = d || {results: []};
   const body=document.getElementById('resultsBody'); const head=document.getElementById('resultsHead'); const summary=document.getElementById('resultsSummary');
@@ -963,7 +983,7 @@ function renderResults(d){
     const firstErr=(d&&Array.isArray(d.errors)&&d.errors.length)?d.errors[0]:null;
     const errText=firstErr?` First error: ${esc(firstErr.symbol||'symbol')} - ${esc(firstErr.error||firstErr)}`:'';
     if(body) body.innerHTML=`<tr><td colspan="${cols.length}" class="small">${errCount&&loadedCount===0?'No symbols could be evaluated due to data-load errors.':'No matches.'}${errText}</td></tr>`;
-    if(summary){summary.style.display='block'; summary.innerHTML=errCount&&loadedCount===0?`Scanner could not evaluate the selected watchlist. ${errCount} symbol load error(s).${errText}`:'No symbols matched the current query.';}
+    if(summary){summary.style.display='block'; summary.innerHTML=(errCount&&loadedCount===0?`Scanner could not evaluate the selected watchlist. ${errCount} symbol load error(s).${errText}`:'No symbols matched among evaluated candidates.')+scannerBackfillSummary(d)+scannerOptimizerSummary(d);}
     window._lastDisplayedResults = [];
     refreshResultsCsvBox();
     return;
@@ -977,20 +997,7 @@ function renderResults(d){
       return `<div style="margin-top:4px;color:#fbbf24">${expr}: min ${fmt(min)} · median ${fmt(med)} · max ${fmt(max)} · ${x.count||0} values</div>`;
     }).join(''):'';
     summary.style.display='block';
-    const bq = d && d.backfill_queued;
-    const bqDaily = (bq && bq.daily) || [];
-    const bqIntraday = (bq && bq.intraday) || [];
-    let bqNotice = '';
-    if (bqDaily.length || bqIntraday.length) {
-      const parts = [];
-      if (bqDaily.length) parts.push(`${bqDaily.length} symbol(s) missing daily/weekly history`);
-      if (bqIntraday.length) parts.push(`${bqIntraday.length} symbol(s) missing intraday (1h/2h/4h) history`);
-      bqNotice = `<div style="margin-top:6px;padding:6px 10px;border-radius:6px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.25);color:#38bdf8;font-size:12px">`
-        + `⏳ ${parts.join(' and ')} for this query -- automatically queued for backfill in the background. `
-        + `Those symbols were skipped this run; re-run the scan in a few minutes once the backfill has caught up.`
-        + `</div>`;
-    }
-    summary.innerHTML=`${rawItems.length} match(es) across ${d&&d.symbols?d.symbols.length:'selected'} symbols. Benchmark: <b>${esc(d&&d.benchmark?d.benchmark:'SPY')}</b>. Scanned: ${esc(d&&d.scanned_at?d.scanned_at:'now')}${debug}${bqNotice}`;
+    summary.innerHTML=`${rawItems.length} match(es) across ${d&&d.symbols?d.symbols.length:'selected'} symbols. Benchmark: <b>${esc(d&&d.benchmark?d.benchmark:'SPY')}</b>. Scanned: ${esc(d&&d.scanned_at?d.scanned_at:'now')}${debug}${scannerBackfillSummary(d)}${scannerOptimizerSummary(d)}`;
   }
 }
 
