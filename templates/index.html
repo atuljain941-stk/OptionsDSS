@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
   <title>OI Dashboard</title>
   <link rel="stylesheet" href="/static/style.css"/>
-  <link rel="stylesheet" href="/static/theme_uplift.css?v=20261216-menu3"/>
+  <link rel="stylesheet" href="/static/theme_uplift.css?v=20261216-menu4"/>
   <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <style>.position-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px}.position-grid .card,.position-heat{padding:7px;min-width:0}.position-chart{height:clamp(155px,23vh,255px)}.position-heat{margin-bottom:8px}@media(max-width:800px){.position-grid{grid-template-columns:1fr}}
@@ -52,7 +52,6 @@
       <button id="quick-trade-topbar-btn" class="topbar-mini-btn quick-trade-launch" title="Log a new trade without leaving this page" type="button" onclick="_openQuickTradeModal()">➕ Trade</button>
       <div id="vix-badge" class="topbar-badge">VIX: <span id="vix-price">—</span></div>
       <div id="spot-badge" class="topbar-badge">SPY Spot: <span id="spot-price">—</span></div>
-      <div id="selected-symbol-badge" class="topbar-badge">Selected: <span id="selected-symbol-price">—</span></div>
       <div id="notif-bell" onclick="toggleNotifPanel()" title="Notifications"
         onmouseover="this.style.color='#818cf8'" onmouseout="this.style.color=''">
         🔔<span id="notif-count"></span>
@@ -475,6 +474,7 @@
       <div class="ctrl-bar">
         <label>Symbol</label>
         <input type="text" id="symbol-input" value="SPY" style="width:72px"/>
+        <div id="selected-symbol-badge" class="topbar-badge">Spot: <span id="selected-symbol-price">—</span></div>
         <label>Expiry</label>
         <select id="expiration-select" style="min-width:120px"></select>
         <label>Strikes ±</label>
@@ -3621,7 +3621,7 @@
   })();
 </script>
 <script src="/static/market_structure.js"></script>
-<script src="/static/app.js?v=20261216-menu3"></script>
+<script src="/static/app.js?v=20261216-menu4"></script>
 <script src="/static/weekly_intelligence.js?v=weekly-auto-4"></script>
 <script src="/static/watchlist_ui.js"></script>
 <script src="/static/trade_analyzer_ui.js"></script>
@@ -3630,7 +3630,7 @@
 <script src="/static/weekly_analysis_ui.js"></script>
 <script src="/static/candidate_board_ui.js"></script>
 <script src="/static/spy_earnings.js"></script>
-<script src="/static/page_widgets.js?v=20261216-menu3"></script>
+<script src="/static/page_widgets.js?v=20261216-menu4"></script>
 <script src="/static/panel_tools.js"></script>
 <script>
   // Default to the Command Center on first load (top-level app only, not embedded widgets)
