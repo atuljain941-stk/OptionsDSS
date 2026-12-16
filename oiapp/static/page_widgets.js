@@ -255,29 +255,9 @@
       window.addEventListener("resize",positionMenu);
     }
 
-    // Independent favorites toggle; auto-hide on short desktop windows unless overridden.
-    if (topbar && !document.getElementById("pw-favorites-toggle")) {
-      var ft=document.createElement("button");
-      ft.id="pw-favorites-toggle"; ft.type="button"; ft.className="topbar-mini-btn";
-      ft.textContent="★"; ft.title="Show or hide favorites";
-      topbar.insertBefore(ft, document.getElementById("topbar-brand"));
-      var preference=null;
-      try { preference=localStorage.getItem("oi-favorites-visibility"); } catch(e){}
-      function syncFavorites(){
-        var hidden=preference==="hidden";
-        document.body.classList.toggle("favorites-collapsed",hidden);
-        ft.setAttribute("aria-pressed",String(!hidden));
-        ft.title=hidden?"Show favorites":"Hide favorites";
-        requestAnimationFrame(fitPlane);
-      }
-      ft.addEventListener("click",function(){
-        preference=document.body.classList.contains("favorites-collapsed")?"shown":"hidden";
-        try{localStorage.setItem("oi-favorites-visibility",preference);}catch(e){}
-        syncFavorites();
-      });
-      window.addEventListener("resize",syncFavorites);
-      syncFavorites();
-    }
+    // Favorites are permanent in the primary header; ignore legacy hide preference.
+    document.body.classList.remove("favorites-collapsed");
+    document.getElementById("pw-favorites-toggle")?.remove();
     var newsSettings=document.getElementById("topbar-news-settings");
     if(newsSettings){
       document.addEventListener("click",function(e){if(!newsSettings.contains(e.target))newsSettings.open=false;});
