@@ -200,7 +200,7 @@ function fmtSourceMeta(s) {
   return parts;
 }
 
-const KIND_LABELS = { trade_scanner: 'Trade Scanner', dashboard_tile: 'Dashboard Tile', scanner_query: 'Scanner Query', swing_positioning: 'Swing Positioning Scanner' };
+const KIND_LABELS = { trade_scanner: 'Trade Scanner', dashboard_tile: 'Dashboard Tile', scanner_query: 'Scanner Query', swing_positioning: 'Swing Positioning Scanner', impulse_cisd: 'Impulse & CISD', price_patterns: 'Price Action Patterns' };
 
 function renderSources() {
   const wrap = $('sn-sources');
@@ -400,7 +400,7 @@ function closeAlertDetail() {
 
 function setKindPanel(kind) {
   state.editingKind = kind;
-  if (!state.editingSourceId && ['mrt_scanner','momentum_ui'].includes(kind)) $('sn-f-enabled').checked=false;
+  if (!state.editingSourceId && ['mrt_scanner','momentum_ui','impulse_cisd'].includes(kind)) $('sn-f-enabled').checked=false;
   document.querySelectorAll('.sn-kind-tab').forEach(el => el.classList.toggle('active', el.dataset.kind === kind));
   document.querySelectorAll('.sn-kind-panel').forEach(el => { el.style.display = el.id === `sn-kind-${kind}` ? '' : 'none'; });
 }
@@ -465,6 +465,10 @@ function openSourceModal(source = null) {
   $('sn-f-sp-min-volume').value = source?.min_avg_daily_volume ?? 1000000;
 
   loadPatternPicker(source);
+  $('sn-cisd-watchlist').innerHTML=watchlistOptionsHtml(source?.watchlist_id||'');
+  let cisd={impulse_tfs:["1d","1w"],entry_tfs:["1h","4h"],direction:"both",min_atr:2,efficiency:.65,min_retrace:.25,max_retrace:.65,min_rr:1,max_age:3,impulse_lookback:8,volume_required:false,volume_ratio:1.2};
+  if(source?.kind==="impulse_cisd"){try{cisd={...cisd,...JSON.parse(source.query_text||"{}")}}catch(e){showModalError("Invalid saved CISD configuration");}}
+  $('sn-cisd-config').value=JSON.stringify(cisd,null,2);
   let cfg={};
   if(source?.kind==='mrt_scanner'){try{cfg=JSON.parse(source.query_text||'{}')}catch(e){showModalError('Invalid saved scanner configuration');}}
   for(const k of ['mrt_scanner','momentum_ui']){
@@ -529,6 +533,12 @@ function buildSourcePayload() {
     payload.min_total_oi = Math.max(0, parseInt($('sn-f-sp-min-oi').value || '50000', 10) || 50000);
     payload.min_avg_daily_volume = Math.max(0, parseFloat($('sn-f-sp-min-volume').value || '1000000') || 1000000);
     if (!payload.label) payload.label = 'Swing Positioning Scanner';
+  }
+  if(kind==='impulse_cisd'){
+    payload.watchlist_id=$('sn-cisd-watchlist').value;
+    if(!payload.watchlist_id)throw Error('Select a watchlist');
+    payload.query_text=JSON.stringify(JSON.parse($('sn-cisd-config').value));
+    if(!payload.label)payload.label='Impulse & CISD';
   }
   if(kind==='price_patterns'){
     payload.watchlist_id=$('sn-pattern-watchlist').value;
