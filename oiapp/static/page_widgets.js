@@ -232,17 +232,27 @@
     var brand = document.querySelector("#topbar-brand .brand") || document.querySelector("#topbar-brand");
     if (brand) { brand.title = "Go to Home dashboard"; brand.addEventListener("click", function () { var b = document.querySelector('[data-tab="home"]'); if (b) b.click(); }); }
 
-    // global ☰ toggle for the top nav menus (works on every page)
+    // Global menu drawer. Favorites remain independent of the menu.
     var topbar = document.getElementById("topbar");
     if (topbar && !document.getElementById("pw-menu-toggle")) {
       var mt = document.createElement("button");
-      mt.id = "pw-menu-toggle"; mt.type = "button"; mt.title = "Show / hide the navigation menus"; mt.textContent = "\u2630";
+      mt.id = "pw-menu-toggle"; mt.type = "button"; mt.title = "Open navigation menu"; mt.textContent = "\u2630";
+      mt.setAttribute("aria-controls","tab-bar");
+      mt.setAttribute("aria-expanded","false");
       topbar.insertBefore(mt, topbar.firstChild);
-      mt.addEventListener("click", function () {
-        var on = document.body.classList.toggle("nav-collapsed");
-        try { localStorage.setItem("oi-nav-collapsed", on ? "1" : "0"); } catch (e) {}
+      document.body.classList.remove("nav-collapsed");
+      function positionMenu(){
+        document.body.style.setProperty("--nav-drawer-top", Math.round(mt.getBoundingClientRect().bottom+6)+"px");
+      }
+      mt.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        positionMenu();
+        var on = document.body.classList.toggle("nav-menu-open");
+        mt.setAttribute("aria-expanded",String(on));
+        mt.title=on?"Close navigation menu":"Open navigation menu";
+        if(!on && typeof _smartNavCloseAllGroups==="function") _smartNavCloseAllGroups();
       });
-      if (localStorage.getItem("oi-nav-collapsed") === "1") document.body.classList.add("nav-collapsed");
+      window.addEventListener("resize",positionMenu);
     }
 
     // Independent favorites toggle; auto-hide on short desktop windows unless overridden.
@@ -254,7 +264,7 @@
       var preference=null;
       try { preference=localStorage.getItem("oi-favorites-visibility"); } catch(e){}
       function syncFavorites(){
-        var hidden=preference==="hidden" || (preference!=="shown" && window.innerWidth>=1000 && window.innerHeight<780);
+        var hidden=preference==="hidden";
         document.body.classList.toggle("favorites-collapsed",hidden);
         ft.setAttribute("aria-pressed",String(!hidden));
         ft.title=hidden?"Show favorites":"Hide favorites";
