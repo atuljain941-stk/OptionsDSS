@@ -2567,10 +2567,12 @@ def api_debug_rsi(symbol: str):
     })
 
 
-def _history(symbol: str, tf: str) -> Optional[pd.DataFrame]:
+def _history(symbol: str, tf: str, *, cache_only_intraday=False) -> Optional[pd.DataFrame]:
     symbol = str(symbol or "").upper().strip()
     tf = _normalize_tf(tf)
     mode = _scanner_history_source_mode()
+    if cache_only_intraday and tf in ("1h", "2h", "4h") and mode == "auto":
+        mode = "db"
 
     # Intraday (1h/2h/4h): completely separate path from daily/weekly below
     # -- daily-cached data can only be resampled to COARSER timeframes
@@ -2612,7 +2614,7 @@ def _history(symbol: str, tf: str) -> Optional[pd.DataFrame]:
                 _enqueue_intraday_backfill(symbol)
             except Exception:
                 pass
-            if local is not None and not local.empty and len(local) >= 25:
+            if local is not None and not local.empty and len(local) >= 25 and _is_history_fresh_enough(local, tf):
                 return local.copy()
             if mode in {"db", "local", "cache", "price_cache"}:
                 return None
@@ -2620,7 +2622,7 @@ def _history(symbol: str, tf: str) -> Optional[pd.DataFrame]:
     # DB-first for daily/weekly/monthly scanner signals.  This keeps Lookback()
     # and UAE primitives aligned with the dashboard/chart cache instead of a
     # separate provider feed that can be stale or missing recent bars.
-    if mode in {"auto", "db", "local", "cache", "price_cache"}:
+    if tf not in ("1h", "2h", "4h") and mode in {"auto", "db", "local", "cache", "price_cache"}:
         local = _history_from_local_daily(symbol, tf)
         # Directly measured (not just estimated): rsidiff90 = rsi14 - ema(rsi14,90)
         # computed from only 200 bars can be off from its properly-converged
@@ -7484,6 +7486,52 @@ def _expand_scan_nodes(node: Node, stack: Tuple[str, ...]) -> Node:
     return node
 
 
+def _scan_timeframe_snapshot(symbol, benchmark, tf, pattern_tf=None, bar_offset=0, cache_only_intraday=False):
+    if tf == pattern_tf and tf in ("1d", "1w"):
+        daily = _price_cache_daily_history(symbol)
+        df = _resample_ohlcv(daily, "W-FRI") if tf == "1w" and daily is not None else daily
+    else:
+        df = _history(symbol, tf, cache_only_intraday=cache_only_intraday)
+    if df is None or len(df) < 25:
+        raise ValueError(f"insufficient {tf} history")
+    bench_df = _history(benchmark, tf, cache_only_intraday=cache_only_intraday)
+    if bench_df is None or len(bench_df) < 25:
+        bench_df = None
+    # Bar-count alone doesn't catch STALE data -- a symbol can have
+    # plenty of historical bars while its most RECENT one is days or
+    # weeks old (a data-refresh gap, not a missing-history gap), and
+    # this loop had nothing checking that. shift=0 for that symbol
+    # then silently becomes ITS OWN stale last bar, not real "today"
+    # -- so Lookback(expr, N) ends up checking N bars back from a
+    # stale reference point, which can be well over N real trading
+    # days in the past. Only checked for "1d" -- weekly/monthly
+    # naturally have sparser expected cadence where a few days' lag
+    # is normal, not a sign of a refresh problem.
+    if tf == "1d" and bench_df is not None and df is not None and len(df) and len(bench_df):
+        try:
+            sym_last = pd.Timestamp(df.index[-1]).normalize()
+            bench_last_1d = pd.Timestamp(bench_df.index[-1]).normalize()
+            lag_days = (bench_last_1d - sym_last).days
+            if lag_days > 3:
+                raise ValueError(f"stale 1d history ({lag_days}d behind {benchmark}, last bar {sym_last.date()})")
+        except ValueError:
+            raise
+        except Exception:
+            pass  # date parsing issue on either side -- don't block the scan over a diagnostic-only check
+    if tf == pattern_tf:
+        if len(df) <= bar_offset + 24:
+            raise ValueError("insufficient historical pattern bars")
+        if bar_offset:
+            df = df.iloc[:-bar_offset]
+            if bench_df is not None:
+                bench_df = bench_df.loc[bench_df.index <= df.index[-1]]
+        pattern_bar_time = str(df.index[-1])
+        return _prepare_snapshot(df, bench_df, tf, symbol=symbol), pattern_bar_time
+    else:
+        return _prepare_snapshot_cached(df, bench_df, tf, symbol=symbol), None
+
+
+
 def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0, defer_flow=False) -> Dict[str, Any]:
     tfs = list(dict.fromkeys([_normalize_tf(tf) for tf in required_tfs if tf]))
     if "1d" not in tfs:
@@ -7492,48 +7540,9 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
     bench_last_1d = None
     pattern_bar_time = None
     for tf in tfs:
-        if tf == pattern_tf and tf in ("1d", "1w"):
-            daily = _price_cache_daily_history(symbol)
-            df = _resample_ohlcv(daily, "W-FRI") if tf == "1w" and daily is not None else daily
-        else:
-            df = _history(symbol, tf)
-        if df is None or len(df) < 25:
-            raise ValueError(f"insufficient {tf} history")
-        bench_df = _history(benchmark, tf)
-        if bench_df is None or len(bench_df) < 25:
-            bench_df = None
-        # Bar-count alone doesn't catch STALE data -- a symbol can have
-        # plenty of historical bars while its most RECENT one is days or
-        # weeks old (a data-refresh gap, not a missing-history gap), and
-        # this loop had nothing checking that. shift=0 for that symbol
-        # then silently becomes ITS OWN stale last bar, not real "today"
-        # -- so Lookback(expr, N) ends up checking N bars back from a
-        # stale reference point, which can be well over N real trading
-        # days in the past. Only checked for "1d" -- weekly/monthly
-        # naturally have sparser expected cadence where a few days' lag
-        # is normal, not a sign of a refresh problem.
-        if tf == "1d" and bench_df is not None and df is not None and len(df) and len(bench_df):
-            try:
-                sym_last = pd.Timestamp(df.index[-1]).normalize()
-                bench_last_1d = pd.Timestamp(bench_df.index[-1]).normalize()
-                lag_days = (bench_last_1d - sym_last).days
-                if lag_days > 3:
-                    raise ValueError(f"stale 1d history ({lag_days}d behind {benchmark}, last bar {sym_last.date()})")
-            except ValueError:
-                raise
-            except Exception:
-                pass  # date parsing issue on either side -- don't block the scan over a diagnostic-only check
-        if tf == pattern_tf:
-            if len(df) <= bar_offset + 24:
-                raise ValueError("insufficient historical pattern bars")
-            if bar_offset:
-                df = df.iloc[:-bar_offset]
-                if bench_df is not None:
-                    bench_df = bench_df.loc[bench_df.index <= df.index[-1]]
-            pattern_bar_time = str(df.index[-1])
-            timeframes[tf] = _prepare_snapshot(df, bench_df, tf, symbol=symbol)
-        else:
-            timeframes[tf] = _prepare_snapshot_cached(df, bench_df, tf, symbol=symbol)
+        timeframes[tf], stamp = _scan_timeframe_snapshot(symbol, benchmark, tf, pattern_tf, bar_offset)
+        if stamp is not None:
+            pattern_bar_time = stamp
 
     base = timeframes["1d"]["series"]
     sector_name = _symbol_sector(symbol)
@@ -7595,7 +7604,9 @@ def _price_only_filter(node):
     if isinstance(node, (BinaryNode, CompareNode)):
         return _price_only_filter(node.left) and _price_only_filter(node.right)
     if isinstance(node, FuncCallNode):
-        return node.name.lower().strip() in {"ema","sma","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift"} and all(_price_only_filter(arg) for arg in node.args)
+        return node.name.lower().strip() in {"ema","sma","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+            "distancefromresistance","distancefromsupport","chochbullish","chochbearish",
+            "choch_bullish","choch_bearish","bosbullish","bosbearish","bos_bullish","bos_bearish"} and all(_price_only_filter(arg) for arg in node.args)
     return False
 
 
@@ -11160,6 +11171,40 @@ def _explain(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str = 
 # Scanner engine / routes
 # ---------------------------------------------------------------------------
 
+def _adaptive_group(node):
+    if isinstance(node, BinaryNode) and node.op in ("AND", "OR"):
+        return node.op, _flatten_chain(node, node.op)
+    return None, ()
+
+
+def _adaptive_cost(node, loaded):
+    missing = set(_required_timeframes(node)) - set(loaded)
+    cost = .2 + (1, 2, 4, 15, 60)[min(4, _estimate_node_cost(node))]
+    # Incremental data preparation is usually more expensive than arithmetic.
+    cost += sum(40 if tf in ("1h", "2h", "4h") else 6 for tf in missing)
+    return cost
+
+
+def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan):
+    """Price-only fast path: evaluate clauses before preparing unused timeframes."""
+    try:
+        ctx = _symbol_ctx(symbol, benchmark, ["1d"], defer_flow=True)
+        def ensure(c, tfs):
+            for tf in tfs:
+                if tf not in c["timeframes"]:
+                    snap, _ = _scan_timeframe_snapshot(symbol, benchmark, tf, cache_only_intraday=True)
+                    c["timeframes"][tf] = snap
+        hit = plan.evaluate(root, ctx, lambda n,c: _eval(n,c,shift=0,tf_default="1d"), ensure)
+        if hit:
+            # Keep full history validation for matches and their original
+            # reason text / result columns. No missing branch can pass silently.
+            ensure(ctx, required_tfs)
+        ctx["_optimizer_hit"] = hit
+        return ctx, None
+    except Exception as exc:
+        return None, str(exc)
+
+
 def _scan_symbol(symbol: str, root: Node, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0, defer_flow=False) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     try:
         ctx = _symbol_ctx(symbol, benchmark, required_tfs, pattern_tf, bar_offset, defer_flow=defer_flow)
@@ -11670,6 +11715,15 @@ def api_run():
     symbols = list(dict.fromkeys(symbols))
     req_tfs = sorted(set(_required_timeframes(root)) | set(_result_column_required_tfs(parsed_columns)), key=lambda tf: TIMEFRAMES.index(tf) if tf in TIMEFRAMES else 99)
 
+    from ..services.query_optimizer import AdaptivePlan, load_stats, save_stats, VERSION as optimizer_version
+    import hashlib
+    _universe_size = len(symbols)
+    _rank_periods = set(_collect_function_periods(root, {"rsrank", "rs_rank"})) | _collect_rsrank_periods_for_nodes([c.get("node") for c in parsed_columns if c.get("node") is not None])
+    _adaptive_enabled = str(payload.get("optimizer", "adaptive")).lower() != "legacy"
+    _staged = bool(_adaptive_enabled and not pattern_tf and not _rank_periods and _price_only_filter(root))
+    _scope = hashlib.sha256(json.dumps([optimizer_version, query_text, benchmark, sorted(symbols), req_tfs, pattern_tf, bar_offset, _scanner_history_source_mode(), _staged], default=str).encode()).hexdigest()
+    _plan = AdaptivePlan(_adaptive_group, _node_to_text, _required_timeframes, _adaptive_cost, load_stats(DB_PATH, _scope)) if _adaptive_enabled else None
+
     # Staged pre-filter: run any snapshot-free conditions (Sector(),
     # EarningsDays(), fundamentals, options-wall primitives) across the
     # whole symbol list BEFORE bulk-loading price history for any of
@@ -11703,7 +11757,7 @@ def api_run():
     # existing lru_cache'd _local_daily_history_cached() so per-symbol
     # lookups below hit memory, not SQLite.
     _bulk_preload_daily_history(symbols)
-    if any(tf in ("1h", "2h", "4h") for tf in req_tfs):
+    if not _staged and any(tf in ("1h", "2h", "4h") for tf in req_tfs):
         _bulk_preload_intraday_history(symbols)
 
     snapshots: List[Dict[str, Any]] = []
@@ -11718,7 +11772,10 @@ def api_run():
     unified_scheduler.scan_started()
     try:
         ex = get_executor()
-        futs = {ex.submit(_scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow): sym for sym in symbols}
+        if _staged:
+            futs = {ex.submit(_scan_symbol_adaptive, sym, root, benchmark, req_tfs, _plan): sym for sym in symbols}
+        else:
+            futs = {ex.submit(_scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow): sym for sym in symbols}
         # Hard ceiling on the WHOLE scan, not just per-symbol: without
         # this, a single symbol whose worker thread genuinely hangs (not
         # slow -- actually stuck, e.g. a network call that never times
@@ -11808,7 +11865,12 @@ def api_run():
     passed: List[Dict[str, Any]] = []
     for r in snapshots:
         try:
-            ok = bool(_eval(_optimized_root, r, shift=0, tf_default="1d"))
+            if _staged:
+                ok = r.pop("_optimizer_hit", False)
+            elif _plan is not None:
+                ok = _plan.evaluate(root, r, lambda n,c: _eval(n,c,shift=0,tf_default="1d"), lambda c,t: None)
+            else:
+                ok = bool(_eval(_optimized_root, r, shift=0, tf_default="1d"))
         except Exception as e:
             ok = False
             r.setdefault("scan_error", str(e))
@@ -11826,8 +11888,21 @@ def api_run():
         r["_result_columns"] = _eval_result_columns(r, parsed_columns)
 
     summary = _build_scan_summary(passed)
-    query_debug = _build_query_debug_summary(root, snapshots)
+    # Diagnostics must not force deferred timeframe work on rejected symbols.
+    _fully_loaded = [r for r in snapshots if all(tf in r.get("timeframes", {}) for tf in req_tfs)]
+    query_debug = _build_query_debug_summary(root, _fully_loaded if _staged else snapshots)
     backfill_queued = _get_enqueued_backfill_summary()
+    _optimizer_profile = {
+        "mode": "staged" if _staged else "adaptive-full" if _plan is not None else "legacy",
+        "universe": _universe_size,
+        "daily_contexts": len(snapshots),
+        "full_contexts": len(_fully_loaded),
+        "timeframes_loaded": {tf: sum(tf in r.get("timeframes", {}) for r in snapshots) for tf in req_tfs},
+        "conditions": _plan.profile() if _plan is not None else [],
+        "history_errors": [e for e in errors if "history" in e["error"].lower()],
+        "leadership_scope": "daily eligible contexts; rejected symbols need not load other timeframes" if _staged else "full contexts",
+        "stats_saved": bool(_plan is not None and not timed_out_symbols and save_stats(DB_PATH, _scope, _plan)),
+    }
 
     if definition_id:
         try:
@@ -11905,6 +11980,7 @@ def api_run():
         "summary": summary,
         "backfill_queued": backfill_queued,
         "query_debug": query_debug,
+        "optimizer_profile": _optimizer_profile,
         "errors": errors[:50],
         "error_count": len(errors),
         "timed_out_symbols": timed_out_symbols,
