@@ -4699,18 +4699,21 @@ def _detect_flag(ctx: Dict[str, Any], direction: str, pole_pct: float, pole_bars
     return {"detected": True, "pole_move_pct": round(pole_move_pct, 1), "retrace_pct": round(retrace_pct, 1), "breakout": bool(breakout)}
 
 
-def _detect_cup_and_handle(ctx, cup_lookback, handle_bars, handle_max_pct, rim_tolerance_pct, tf_default, shift, bearish=False):
+def _detect_cup_and_handle(ctx, cup_lookback, handle_bars, handle_max_pct, rim_tolerance_pct, tf_default, shift, bearish=False, strength=False):
     from .cup_handle import detect
+    if strength:
+        from .strength_handle import detect
     series=(ctx.get("timeframes", {}).get(tf_default) or {}).get("series", {})
     close=series.get("close")
     if close is None or shift<0: return None
     end=len(close)-shift
-    if end<8: return None
+    if end<(8 if strength else 20): return None
     high=series.get("high")
     low=series.get("low")
     open_=series.get("open")
-    if high is None or low is None or open_ is None: return None
-    return detect(close.iloc[:end],high.iloc[:end],low.iloc[:end],cup_lookback,handle_bars,handle_max_pct,rim_tolerance_pct,bearish,open_=open_.iloc[:end])
+    if high is None or low is None or (strength and open_ is None): return None
+    kwargs={"open_":open_.iloc[:end]} if strength else {}
+    return detect(close.iloc[:end],high.iloc[:end],low.iloc[:end],cup_lookback,handle_bars,handle_max_pct,rim_tolerance_pct,bearish,**kwargs)
 
 def _sector_etf_strength(ctx: Dict[str, Any], sector_etf: str, period: int, tf: str, shift: int) -> Optional[float]:
     """Is a sector ETF outperforming SPY -- sector-level rotation
@@ -9747,7 +9750,7 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
             flag_max_retrace = _arg(3, 50.0)
             result = _detect_flag(ctx, direction, pole_pct, max(2, pole_bars), max(2, flag_bars), flag_max_retrace, _normalize_tf(tf), shift)
             return bool(result.get("detected") and result.get("breakout")) if result else None
-        if fname in {"iscupandhandle", "is_cup_and_handle", "isinvertedcupandhandle", "cuphandledeveloping", "invertedcuphandledeveloping"}:
+        if fname in {"iscupandhandle", "is_cup_and_handle", "isinvertedcupandhandle", "cuphandledeveloping", "invertedcuphandledeveloping", "strengthhandledeveloping", "strengthhandlebreakout", "invertedstrengthhandledeveloping", "invertedstrengthhandlebreakout"}:
             args2, tf = _split_timeframe_args(list(args), tf_default)
             def _arg(i, default):
                 if len(args2) > i:
@@ -9758,9 +9761,9 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
                 return default
             cup_lookback = int(_arg(0, 60))
             handle_bars = int(_arg(1, 10))
-            handle_max_pct = _arg(2, 40.0)
+            handle_max_pct = _arg(2, 40.0 if "strength" in fname else 35.0)
             rim_tolerance = _arg(3, 3.0)
-            result = _detect_cup_and_handle(ctx, max(10, cup_lookback), max(3, handle_bars), handle_max_pct, rim_tolerance, _normalize_tf(tf), shift, bearish="inverted" in fname)
+            result = _detect_cup_and_handle(ctx, max(10, cup_lookback), max(3, handle_bars), handle_max_pct, rim_tolerance, _normalize_tf(tf), shift, bearish="inverted" in fname, strength="strength" in fname)
             return bool(result.get("detected") and (not result.get("breakout") if "developing" in fname else result.get("breakout"))) if result else None
         if fname in {"secondlegup", "loosempattern", "loosetop", "mtop", "doubletop", "secondlegdown", "loosewpattern", "loosebottom", "wbottom", "doublebottom"}:
             args2, tf = _split_timeframe_args(list(args), tf_default)
