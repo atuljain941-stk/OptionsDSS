@@ -180,6 +180,9 @@ FUNCTION_CATALOG = [
     {"name": "Retest", "signature": "Retest(level, tolerancePct, bars[timeframe=1d])", "description": "True when price retests a level after a cross"},
     {"name": "StrongBullCandle", "signature": "StrongBullCandle(lookback=20[, timeframe=1d[, minBodyPct=50[, moveMult=2[, minVolMult=1.1[, avgBars=60]]]]])", "description": "True when a prior bull candle ChangePct >= moveMult x EMA(abs(ChangePct), avgBars)"},
     {"name": "StrongBearCandle", "signature": "StrongBearCandle(lookback=20[, timeframe=1d[, minBodyPct=50[, moveMult=2[, minVolMult=1.1[, avgBars=60]]]]])", "description": "True when a prior bear candle ChangePct <= -moveMult x EMA(abs(ChangePct), avgBars)"},
+    {"name":"StrongCandlePullback","signature":"StrongCandlePullback(side, X, Y, Z, A, timeframe[, minBodyPct, moveMult, minVolMult, avgBars])","description":"Prior strong candle within X bars, age <= Y, all subsequent wicks retrace <= Z percent of body, current close within A percent of anchor close."},
+    {"name":"StrongCandlePullbackPct","signature":"StrongCandlePullbackPct(side, X, Y, Z, A, timeframe)","description":"Maximum wick retracement percent of the fixed strong candle body."},
+    {"name":"StrongCandlePullbackBreakout","signature":"StrongCandlePullbackBreakout(side, X, Y, Z, A, timeframe)","description":"First close beyond anchor after valid shallow pullback and prior close in A percent zone."},
     {"name": "StrongCandleAge", "signature": "StrongCandleAge(side, lookback=20[, timeframe[, minBodyPct=50[, moveMult=2[, minVolMult=1.1[, avgBars=60]]]]])", "description": "Bars ago for the most recent strong bull/bear anchor candle"},
     {"name": "StrongCandleHigh", "signature": "StrongCandleHigh(side, lookback=20[, timeframe[, minBodyPct=50[, moveMult=2[, minVolMult=1.1[, avgBars=60]]]]])", "description": "High of the most recent strong bull/bear anchor candle"},
     {"name": "StrongCandleLow", "signature": "StrongCandleLow(side, lookback=20[, timeframe[, minBodyPct=50[, moveMult=2[, minVolMult=1.1[, avgBars=60]]]]])", "description": "Low of the most recent strong bull/bear anchor candle"},
@@ -4699,21 +4702,39 @@ def _detect_flag(ctx: Dict[str, Any], direction: str, pole_pct: float, pole_bars
     return {"detected": True, "pole_move_pct": round(pole_move_pct, 1), "retrace_pct": round(retrace_pct, 1), "breakout": bool(breakout)}
 
 
-def _detect_cup_and_handle(ctx, cup_lookback, handle_bars, handle_max_pct, rim_tolerance_pct, tf_default, shift, bearish=False, strength=False):
+def _detect_cup_and_handle(ctx, cup_lookback, handle_bars, handle_max_pct, rim_tolerance_pct, tf_default, shift, bearish=False):
     from .cup_handle import detect
-    if strength:
-        from .strength_handle import detect
     series=(ctx.get("timeframes", {}).get(tf_default) or {}).get("series", {})
     close=series.get("close")
     if close is None or shift<0: return None
     end=len(close)-shift
-    if end<(8 if strength else 20): return None
-    high=series.get("high")
-    low=series.get("low")
-    open_=series.get("open")
-    if high is None or low is None or (strength and open_ is None): return None
-    kwargs={"open_":open_.iloc[:end]} if strength else {}
-    return detect(close.iloc[:end],high.iloc[:end],low.iloc[:end],cup_lookback,handle_bars,handle_max_pct,rim_tolerance_pct,bearish,**kwargs)
+    if end<20: return None
+    high,low=series.get("high"),series.get("low")
+    if high is None or low is None: return None
+    return detect(close.iloc[:end],high.iloc[:end],low.iloc[:end],cup_lookback,handle_bars,handle_max_pct,rim_tolerance_pct,bearish)
+
+def _strong_candle_pullback(ctx, side, x, y, z, a, tf, shift, min_body=50, move=2, volume=1.1, avg=60):
+    anchor=_strong_candle_anchor(ctx,side,x,shift,tf,min_body,move,volume,avg)
+    if not anchor or anchor["age"]>y: return None
+    series=ctx["timeframes"][tf]["series"]
+    close=series["close"]
+    end=len(close)-shift
+    start=end-int(anchor["age"])
+    sign=1 if side=="bull" else -1
+    body=sign*(anchor["close"]-anchor["open"])
+    if body<=0 or start>=end: return None
+    wick=series.get("low" if side=="bull" else "high")
+    if wick is None: return None
+    vals=[sign*float(v) for v in wick.iloc[start:end]]
+    closes=[sign*float(v) for v in close.iloc[start:end]]
+    if not vals or not all(math.isfinite(v) for v in vals+closes): return None
+    ref=sign*anchor["close"]
+    depth=max(0,100*(ref-min(vals))/body)
+    zone=100*(ref-closes[-1])/body
+    prior=sign*float(close.iloc[end-2])
+    breakout=closes[-1]>ref and prior<=ref and len(closes)>=2 and min(vals[:-1])<ref and 0<=100*(ref-prior)/body<=a
+    developing=0<=zone<=a and min(vals)<ref and all(v<=ref for v in closes)
+    return dict(depth=depth,developing=depth<=z and developing,breakout=depth<=z and breakout and all(v<=ref for v in closes[:-1]))
 
 def _sector_etf_strength(ctx: Dict[str, Any], sector_etf: str, period: int, tf: str, shift: int) -> Optional[float]:
     """Is a sector ETF outperforming SPY -- sector-level rotation
@@ -9750,7 +9771,20 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
             flag_max_retrace = _arg(3, 50.0)
             result = _detect_flag(ctx, direction, pole_pct, max(2, pole_bars), max(2, flag_bars), flag_max_retrace, _normalize_tf(tf), shift)
             return bool(result.get("detected") and result.get("breakout")) if result else None
-        if fname in {"iscupandhandle", "is_cup_and_handle", "isinvertedcupandhandle", "cuphandledeveloping", "invertedcuphandledeveloping", "strengthhandledeveloping", "strengthhandlebreakout", "invertedstrengthhandledeveloping", "invertedstrengthhandlebreakout"}:
+        if fname in {"strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout","strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout"}:
+            args2, tf = _split_timeframe_args(list(args), tf_default)
+            legacy="strengthhandle" in fname
+            def val(i,default):
+                return float(_eval(args2[i],ctx,shift=shift,tf_default=tf,stack=stack)) if len(args2)>i else default
+            side=("bear" if "inverted" in fname else "bull") if legacy else _side_arg(_string_arg(args2[0],ctx,shift=shift,tf_default=tf,stack=stack,default="bull"))
+            offset=0 if legacy else 1
+            x,y=int(val(offset,20)),int(val(offset+1,10))
+            z,a=val(offset+2,40),20 if legacy else val(offset+3,20)
+            result=_strong_candle_pullback(ctx,side,x,y,z,a,_normalize_tf(tf),shift,50 if legacy else val(5,50),2 if legacy else val(6,2),1.1 if legacy else val(7,1.1),60 if legacy else int(val(8,60)))
+            if not result: return None
+            if fname=="strongcandlepullbackpct": return result["depth"]
+            return result["breakout" if "breakout" in fname else "developing"]
+        if fname in {"iscupandhandle", "is_cup_and_handle", "isinvertedcupandhandle", "cuphandledeveloping", "invertedcuphandledeveloping"}:
             args2, tf = _split_timeframe_args(list(args), tf_default)
             def _arg(i, default):
                 if len(args2) > i:
@@ -9761,9 +9795,9 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
                 return default
             cup_lookback = int(_arg(0, 60))
             handle_bars = int(_arg(1, 10))
-            handle_max_pct = _arg(2, 40.0 if "strength" in fname else 35.0)
+            handle_max_pct = _arg(2, 35.0)
             rim_tolerance = _arg(3, 3.0)
-            result = _detect_cup_and_handle(ctx, max(10, cup_lookback), max(3, handle_bars), handle_max_pct, rim_tolerance, _normalize_tf(tf), shift, bearish="inverted" in fname, strength="strength" in fname)
+            result = _detect_cup_and_handle(ctx, max(10, cup_lookback), max(3, handle_bars), handle_max_pct, rim_tolerance, _normalize_tf(tf), shift, bearish="inverted" in fname)
             return bool(result.get("detected") and (not result.get("breakout") if "developing" in fname else result.get("breakout"))) if result else None
         if fname in {"secondlegup", "loosempattern", "loosetop", "mtop", "doubletop", "secondlegdown", "loosewpattern", "loosebottom", "wbottom", "doublebottom"}:
             args2, tf = _split_timeframe_args(list(args), tf_default)
