@@ -4699,54 +4699,17 @@ def _detect_flag(ctx: Dict[str, Any], direction: str, pole_pct: float, pole_bars
     return {"detected": True, "pole_move_pct": round(pole_move_pct, 1), "retrace_pct": round(retrace_pct, 1), "breakout": bool(breakout)}
 
 
-def _detect_cup_and_handle(ctx: Dict[str, Any], cup_lookback: int, handle_bars: int, handle_max_pct: float, rim_tolerance_pct: float, tf_default: str, shift: int) -> Optional[Dict[str, Any]]:
-    """Simplified geometric approximation, not true curve-fitting --
-    worth being upfront about that rather than overclaiming precision.
-    Looks for: a left rim (the high before a decline), a cup bottom
-    (the lowest point after that), price recovering back within
-    rim_tolerance_pct of the left rim (the right rim), then a shallow
-    "handle" pullback in the most recent handle_bars (small relative to
-    the cup's full depth), with the breakout confirmed by price
-    clearing the left rim. Classic O'Neil cup-and-handle also cares
-    about the cup's rounded shape and multi-week duration -- this
-    checks the price levels and handle shallowness, not the shape's
-    smoothness, so it will accept a sharper V-shaped recovery that a
-    strict definition would reject."""
-    snap = ctx.get("timeframes", {}).get(tf_default)
-    close = (snap or {}).get("series", {}).get("close")
-    if close is None:
-        return None
-    idx_now = len(close) - 1 - shift
-    if idx_now < cup_lookback:
-        return None
-
-    cup_window = close.iloc[idx_now - cup_lookback + 1: idx_now + 1]
-    left_rim_idx = int(cup_window.values.argmax())
-    left_rim = float(cup_window.iloc[left_rim_idx])
-    after_rim = cup_window.iloc[left_rim_idx:]
-    if len(after_rim) < 3:
-        return {"detected": False}
-    cup_bottom = float(after_rim.min())
-    cup_depth = left_rim - cup_bottom
-    if cup_depth <= 0:
-        return {"detected": False}
-
-    cur_price = float(close.iloc[idx_now])
-    near_rim = cur_price >= left_rim * (1 - rim_tolerance_pct / 100.0)
-    if not near_rim:
-        return {"detected": False}
-
-    if idx_now < handle_bars:
-        return {"detected": False}
-    handle_window = close.iloc[idx_now - handle_bars + 1: idx_now + 1]
-    handle_high, handle_low = float(handle_window.max()), float(handle_window.min())
-    handle_depth_pct = (handle_high - handle_low) / cup_depth * 100.0
-    if handle_depth_pct > handle_max_pct:
-        return {"detected": False}  # pullback too deep to be a controlled handle, not just a normal cup wiggle
-
-    breakout = cur_price > left_rim
-    return {"detected": True, "left_rim": round(left_rim, 4), "cup_depth_pct": round(cup_depth / left_rim * 100.0, 1),
-            "handle_depth_pct": round(handle_depth_pct, 1), "breakout": bool(breakout)}
+def _detect_cup_and_handle(ctx, cup_lookback, handle_bars, handle_max_pct, rim_tolerance_pct, tf_default, shift, bearish=False):
+    from .cup_handle import detect
+    series=(ctx.get("timeframes", {}).get(tf_default) or {}).get("series", {})
+    close=series.get("close")
+    if close is None or shift<0: return None
+    end=len(close)-shift
+    if end<20: return None
+    high=series.get("high")
+    low=series.get("low")
+    if high is None or low is None: return None
+    return detect(close.iloc[:end],high.iloc[:end],low.iloc[:end],cup_lookback,handle_bars,handle_max_pct,rim_tolerance_pct,bearish)
 
 def _sector_etf_strength(ctx: Dict[str, Any], sector_etf: str, period: int, tf: str, shift: int) -> Optional[float]:
     """Is a sector ETF outperforming SPY -- sector-level rotation
@@ -9783,7 +9746,7 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
             flag_max_retrace = _arg(3, 50.0)
             result = _detect_flag(ctx, direction, pole_pct, max(2, pole_bars), max(2, flag_bars), flag_max_retrace, _normalize_tf(tf), shift)
             return bool(result.get("detected") and result.get("breakout")) if result else None
-        if fname in {"iscupandhandle", "is_cup_and_handle"}:
+        if fname in {"iscupandhandle", "is_cup_and_handle", "isinvertedcupandhandle", "cuphandledeveloping", "invertedcuphandledeveloping"}:
             args2, tf = _split_timeframe_args(list(args), tf_default)
             def _arg(i, default):
                 if len(args2) > i:
@@ -9796,8 +9759,8 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
             handle_bars = int(_arg(1, 10))
             handle_max_pct = _arg(2, 35.0)
             rim_tolerance = _arg(3, 3.0)
-            result = _detect_cup_and_handle(ctx, max(10, cup_lookback), max(3, handle_bars), handle_max_pct, rim_tolerance, _normalize_tf(tf), shift)
-            return bool(result.get("detected") and result.get("breakout")) if result else None
+            result = _detect_cup_and_handle(ctx, max(10, cup_lookback), max(3, handle_bars), handle_max_pct, rim_tolerance, _normalize_tf(tf), shift, bearish="inverted" in fname)
+            return bool(result.get("detected") and (not result.get("breakout") if "developing" in fname else result.get("breakout"))) if result else None
         if fname in {"secondlegup", "loosempattern", "loosetop", "mtop", "doubletop", "secondlegdown", "loosewpattern", "loosebottom", "wbottom", "doublebottom"}:
             args2, tf = _split_timeframe_args(list(args), tf_default)
             lookback = int(float(_eval(args2[0], ctx, shift=shift, tf_default=tf, stack=stack) or 45)) if args2 else 45

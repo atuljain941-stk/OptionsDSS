@@ -1,6 +1,7 @@
 """Read-only dashboard: no scans, provider calls, or scheduler jobs."""
 import json
 import math
+import threading
 from contextlib import closing
 from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, render_template, request
@@ -14,6 +15,30 @@ MARKETS=["SPY","QQQ","IWM","^VIX","^TNX","DX-Y.NYB","CL=F"]
 @bp.route("/")
 def page():
     return render_template("command_center.html")
+
+_macro_lock=threading.Lock()
+@bp.route("/api/refresh-macro",methods=["POST"])
+def refresh_macro():
+    if not _macro_lock.acquire(blocking=False):
+        return jsonify(started=False,status="Already running")
+    def work():
+        try:
+            from ..services.yf_session import safe_history
+            for symbol in MARKETS[3:]:
+                try:
+                    frame=safe_history(symbol,period="3mo",interval="1d",retries=0)
+                    if frame is None or frame.empty: continue
+                    rows=[(symbol,str(i)[:10],float(r["Close"])) for i,r in frame.iterrows() if math.isfinite(float(r["Close"]))]
+                    with closing(connection()) as con:
+                        con.execute("CREATE TABLE IF NOT EXISTS command_macro_prices(symbol TEXT,date TEXT,close REAL,PRIMARY KEY(symbol,date))")
+                        con.executemany("INSERT OR REPLACE INTO command_macro_prices VALUES (?,?,?)",rows)
+                        con.commit()
+                except Exception as exc:
+                    print(f"[command macro] {symbol}: {exc}")
+        finally:
+            _macro_lock.release()
+    threading.Thread(target=work,daemon=True,name="command-macro-refresh").start()
+    return jsonify(started=True)
 
 @bp.route("/api/snapshot")
 def snapshot():
@@ -33,6 +58,9 @@ def snapshot():
         symbols=[r["symbol"] for r in members][:500]
         def price(sym):
             rows=query("prices","SELECT date,close FROM price_cache WHERE symbol=? AND date<? ORDER BY date DESC LIMIT 21",(sym,today.isoformat()))
+            if sym in MARKETS[3:] and not rows:
+                exists=con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='command_macro_prices'").fetchone()
+                if exists: rows=query("macro prices","SELECT date,close FROM command_macro_prices WHERE symbol=? AND date<? ORDER BY date DESC LIMIT 21",(sym,today.isoformat()))
             def ret(n):
                 if len(rows)<=n: return None
                 a,b=rows[0]["close"],rows[n]["close"]
@@ -64,7 +92,7 @@ def snapshot():
         earnings=[]; focus=[]; saved=[]
         if symbols:
             ph=",".join("?" for _ in symbols)
-            earnings=query("earnings",f"""SELECT symbol,next_earn_date,last_earn_date,last_surprise_pct,earn_reaction_pct,fetch_date FROM earnings_calendar WHERE symbol IN ({ph}) AND (next_earn_date BETWEEN ? AND ? OR last_earn_date BETWEEN ? AND ?) ORDER BY next_earn_date""",(*symbols,today.isoformat(),(today+timedelta(days=7)).isoformat(),(today-timedelta(days=3)).isoformat(),today.isoformat()))
+            earnings=query("earnings","""SELECT e.symbol,next_earn_date,last_earn_date,last_surprise_pct,earn_reaction_pct,fetch_date FROM earnings_calendar e JOIN watchlist_symbols w ON w.symbol=e.symbol WHERE w.watchlist_id=? AND (next_earn_date BETWEEN ? AND ? OR last_earn_date BETWEEN ? AND ?) ORDER BY next_earn_date""",(wid,today.isoformat(),(today+timedelta(days=7)).isoformat(),(today-timedelta(days=3)).isoformat(),today.isoformat()))
             tech=query("technical",f"""SELECT t.symbol,t.date,t.close,t.ema13,t.ema50,t.rsidiff90,t.rsidiff90_trusted,t.macd_hist FROM technical_snapshot t WHERE t.symbol IN ({ph}) AND t.timeframe='1d' AND t.date=(SELECT MAX(z.date) FROM technical_snapshot z WHERE z.symbol=t.symbol AND z.timeframe=t.timeframe AND z.date<?)""",(*symbols,today.isoformat()))
             mapping={"Technology":"XLK","Financial Services":"XLF","Healthcare":"XLV","Consumer Cyclical":"XLY","Consumer Defensive":"XLP","Energy":"XLE","Industrials":"XLI","Basic Materials":"XLB","Real Estate":"XLRE","Utilities":"XLU","Communication Services":"XLC"}
             mapping.update({name:etf for etf,name in SECTORS.items()})
@@ -91,16 +119,11 @@ def snapshot():
                 else: continue
                 focus.append(dict(t,label=label))
             focus.sort(key=lambda x:(x.get("rotation_rank",0),not x.get("extended",False),abs(x.get("rs_sector",0))+abs(x.get("rs_market",0)),abs(x["rsidiff90"])),reverse=True)
-            saved=query("saved earnings",f"""SELECT h.symbol,h.created_at,h.payload FROM earnings_intelligence_history h WHERE h.symbol IN ({ph}) AND h.id=(SELECT MAX(z.id) FROM earnings_intelligence_history z WHERE z.symbol=h.symbol) ORDER BY h.created_at DESC LIMIT 12""",symbols)
-            for x in saved:
-                try:
-                    p=json.loads(x.pop("payload"));x.update(bias=p.get("bias"),status=p.get("trade_status"))
-                except (ValueError,TypeError): x.pop("payload",None)
         # Previous completed trading session, using the cached SPY session date.
         previous_session=spy.get("as_of")
         previous_earnings=[]
-        if symbols and previous_session:
-            previous_earnings=query("previous earnings",f"SELECT symbol,last_earn_date,last_eps_actual,last_eps_estimate,last_surprise_pct,quarterly_metrics FROM earnings_calendar WHERE symbol IN ({ph}) AND last_earn_date=? ORDER BY symbol",(*symbols,previous_session))
+        if members and previous_session:
+            previous_earnings=query("previous earnings","SELECT e.symbol,e.last_earn_date,e.last_eps_actual,e.last_eps_estimate,e.last_surprise_pct,e.quarterly_metrics FROM earnings_calendar e JOIN watchlist_symbols w ON w.symbol=e.symbol WHERE w.watchlist_id=? AND e.last_earn_date=? ORDER BY e.symbol",(wid,previous_session))
             for item in previous_earnings:
                 try: quarters=json.loads(item.pop("quarterly_metrics") or "[]")
                 except (ValueError,TypeError): quarters=[]
