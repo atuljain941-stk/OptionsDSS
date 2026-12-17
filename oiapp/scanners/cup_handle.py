@@ -1,38 +1,29 @@
-"""Price-only cup/handle geometry, mirrored for bearish patterns."""
+"""Strength candle, shallow rejection, then close breakout; mirrored bearish."""
 import math
 
-def detect(close, high, low, lookback=60, handle_bars=10, handle_max_pct=35, rim_tolerance_pct=3, bearish=False):
+def detect(close, high, low, lookback=60, handle_bars=10, handle_max_pct=40, rim_tolerance_pct=3, bearish=False, open_=None):
+    if open_ is None: return None
     sign=-1 if bearish else 1
     c=[sign*float(x) for x in close][-lookback:]
+    o=[sign*float(x) for x in open_][-lookback:]
     h=[sign*float(x) for x in (low if bearish else high)][-lookback:]
     l=[sign*float(x) for x in (high if bearish else low)][-lookback:]
     n=len(c)
-    if n<8 or not all(math.isfinite(x) for x in c+h+l): return None
-    tr=[max(h[i]-l[i],abs(h[i]-c[i-1]),abs(l[i]-c[i-1])) for i in range(1,n)]
-    atr=sum(tr[-14:])/min(14,len(tr))
-    if atr<=0: return None
-    best=None
-    for right in range(max(5,n-handle_bars-1),n-2):
-        if h[right]<h[right-1] or h[right]<h[right+1]: continue
-        for left in range(max(0,right-lookback+1),right-3):
-            if left and h[left]<h[left-1]: continue
-            if h[left]<h[left+1]: continue
-            bottom=min(range(left+1,right),key=lambda i:l[i])
-            span=right-left
-            depth=min(h[left],h[right])-l[bottom]
-            if depth<1.5*atr: continue
-            tolerance=min(abs(h[left])*rim_tolerance_pct/100,max(1.5*atr,.35*depth))
-            if abs(h[left]-h[right])>tolerance: continue
-            handle=min(l[right+1:n-1])
-            pull=h[right]-handle
-            if not .03*depth<=pull<=handle_max_pct/100*depth: continue
-            if handle<l[bottom]+.55*depth: continue
-            rim=h[right]
-            if max(c[right+1:n-1])>rim+.1*atr: continue
-            breakout=c[-1]>rim+.05*atr and c[-2]<=rim+.05*atr
-            ready=not breakout and rim-.4*depth<=c[-1]<=rim+.05*atr and c[-1]>handle+.25*pull
-            if not (breakout or ready): continue
-            quality=round(100*(1-pull/depth))
-            item=dict(detected=True,breakout=breakout,stage="breakout" if breakout else "developing",left_rim=sign*h[left],right_rim=sign*h[right],cup_bottom=sign*l[bottom],handle_level=sign*handle,trigger=sign*rim,target=sign*(rim+depth),cup_depth_pct=100*depth/abs(h[left]) if h[left] else None,handle_depth_pct=100*pull/depth,quality=quality)
-            if best is None or (breakout,quality)>(best["breakout"],best["quality"]): best=item
-    return best or {"detected":False}
+    if n<8 or not all(math.isfinite(x) for x in c+o+h+l): return None
+    for i in range(n-3,max(4,n-handle_bars-2)-1,-1):
+        body=c[i]-o[i]
+        ranges=[h[j]-l[j] for j in range(max(0,i-14),i)]
+        avg=sum(ranges)/len(ranges)
+        if body<=0 or body<avg or body<.65*(h[i]-l[i]): continue
+        floor=c[i]-body*handle_max_pct/100
+        if min(l[i+1:])<floor: continue
+        if any(x>c[i] for x in c[i+1:-1]): continue
+        # Rejection candle closes within the top 20% of strength body.
+        pins=[j for j in range(i+1,n-1) if c[i]-.2*body<=c[j]<=c[i] and min(o[j],c[j])-l[j]>=max(abs(c[j]-o[j]),h[j]-max(o[j],c[j])) and min(o[j],c[j])>l[j]]
+        breakout=bool(pins and c[-1]>c[i] and c[-2]<=c[i])
+        j=n-1
+        current_pin=c[i]-.2*body<=c[j]<=c[i] and min(o[j],c[j])-l[j]>=max(abs(c[j]-o[j]),h[j]-max(o[j],c[j])) and min(o[j],c[j])>l[j]
+        ready=not breakout and c[i]-.2*body<=c[-1]<=c[i] and (bool(pins) or current_pin)
+        if breakout or ready:
+            return dict(detected=True,breakout=breakout,stage="breakout" if breakout else "developing",trigger=sign*c[i],handle_level=sign*min(l[i+1:]),strength_open=sign*o[i],strength_close=sign*c[i],handle_depth_pct=100*(c[i]-min(l[i+1:]))/body)
+    return {"detected":False}
