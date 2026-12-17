@@ -7645,7 +7645,10 @@ def _price_only_filter(node):
     if isinstance(node, (BinaryNode, CompareNode)):
         return _price_only_filter(node.left) and _price_only_filter(node.right)
     if isinstance(node, FuncCallNode):
-        return node.name.lower().strip() in {"ema","sma","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+        return node.name.lower().strip() in {"ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+            "rangecompression","atrcompression","volumedryup","strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout",
+            "iscupandhandle","is_cup_and_handle","isinvertedcupandhandle","cuphandledeveloping","invertedcuphandledeveloping",
+            "strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout",
             "distancefromresistance","distancefromsupport","chochbullish","chochbearish",
             "choch_bullish","choch_bearish","bosbullish","bosbearish","bos_bullish","bos_bearish"} and all(_price_only_filter(arg) for arg in node.args)
     return False
