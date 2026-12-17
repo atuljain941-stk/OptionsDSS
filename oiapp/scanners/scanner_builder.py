@@ -11669,8 +11669,19 @@ def api_definitions_delete(def_id: int):
         con.close()
 
 
+import threading as _scan_admission_threading
+_scan_admission=_scan_admission_threading.BoundedSemaphore(1)
+
 @scanner_builder_bp.route("/api/run", methods=["POST"])
 def api_run():
+    if not _scan_admission.acquire(blocking=False):
+        return jsonify(error="Scanner Builder already running; wait for the current scan"), 429
+    try:
+        return _api_run_impl()
+    finally:
+        _scan_admission.release()
+
+def _api_run_impl():
     from ..services import profiling
     _req_timer = profiling.Timer()
     _req_timer.__enter__()
@@ -11832,49 +11843,22 @@ def api_run():
     unified_scheduler.scan_started()
     try:
         ex = get_executor()
-        if _staged:
-            futs = {ex.submit(_with_scan_backfills, _scan_backfills, _scan_symbol_adaptive, sym, root, benchmark, req_tfs, _plan): sym for sym in symbols}
-        else:
-            futs = {ex.submit(_with_scan_backfills, _scan_backfills, _scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow): sym for sym in symbols}
-        # Hard ceiling on the WHOLE scan, not just per-symbol: without
-        # this, a single symbol whose worker thread genuinely hangs (not
-        # slow -- actually stuck, e.g. a network call that never times
-        # out at the OS/socket level, or a lock that never releases)
-        # blocks this loop FOREVER, since as_completed() with no timeout
-        # waits for every future unconditionally. That's how a "simple"
-        # query can show "scanning" for 10 hours -- this scan had zero
-        # ability to give up. Whatever hasn't finished by the deadline is
-        # reported as timed-out instead of silently hanging; the workers
-        # for those symbols keep running in the background (Python can't
-        # forcibly kill a thread) but they no longer hold this response
-        # hostage.
-        try:
-            for fut in as_completed(futs, timeout=scan_deadline):
-                sym = futs[fut]
-                try:
-                    res, err = fut.result()
-                except Exception as e:
-                    res, err = None, str(e)
-                if res:
-                    snapshots.append(res)
-                elif err:
-                    errors.append({"symbol": sym, "error": err})
-        except _cf_TimeoutError:
-            done_syms = {futs[f] for f in futs if f.done()}
-            timed_out_symbols = [s for s in symbols if s not in done_syms]
-            print(f"[scanner_builder] scan hit its {scan_deadline}s deadline with "
-                  f"{len(timed_out_symbols)}/{len(symbols)} symbol(s) still not done -- "
-                  f"returning partial results instead of hanging. Stuck symbols: "
-                  f"{timed_out_symbols[:20]}{'...' if len(timed_out_symbols) > 20 else ''}")
-            # Do not replace the shared pool here: replacement leaves the old
-            # workers running, which doubles the number of live scanner jobs
-            # and can keep database writers alive long after this response.
-            # Cancel tasks that never started; running network calls cannot be
-            # force-killed by Python, but they will no longer be followed by a
-            # backlog of queued symbols from this timed-out request.
-            cancelled = sum(1 for fut in futs if not fut.done() and fut.cancel())
-            if cancelled:
-                print(f"[scanner_builder] cancelled {cancelled} queued symbol task(s) after {scan_deadline}s scan deadline")
+        from ..services.task_executor import rolling_as_completed
+        def scan_one(sym):
+            if _staged:
+                return _with_scan_backfills(_scan_backfills, _scan_symbol_adaptive, sym, root, benchmark, req_tfs, _plan)
+            return _with_scan_backfills(_scan_backfills, _scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow)
+        for fut,sym in rolling_as_completed(ex,scan_one,symbols,scan_deadline,on_timeout=timed_out_symbols.extend,window=6):
+            try:
+                res,err=fut.result()
+            except Exception as e:
+                res,err=None,str(e)
+            if res:
+                snapshots.append(res)
+            elif err:
+                errors.append({"symbol":sym,"error":err})
+        if timed_out_symbols:
+            print(f"[scanner_builder] deadline: {len(timed_out_symbols)} symbols deferred or timed out")
     finally:
         unified_scheduler.scan_finished()
 
