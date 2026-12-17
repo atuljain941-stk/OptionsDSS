@@ -678,6 +678,23 @@ def create_app():
     recent = deque(maxlen=200)
 
     @app.before_request
+    def local_security_boundary():
+        from urllib.parse import urlsplit
+        if request.remote_addr not in ("127.0.0.1", "::1"):
+            return jsonify(error="Local access only"), 403
+        allowed={"localhost","127.0.0.1","::1"}
+        try:
+            if urlsplit("//"+request.host).hostname not in allowed:
+                return jsonify(error="Invalid host"), 403
+            if request.headers.get("Sec-Fetch-Site") == "cross-site":
+                return jsonify(error="Cross-site request denied"), 403
+            origin=request.headers.get("Origin")
+            if origin and urlsplit(origin).hostname not in allowed:
+                return jsonify(error="Invalid origin"), 403
+        except ValueError:
+            return jsonify(error="Invalid request origin"), 403
+
+    @app.before_request
     def track_request():
         g.perf_start = perf_time.monotonic()
         g.perf_id = id(g._get_current_object())

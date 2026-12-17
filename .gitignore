@@ -9,3 +9,20 @@
 *.sqlite-shm
 __pycache__/
 *.pyc
+
+# Private configuration and runtime credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*token*.json
+*credential*.json
+*secret*.json
+config.local.*
+local_config.py
+secrets/
+credentials/
+*.log
