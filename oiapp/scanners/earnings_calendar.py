@@ -393,7 +393,9 @@ def refresh_calendar(symbols=None, force=False, progress_cb=None):
     today = date.today().isoformat()
     con     = _conn()
     from .earnings_quality import ensure
+    from .earnings_free_sources import ensure as ensure_free, capture
     ensure(con)
+    ensure_free(con)
     con.commit()
     updated = skipped = failed = 0
     ticks = 0
@@ -450,6 +452,18 @@ def refresh_calendar(symbols=None, force=False, progress_cb=None):
             skipped += 1
         _tick()
 
+    # Capture upcoming consensus even when calendar discovery is skipped.
+    import yfinance as yf
+    cutoff=(date.today()+timedelta(days=30)).isoformat()
+    for sym in symbols:
+        upcoming=con.execute("SELECT next_earn_date FROM earnings_calendar WHERE symbol=?",(sym,)).fetchone()
+        if upcoming and upcoming[0] and today<upcoming[0]<=cutoff:
+            try:
+                capture(con,sym,upcoming[0],yf.Ticker(sym))
+                con.commit()
+            except Exception as exc:
+                con.rollback()
+                print(f"[earnings consensus] {sym}: {exc}")
     true_total = len(symbols) + len(due_symbols)
 
     # ── Phase 2: full (expensive) fetch, ONLY for symbols actually due ──
