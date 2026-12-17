@@ -121,4 +121,15 @@ def snapshot():
                 # Do not publish a composite until the full six-axis model is populated.
                 item["score"]=None
                 item["outlook"]="Incomplete data"
+                history=query("earnings quality","SELECT report_date,payload FROM earnings_quality_history WHERE symbol=? AND report_date<=? ORDER BY report_date DESC LIMIT 8",(item["symbol"],previous_session))
+                if history and history[0]["report_date"]==previous_session:
+                    try:
+                        item.update(json.loads(history[0]["payload"]))
+                        item["history"]=[dict(report_date=h["report_date"],**json.loads(h["payload"])) for h in history]
+                        if len(history)>1:
+                            prior=item["history"][1]
+                            item["previous_dimensions"]=prior.get("dimensions")
+                            if item["score"] is not None and prior.get("score") is not None and prior.get("version")==item.get("version"):
+                                item["delta"]=item["score"]-prior["score"]
+                    except (ValueError,TypeError,KeyError): errors["earnings quality"]="Invalid saved payload"
     return jsonify(previous_session=previous_session,previous_earnings=previous_earnings,date=today.isoformat(),generated_at=datetime.now(ET).isoformat(),watchlists=lists,watchlist=wid,member_count=len(members),truncated=len(members)>500,markets=markets,sectors=sectors,plan=plan,earnings=earnings,focus=focus[:15],saved=saved,errors=errors)
