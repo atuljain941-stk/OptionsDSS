@@ -1,6 +1,7 @@
 """Read-only dashboard: no scans, provider calls, or scheduler jobs."""
 import json
 import math
+import threading
 from contextlib import closing
 from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, render_template, request
@@ -14,6 +15,30 @@ MARKETS=["SPY","QQQ","IWM","^VIX","^TNX","DX-Y.NYB","CL=F"]
 @bp.route("/")
 def page():
     return render_template("command_center.html")
+
+_macro_lock=threading.Lock()
+@bp.route("/api/refresh-macro",methods=["POST"])
+def refresh_macro():
+    if not _macro_lock.acquire(blocking=False):
+        return jsonify(started=False,status="Already running")
+    def work():
+        try:
+            from ..services.yf_session import safe_history
+            for symbol in MARKETS[3:]:
+                try:
+                    frame=safe_history(symbol,period="3mo",interval="1d",retries=0)
+                    if frame is None or frame.empty: continue
+                    rows=[(symbol,str(i)[:10],float(r["Close"])) for i,r in frame.iterrows() if math.isfinite(float(r["Close"]))]
+                    with closing(connection()) as con:
+                        con.execute("CREATE TABLE IF NOT EXISTS command_macro_prices(symbol TEXT,date TEXT,close REAL,PRIMARY KEY(symbol,date))")
+                        con.executemany("INSERT OR REPLACE INTO command_macro_prices VALUES (?,?,?)",rows)
+                        con.commit()
+                except Exception as exc:
+                    print(f"[command macro] {symbol}: {exc}")
+        finally:
+            _macro_lock.release()
+    threading.Thread(target=work,daemon=True,name="command-macro-refresh").start()
+    return jsonify(started=True)
 
 @bp.route("/api/snapshot")
 def snapshot():
@@ -33,6 +58,9 @@ def snapshot():
         symbols=[r["symbol"] for r in members][:500]
         def price(sym):
             rows=query("prices","SELECT date,close FROM price_cache WHERE symbol=? AND date<? ORDER BY date DESC LIMIT 21",(sym,today.isoformat()))
+            if sym in MARKETS[3:] and not rows:
+                exists=con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='command_macro_prices'").fetchone()
+                if exists: rows=query("macro prices","SELECT date,close FROM command_macro_prices WHERE symbol=? AND date<? ORDER BY date DESC LIMIT 21",(sym,today.isoformat()))
             def ret(n):
                 if len(rows)<=n: return None
                 a,b=rows[0]["close"],rows[n]["close"]
