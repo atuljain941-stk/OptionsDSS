@@ -57,10 +57,10 @@ PATTERN_REGISTRY = {
     "inverse_head_and_shoulders": {"label": "Inverse Head and Shoulders", "category": "Chart Pattern", "direction": "bullish", "expr": 'IsInverseHeadAndShoulders(8, 30, 2, 2, "{tf}")'},
     "bull_flag":           {"label": "Bull Flag",              "category": "Chart Pattern", "direction": "bullish", "expr": 'IsBullFlag(15, 10, 8, 50, "{tf}")'},
     "bear_flag":           {"label": "Bear Flag",              "category": "Chart Pattern", "direction": "bearish", "expr": 'IsBearFlag(15, 10, 8, 50, "{tf}")'},
-    "cup_handle_developing": {"label":"Cup and Handle (Developing)","category":"Chart Pattern","direction":"bullish","expr":'CupHandleDeveloping(60, 10, 35, 3, "{tf}")'},
-    "inverted_cup_handle": {"label":"Inverted Cup and Handle (Breakdown)","category":"Chart Pattern","direction":"bearish","expr":'IsInvertedCupAndHandle(60, 10, 35, 3, "{tf}")'},
-    "inverted_cup_handle_developing": {"label":"Inverted Cup and Handle (Developing)","category":"Chart Pattern","direction":"bearish","expr":'InvertedCupHandleDeveloping(60, 10, 35, 3, "{tf}")'},
-    "cup_and_handle":      {"label": "Cup and Handle",         "category": "Chart Pattern", "direction": "bullish", "expr": 'IsCupAndHandle(60, 10, 35, 3, "{tf}")'},
+    "cup_handle_developing": {"label":"Cup and Handle (Developing)","category":"Chart Pattern","direction":"bullish","expr":'CupHandleDeveloping(60, 10, 40, 3, "{tf}")'},
+    "inverted_cup_handle": {"label":"Inverted Cup and Handle (Breakdown)","category":"Chart Pattern","direction":"bearish","expr":'IsInvertedCupAndHandle(60, 10, 40, 3, "{tf}")'},
+    "inverted_cup_handle_developing": {"label":"Inverted Cup and Handle (Developing)","category":"Chart Pattern","direction":"bearish","expr":'InvertedCupHandleDeveloping(60, 10, 40, 3, "{tf}")'},
+    "cup_and_handle":      {"label": "Cup and Handle",         "category": "Chart Pattern", "direction": "bullish", "expr": 'IsCupAndHandle(60, 10, 40, 3, "{tf}")'},
 
     # -- Market structure (CHoCH/BOS) --
     "choch_bullish":       {"label": "Change of Character (bullish)", "category": "Market Structure", "direction": "bullish", "expr": 'ChochBullish(60, 2, 2, "{tf}")'},
