@@ -377,7 +377,7 @@
         <div class="nav-items">
           <button type="button" class="nav-item" data-tab="weeklyplan">Weekly Plan</button>
           <button type="button" class="nav-item" data-tab="weeklyanalysis">Weekly Analysis</button>
-          <button type="button" class="nav-item" data-tab="earnings">Earnings</button>
+          <button type="button" class="nav-item" data-tab="earnings">Earnings Analysis</button>
           <a class="nav-item" href="/earnings/intelligence">Earnings Intelligence</a>
           <button type="button" class="nav-item" data-tab="playbook">Playbook</button>
         </div>
@@ -4023,5 +4023,9 @@
 </script>
 
 
-<script src="/static/positioning_workspace.js?v=4"></script></body>
+<script src="/static/positioning_workspace.js?v=4"></script><script>
+if(new URLSearchParams(location.search).get('tab')==='earnings' && new URLSearchParams(location.search).get('view')==='detail'){
+ window.addEventListener('load',function(){var b=document.getElementById('earn-nav-detail');if(b)b.click();});
+}
+</script></body>
 </html>
