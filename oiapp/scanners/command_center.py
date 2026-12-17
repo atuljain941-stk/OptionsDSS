@@ -96,4 +96,40 @@ def snapshot():
                 try:
                     p=json.loads(x.pop("payload"));x.update(bias=p.get("bias"),status=p.get("trade_status"))
                 except (ValueError,TypeError): x.pop("payload",None)
-    return jsonify(date=today.isoformat(),generated_at=datetime.now(ET).isoformat(),watchlists=lists,watchlist=wid,member_count=len(members),truncated=len(members)>500,markets=markets,sectors=sectors,plan=plan,earnings=earnings,focus=focus[:15],saved=saved,errors=errors)
+        # Previous completed trading session, using the cached SPY session date.
+        previous_session=spy.get("as_of")
+        previous_earnings=[]
+        if symbols and previous_session:
+            previous_earnings=query("previous earnings",f"SELECT symbol,last_earn_date,last_eps_actual,last_eps_estimate,last_surprise_pct,quarterly_metrics FROM earnings_calendar WHERE symbol IN ({ph}) AND last_earn_date=? ORDER BY symbol",(*symbols,previous_session))
+            for item in previous_earnings:
+                try: quarters=json.loads(item.pop("quarterly_metrics") or "[]")
+                except (ValueError,TypeError): quarters=[]
+                item["quarters"]=quarters
+                def growth(key):
+                    if len(quarters)<5: return None
+                    a,b=quarters[0].get(key),quarters[4].get(key)
+                    return (a-b)/abs(b)*100 if a is not None and b else None
+                def bounded(v,scale):
+                    return round(max(-100,min(100,v*scale))) if v is not None and math.isfinite(v) else None
+                growth_values=[v for v in (growth("revenue"),growth("eps")) if v is not None]
+                margin=None
+                if len(quarters)>=5:
+                    a,b=quarters[0].get("op_margin"),quarters[4].get("op_margin")
+                    if a is not None and b is not None: margin=a-b
+                item["dimensions"]=[None,bounded(sum(growth_values)/len(growth_values),4) if growth_values else None,None,bounded(item["last_surprise_pct"],5),bounded(margin,10),None]
+                item["coverage"]=sum(w for w,v in zip((25,20,20,15,10,10),item["dimensions"]) if v is not None)
+                # Do not publish a composite until the full six-axis model is populated.
+                item["score"]=None
+                item["outlook"]="Incomplete data"
+                history=query("earnings quality","SELECT report_date,payload FROM earnings_quality_history WHERE symbol=? AND report_date<=? ORDER BY report_date DESC LIMIT 8",(item["symbol"],previous_session))
+                if history and history[0]["report_date"]==previous_session:
+                    try:
+                        item.update(json.loads(history[0]["payload"]))
+                        item["history"]=[dict(report_date=h["report_date"],**json.loads(h["payload"])) for h in history]
+                        if len(history)>1:
+                            prior=item["history"][1]
+                            item["previous_dimensions"]=prior.get("dimensions")
+                            if item["score"] is not None and prior.get("score") is not None and prior.get("version")==item.get("version"):
+                                item["delta"]=item["score"]-prior["score"]
+                    except (ValueError,TypeError,KeyError): errors["earnings quality"]="Invalid saved payload"
+    return jsonify(previous_session=previous_session,previous_earnings=previous_earnings,date=today.isoformat(),generated_at=datetime.now(ET).isoformat(),watchlists=lists,watchlist=wid,member_count=len(members),truncated=len(members)>500,markets=markets,sectors=sectors,plan=plan,earnings=earnings,focus=focus[:15],saved=saved,errors=errors)

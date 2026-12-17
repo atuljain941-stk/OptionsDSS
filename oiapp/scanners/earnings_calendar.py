@@ -163,7 +163,7 @@ def _fetch_one_symbol(sym):
                     r = past.iloc[-1]  # most recent reported
                     last_actual = round(float(r.get("Reported EPS", 0) or 0), 4)
                     last_est    = round(float(r.get("EPS Estimate", 0) or 0), 4)
-                    if not last_date:
+                    if True:
                         # last_date came from tk.calendar/tk.earnings_dates
                         # above, which are SEPARATE yfinance calls from this
                         # one -- if either of those failed or returned
@@ -343,6 +343,13 @@ def _fetch_one_symbol(sym):
             "fetch_date": date.today().isoformat(),
         }
         rec["earn_score"] = _compute_earn_score(rec)
+        try:
+            from .earnings_quality import save
+            with _conn() as quality_con:
+                save(quality_con, tk, rec)
+            quality_con.close()
+        except Exception as exc:
+            print(f"[earnings quality] {sym}: {exc}")
         return rec
     except:
         return None
@@ -385,6 +392,11 @@ def refresh_calendar(symbols=None, force=False, progress_cb=None):
 
     today = date.today().isoformat()
     con     = _conn()
+    from .earnings_quality import ensure
+    from .earnings_free_sources import ensure as ensure_free, capture
+    ensure(con)
+    ensure_free(con)
+    con.commit()
     updated = skipped = failed = 0
     ticks = 0
 
@@ -398,10 +410,16 @@ def refresh_calendar(symbols=None, force=False, progress_cb=None):
     due_symbols = []
     for sym in symbols:
         row = con.execute(
-            "SELECT next_earn_date FROM earnings_calendar WHERE symbol=?", (sym,)
+            "SELECT next_earn_date,last_earn_date FROM earnings_calendar WHERE symbol=?", (sym,)
         ).fetchone()
         known_date = row[0] if row else None
 
+        recent = row and row[1] and row[1] >= (date.today()-timedelta(days=5)).isoformat()
+        quality = con.execute("SELECT fetched_at FROM earnings_quality_history WHERE symbol=? AND report_date=?", (sym,row[1])).fetchone() if recent else None
+        if recent and (not quality or quality[0][:10]!=today):
+            due_symbols.append(sym)
+            _tick()
+            continue
         if not force and known_date and known_date > today:
             skipped += 1
             _tick()
@@ -434,6 +452,18 @@ def refresh_calendar(symbols=None, force=False, progress_cb=None):
             skipped += 1
         _tick()
 
+    # Capture upcoming consensus even when calendar discovery is skipped.
+    import yfinance as yf
+    cutoff=(date.today()+timedelta(days=30)).isoformat()
+    for sym in symbols:
+        upcoming=con.execute("SELECT next_earn_date FROM earnings_calendar WHERE symbol=?",(sym,)).fetchone()
+        if upcoming and upcoming[0] and today<upcoming[0]<=cutoff:
+            try:
+                capture(con,sym,upcoming[0],yf.Ticker(sym))
+                con.commit()
+            except Exception as exc:
+                con.rollback()
+                print(f"[earnings consensus] {sym}: {exc}")
     true_total = len(symbols) + len(due_symbols)
 
     # ── Phase 2: full (expensive) fetch, ONLY for symbols actually due ──

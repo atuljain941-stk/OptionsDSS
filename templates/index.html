@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>OI Dashboard</title>
+  <title>Trading Command Center</title>
   <link rel="stylesheet" href="/static/style.css"/>
   <link rel="stylesheet" href="/static/theme_uplift.css?v=20261216-menu4"/>
   <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
@@ -17,7 +17,7 @@
   <!-- ── Topbar ──────────────────────────────────────────────── -->
   <div id="topbar">
     <div id="topbar-brand" style="display:flex;flex-direction:column;gap:1px">
-      <span class="brand">📊 OI Dashboard</span>
+      <a class="brand" href="/?tab=command-center" style="text-decoration:none;color:inherit">📊 Trading Command Center</a>
       <div style="display:flex;align-items:center;gap:6px;padding-left:2px">
         <span id="app-version-badge" style="font-size:9px;color:var(--muted);padding:1px 6px;border:1px solid var(--border);border-radius:8px">v5.7.6</span>
         <span id="app-last-scan-info" style="font-size:9px;color:var(--muted)"></span>
@@ -377,7 +377,7 @@
         <div class="nav-items">
           <button type="button" class="nav-item" data-tab="weeklyplan">Weekly Plan</button>
           <button type="button" class="nav-item" data-tab="weeklyanalysis">Weekly Analysis</button>
-          <button type="button" class="nav-item" data-tab="earnings">Earnings</button>
+          <button type="button" class="nav-item" data-tab="earnings">Earnings Analysis</button>
           <a class="nav-item" href="/earnings/intelligence">Earnings Intelligence</a>
           <button type="button" class="nav-item" data-tab="playbook">Playbook</button>
         </div>
@@ -4023,5 +4023,9 @@
 </script>
 
 
-<script src="/static/positioning_workspace.js?v=4"></script></body>
+<script src="/static/positioning_workspace.js?v=4"></script><script>
+if(new URLSearchParams(location.search).get('tab')==='earnings' && new URLSearchParams(location.search).get('view')==='detail'){
+ window.addEventListener('load',function(){var b=document.getElementById('earn-nav-detail');if(b)b.click();});
+}
+</script></body>
 </html>
