@@ -54,7 +54,7 @@ def _api_get(url, params=None):
 def get_config_route():
     cfg = _get_config()
     if cfg:
-        safe = {k: (v[:8]+"..." if k in ("app_secret","access_token","refresh_token") and v and len(v)>8 else v)
+        safe = {k: ("********" if k in ("app_secret","access_token","refresh_token") and v else v)
                 for k, v in cfg.items() if k != "id"}
         try:
             from ..services.futures_oi_schwab import schwab_auth_status
@@ -71,10 +71,7 @@ def reveal_access_token():
     account_hash fetch fails for some reason, so you're never fully
     blocked by a bug/outage in this app's own proxy code. Sensitive --
     treat the output like a password, don't share it."""
-    cfg = _get_config()
-    if not cfg or not cfg.get("access_token"):
-        return jsonify({"ok": False, "error": "not connected -- no access_token stored"}), 400
-    return jsonify({"ok": True, "access_token": cfg["access_token"]})
+    return jsonify({"ok": False, "error": "Token export disabled for security"}), 403
 
 @schwab_bp.route("/schwab/config", methods=["POST"])
 def save_config_route():
