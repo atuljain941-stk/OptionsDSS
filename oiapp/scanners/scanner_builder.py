@@ -4705,11 +4705,12 @@ def _detect_cup_and_handle(ctx, cup_lookback, handle_bars, handle_max_pct, rim_t
     close=series.get("close")
     if close is None or shift<0: return None
     end=len(close)-shift
-    if end<20: return None
+    if end<8: return None
     high=series.get("high")
     low=series.get("low")
-    if high is None or low is None: return None
-    return detect(close.iloc[:end],high.iloc[:end],low.iloc[:end],cup_lookback,handle_bars,handle_max_pct,rim_tolerance_pct,bearish)
+    open_=series.get("open")
+    if high is None or low is None or open_ is None: return None
+    return detect(close.iloc[:end],high.iloc[:end],low.iloc[:end],cup_lookback,handle_bars,handle_max_pct,rim_tolerance_pct,bearish,open_=open_.iloc[:end])
 
 def _sector_etf_strength(ctx: Dict[str, Any], sector_etf: str, period: int, tf: str, shift: int) -> Optional[float]:
     """Is a sector ETF outperforming SPY -- sector-level rotation
@@ -9757,7 +9758,7 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
                 return default
             cup_lookback = int(_arg(0, 60))
             handle_bars = int(_arg(1, 10))
-            handle_max_pct = _arg(2, 35.0)
+            handle_max_pct = _arg(2, 40.0)
             rim_tolerance = _arg(3, 3.0)
             result = _detect_cup_and_handle(ctx, max(10, cup_lookback), max(3, handle_bars), handle_max_pct, rim_tolerance, _normalize_tf(tf), shift, bearish="inverted" in fname)
             return bool(result.get("detected") and (not result.get("breakout") if "developing" in fname else result.get("breakout"))) if result else None
