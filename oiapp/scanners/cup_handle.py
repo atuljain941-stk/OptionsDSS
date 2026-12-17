@@ -10,7 +10,7 @@ def detect(close, high, low, lookback=60, handle_bars=10, handle_max_pct=40, rim
     l=[sign*float(x) for x in (high if bearish else low)][-lookback:]
     n=len(c)
     if n<8 or not all(math.isfinite(x) for x in c+o+h+l): return None
-    for i in range(n-3,max(4,n-handle_bars-2)-1,-1):
+    for i in range(n-2,max(4,n-handle_bars-2)-1,-1):
         body=c[i]-o[i]
         ranges=[h[j]-l[j] for j in range(max(0,i-14),i)]
         avg=sum(ranges)/len(ranges)
