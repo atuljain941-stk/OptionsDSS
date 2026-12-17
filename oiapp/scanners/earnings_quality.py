@@ -17,7 +17,7 @@ def axis(items):
     vals=[max(-100,min(100,v*k)) for v,k in items if v is not None]
     return round(sum(vals)/len(vals)) if vals else None
 
-def collect(tk,rec):
+def collect(tk,rec,consensus=None,guidance=None):
     q=json.loads(rec.get("quarterly_metrics") or "[]")
     def get(i,k): return num(q[i].get(k)) if len(q)>i else None
     def yoy(k): return growth(get(0,k),get(4,k))
@@ -47,12 +47,21 @@ def collect(tk,rec):
     old=get(4,"op_margin")
     recmean=num(info.get("recommendationMean"))
     metrics={"revenue_yoy":yoy("revenue"),"eps_yoy":yoy("eps"),"ocf_yoy":yoy("ocf"),"fcf_yoy":yoy("fcf"),"ocf":get(0,"ocf"),"fcf":get(0,"fcf"),"margin":margin,"margin_yoy_pp":margin-old if margin is not None and old is not None else None,"eps_surprise":num(rec.get("last_surprise_pct")),"forward_eps_growth":forward.get("eps"),"forward_revenue_growth":forward.get("revenue"),"analyst_revision_pct":revision,"recommendation_mean":recmean,"recommendation":info.get("recommendationKey"),"target":num(info.get("targetMeanPrice")),"management_guidance":None,"revenue_surprise":None}
+    consensus=consensus or []
+    guidance=guidance or {}
+    latest=next((x for x in consensus if x.get("revenue") is not None),{})
+    metrics["revenue_estimate"]=latest.get("revenue")
+    metrics["revenue_surprise"]=growth(get(0,"revenue"),latest.get("revenue"))
+    metrics["management_guidance"]=guidance.get("status")
+    metrics["guidance_source"]=guidance.get("source")
+    metrics["guidance_evidence"]=" | ".join(guidance.get("evidence",[])) or None
+    metrics["guidance_error"]=guidance.get("error")
     m=metrics
-    dims=[axis([(m["forward_eps_growth"],400),(m["forward_revenue_growth"],400)]),axis([(m["revenue_yoy"],4),(m["eps_yoy"],4)]),axis([(m["ocf_yoy"],4),(m["fcf_yoy"],4)]),axis([(m["eps_surprise"],5)]),axis([(m["margin_yoy_pp"],10)]),axis([(revision,10),((3-recmean) if recmean is not None else None,50)])]
+    dims=[axis([(m["forward_eps_growth"],400),(m["forward_revenue_growth"],400),({"Raised":80,"Lowered":-80,"Maintained":0,"Withdrawn":-60}.get(m["management_guidance"]),1)]),axis([(m["revenue_yoy"],4),(m["eps_yoy"],4)]),axis([(m["ocf_yoy"],4),(m["fcf_yoy"],4)]),axis([(m["eps_surprise"],5),(m["revenue_surprise"],5)]),axis([(m["margin_yoy_pp"],10)]),axis([(revision,10),((3-recmean) if recmean is not None else None,50)])]
     coverage=sum(w for w,v in zip(WEIGHTS,dims) if v is not None)
     score=round(sum(w*v for w,v in zip(WEIGHTS,dims) if v is not None)/coverage) if coverage>=70 and dims[0] is not None and dims[2] is not None else None
     outlook="Incomplete data" if score is None else "Strong bullish" if score>=50 else "Bullish" if score>=25 else "Strong bearish" if score<=-50 else "Bearish" if score<=-25 else "Mixed / weak"
-    return dict(dimensions=dims,coverage=coverage,score=score,outlook=outlook,metrics=metrics,quarters=q,version=1,provisional=True)
+    return dict(dimensions=dims,coverage=coverage,score=score,outlook=outlook,metrics=metrics,quarters=q,version=2,provisional=True,consensus=consensus)
 
 def ensure(con):
     con.execute("""CREATE TABLE IF NOT EXISTS earnings_quality_history(symbol TEXT NOT NULL, report_date TEXT NOT NULL, payload TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY(symbol,report_date))""")
@@ -60,5 +69,9 @@ def ensure(con):
 def save(con,tk,rec):
     if not rec.get("last_earn_date") or num(rec.get("last_eps_actual")) is None: return
     ensure(con)
-    payload=collect(tk,rec)
+    from .earnings_free_sources import ensure as ensure_free, frozen, guidance
+    ensure_free(con)
+    snapshots=frozen(con,rec["symbol"],rec["last_earn_date"])
+    con.commit()
+    payload=collect(tk,rec,snapshots,guidance(rec["symbol"],rec["last_earn_date"]))
     con.execute("INSERT INTO earnings_quality_history VALUES (?,?,?,?) ON CONFLICT(symbol,report_date) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at",(rec["symbol"],rec["last_earn_date"],json.dumps(payload,allow_nan=False),datetime.now().isoformat()))
