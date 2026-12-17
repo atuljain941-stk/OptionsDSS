@@ -51,11 +51,24 @@ def collect(tk,rec,consensus=None,guidance=None):
     guidance=guidance or {}
     latest=next((x for x in consensus if x.get("revenue") is not None),{})
     metrics["revenue_estimate"]=latest.get("revenue")
-    metrics["revenue_surprise"]=growth(get(0,"revenue"),latest.get("revenue"))
+    period_ok=False
+    try:
+        lag=(date.fromisoformat(rec["last_earn_date"])-date.fromisoformat(q[0]["period"])).days
+        period_ok=0<=lag<=100
+    except (IndexError,KeyError,ValueError,TypeError): pass
+    metrics["revenue_surprise"]=growth(get(0,"revenue"),latest.get("revenue")) if period_ok else None
+    metrics["revenue_period_valid"]=period_ok
     metrics["management_guidance"]=guidance.get("status")
     metrics["guidance_source"]=guidance.get("source")
     metrics["guidance_evidence"]=" | ".join(guidance.get("evidence",[])) or None
     metrics["guidance_error"]=guidance.get("error")
+    metrics["guidance_ranges"]=json.dumps(guidance.get("ranges",[]))
+    for key in ("eps","revenue"):
+        observations=[x for x in consensus if x.get(key) is not None]
+        for days in (7,15,30):
+            cutoff=(date.fromisoformat(rec["last_earn_date"])-timedelta(days=days)).isoformat()
+            older=next((x for x in observations if x["captured_at"][:10]<=cutoff),None)
+            metrics[f"pre_report_{key}_revision_{days}d"]=growth(observations[0][key],older[key]) if observations and older else None
     m=metrics
     dims=[axis([(m["forward_eps_growth"],400),(m["forward_revenue_growth"],400),({"Raised":80,"Lowered":-80,"Maintained":0,"Withdrawn":-60}.get(m["management_guidance"]),1)]),axis([(m["revenue_yoy"],4),(m["eps_yoy"],4)]),axis([(m["ocf_yoy"],4),(m["fcf_yoy"],4)]),axis([(m["eps_surprise"],5),(m["revenue_surprise"],5)]),axis([(m["margin_yoy_pp"],10)]),axis([(revision,10),((3-recmean) if recmean is not None else None,50)])]
     coverage=sum(w for w,v in zip(WEIGHTS,dims) if v is not None)
