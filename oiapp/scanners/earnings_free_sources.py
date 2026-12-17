@@ -60,6 +60,21 @@ def extract(text):
         if re.search(r"\bwithdraw\w*\b",s,re.I): directions.add("Withdrawn")
     return (next(iter(directions)) if len(directions)==1 else "Mixed" if directions else None), evidence[:5]
 
+def numerical_ranges(evidence):
+    """Conservative same-unit ranges; retain evidence, never infer period."""
+    results=[]
+    for sentence in evidence:
+        metric=re.search(r"\b(revenue|sales|(?:adjusted |diluted )?eps|earnings per share|operating margin|free cash flow)\b",sentence,re.I)
+        period=re.search(r"\b(full.year|fiscal year|next quarter|first quarter|second quarter|third quarter|fourth quarter|Q[1-4]|20\d{2})\b",sentence,re.I)
+        if not metric or not period: continue
+        for m in re.finditer(r"(\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(billion|million|%)?\s*(?:to|–|—|-)\s*(\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(billion|million|%)?",sentence,re.I):
+            lo,hi=float(m[2].replace(",","")),float(m[5].replace(",",""))
+            if lo>hi or (m[3] and m[6] and m[3].lower()!=m[6].lower()): continue
+            unit=(m[6] or m[3] or ("USD" if m[1] or m[4] else "")).lower()
+            if not unit: continue
+            results.append(dict(metric=metric[0],period=period[0],low=lo,high=hi,unit=unit,evidence=sentence))
+    return results
+
 def guidance(symbol,report_date):
     result={"status":None,"source":None,"evidence":[]}
     try:
@@ -78,7 +93,7 @@ def guidance(symbol,report_date):
                 if not re.search(r"(?:99[._-]?1|exhibit99|ex99|earnings|pressrelease).*\.html?$",name,re.I): continue
                 url=base+name
                 status,evidence=extract(plain(fetch(url)))
-                if status: return dict(status=status,source=url,evidence=evidence)
+                if status: return dict(status=status,source=url,evidence=evidence,ranges=numerical_ranges(evidence))
         return result
     except Exception as exc:
         result["error"]=str(exc)[:180];return result
