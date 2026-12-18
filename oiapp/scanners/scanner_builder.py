@@ -391,6 +391,7 @@ FUNCTION_SIGNATURES = [item["signature"] for item in FUNCTION_CATALOG]
 
 
 BUILTIN_SCANNERS = [
+    {"name":"Momentum Radar - Daily Discovery","category":"Momentum","description":"Premarket watchlist discovery using the last completed daily session: impulse, sustained trend, extension, RSI extremes or relative-strength squeeze. Not an entry signal.","query_text":"(Abs(close - Shift(close, 1)) >= 1.2 * Shift(atr, 1) AND volume >= 1.5 * average(Shift(volume, 1), 20)) OR (Abs(close - Shift(close, 5)) >= 2 * atr AND ((close > ema13 AND ema13 > ema50) OR (close < ema13 AND ema13 < ema50))) OR Abs(close - ema13) >= 2 * atr OR rsi14 >= 70 OR rsi14 <= 30 OR Abs(RSIDiff90()) >= 20 OR (SqueezeOn() AND Abs(RelativeStrength(\"SPY\", 5, \"1d\")) >= 2)"},
     {"name": "Large OI Change", "category": "Options flow", "description": "Spot unusual open interest expansion", "query_text": 'OIChange() > 1000 OR OIChangePct() > 15'},
     {"name": "PCR Change", "category": "Options flow", "description": "Find sharp put/call ratio shifts", "query_text": 'PCRChangePct() > 10 OR PCRChange() > 0.1'},
     {"name": "Weekly Pin", "category": "Options flow", "description": "Weekly or monthly pinning levels", "query_text": 'lookback(OIChange() > 0, 3) AND lookback(PCRChange() > 0, 3)'},
