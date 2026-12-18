@@ -156,3 +156,15 @@ def snapshot():
                                 item["delta"]=item["score"]-prior["score"]
                     except (ValueError,TypeError,KeyError): errors["earnings quality"]="Invalid saved payload"
     return jsonify(previous_session=previous_session,previous_earnings=previous_earnings,date=today.isoformat(),generated_at=datetime.now(ET).isoformat(),watchlists=lists,watchlist=wid,member_count=len(members),truncated=len(members)>500,markets=markets,sectors=sectors,plan=plan,earnings=earnings,focus=focus[:15],saved=saved,errors=errors)
+
+
+@bp.get("/api/oi-levels")
+def oi_levels():
+    from ..services.command_oi import overview
+    horizon = request.args.get("dte","7")
+    mode = request.args.get("mode","latest")
+    if horizon not in ("0","7","30") or mode not in ("latest","prior"):
+        return jsonify(error="Invalid OI comparison"),400
+    with closing(connection()) as con:
+        con.execute("BEGIN")
+        return jsonify(overview(con,datetime.now(ET),int(horizon),mode))
