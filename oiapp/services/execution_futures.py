@@ -1,4 +1,4 @@
-"""Session-scoped index futures snapshots on the app's existing DXLink connection."""
+"""Session-scoped futures snapshots on the app's existing DXLink connection."""
 import asyncio
 from datetime import timedelta
 from threading import Lock
@@ -10,9 +10,17 @@ from .delta_flow import ET
 from .radar_engine import OHLCV
 from .tastytrade_feed import feed
 
-# ETF used for options positioning and tick size in index points.
+# ETF options proxy and minimum outright price increment.
 ROOTS={"/ES":("SPY",.25),"/NQ":("QQQ",.25),"/RTY":("IWM",.1),"/YM":("DIA",1.)}
 ROOTS.update({"/MES":ROOTS["/ES"],"/MNQ":ROOTS["/NQ"],"/M2K":ROOTS["/RTY"],"/MYM":ROOTS["/YM"]})
+ALTERNATIVES={"/MGC":("GLD",.10),"/MBT":("IBIT",5.)}
+ROOTS.update(ALTERNATIVES)
+
+
+def benchmark(symbol):
+    return ALTERNATIVES[symbol][0] if symbol in ALTERNATIVES else "SPY"
+
+
 _cache={}
 _lock=Lock()
 

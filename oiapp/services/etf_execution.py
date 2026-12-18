@@ -31,10 +31,13 @@ def selections(raw):
         if not isinstance(value,str):
             raise ValueError("Enter a ticker")
         symbol=value.strip().upper()
+        alias=re.fullmatch(r"/?([A-Z0-9]+?)1?!",symbol)
+        if alias:
+            symbol="/"+alias[1]
         if symbol.endswith("=F"):
             symbol="/"+symbol[:-2]
         if symbol not in FUTURES and not re.fullmatch(r"[A-Z]{1,6}(?:-[A-Z])?",symbol):
-            raise ValueError("Use a US stock or ETF ticker, /ES, /NQ, /RTY or /YM")
+            raise ValueError("Use a US ticker or a supported futures root such as /ES, /MGC or /MBT")
         if symbol in result:
             raise ValueError("Choose different symbols")
         result.append(symbol)
@@ -47,7 +50,7 @@ def selected(c):
 
 
 def universe(symbols):
-    return (set(symbols)-FUTURES.keys())|{"SPY"}|{FUTURES[s][0] for s in symbols if s in FUTURES}
+    return (set(symbols)-FUTURES.keys())|{futures.benchmark(s) for s in symbols}|{FUTURES[s][0] for s in symbols if s in FUTURES}
 
 
 def proxy_plan(plan,frames):
@@ -339,13 +342,15 @@ def evaluate(now,sessions,close,cfg,prior):
                 rows[sym]=dict(symbol=sym,state="Review" if track.get("done") else "Tracking",tracking=track,
                                reason=track["status"],price=float(data[sym][0].Close.iloc[-1]))
                 continue
-            if "SPY" not in data:
-                raise ValueError("Missing market reference")
+            reference=futures.benchmark(sym)
+            if reference not in data:
+                raise ValueError("Missing "+reference+" market reference")
             item = context(sym,sessions[1],daily=snapshot.get("1d")) if sym in FUTURES else context(sym,sessions[1])
             if strategy:
-                row,plan=pullback.assess(item,frames,data["SPY"][3],cfg["minimum"])
+                row,plan=pullback.assess(item,frames,data[reference][3],cfg["minimum"])
             else:
-                row,plan=assess(item,data[sym],data["SPY"][3],cfg["minimum"])
+                row,plan=assess(item,data[sym],data[reference][3],cfg["minimum"])
+            row["benchmark"]=reference
             rows[sym]=row
             if not plan:
                 continue

@@ -91,7 +91,7 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 <dialog id="etfConfig" class="etfDialog"><button style="float:right" onclick="this.closest('dialog').close()">Close</button>
 <h2>Execution symbols</h2>
 <p>RSIDiff90 uses completed NYSE candles and shows RSI14 minus its 90-bar EMA. Hover for the candle close. Underlined readings exceed ±20. A dash means no confirmed reading.</p>
-<p>Choose up to three US stocks, ETFs or index futures. Leave unused slots blank.</p>
+<p>Choose up to three US stocks, ETFs or supported futures. Leave unused slots blank.</p>
 <div style="display:flex;flex-wrap:wrap;gap:8px">
 <input id="slot0" aria-label="Symbol 1" placeholder="SPY" size="9" maxlength="8" list="executionChoices">
 <input id="slot1" aria-label="Symbol 2" placeholder="QQQ" size="9" maxlength="8" list="executionChoices">
@@ -100,15 +100,17 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 <option value="/ES">S&amp;P 500</option><option value="/MES">Micro S&amp;P 500</option>
 <option value="/NQ">Nasdaq 100</option><option value="/MNQ">Micro Nasdaq 100</option>
 <option value="/RTY">Russell 2000</option><option value="/M2K">Micro Russell 2000</option>
-<option value="/YM">Dow</option><option value="/MYM">Micro Dow</option></datalist>
+<option value="/YM">Dow</option><option value="/MYM">Micro Dow</option><option value="/MGC">Micro Gold</option><option value="/MBT">Micro Bitcoin</option></datalist>
 <p>Quick fill <button id="slotEtfs">ETFs</button> <button id="slotMini">E-minis</button> <button id="slotMicro">Micros</button></p>
 <details><summary>Futures symbols and data</summary>
-<table><tr><th>Index</th><th>Mini</th><th>Micro</th><th>Options proxy</th></tr>
+<table><tr><th>Market</th><th>Mini</th><th>Micro</th><th>Options proxy</th></tr>
 <tr><td>S&amp;P 500</td><td>/ES</td><td>/MES</td><td>SPY</td></tr>
 <tr><td>Nasdaq 100</td><td>/NQ</td><td>/MNQ</td><td>QQQ</td></tr>
 <tr><td>Russell 2000</td><td>/RTY</td><td>/M2K</td><td>IWM</td></tr>
-<tr><td>Dow</td><td>/YM</td><td>/MYM</td><td>DIA</td></tr></table>
-<p>Use the slash prefix. Tastytrade supplies active-month futures candles. Monitoring follows NYSE hours, with 04:00–09:30 ET for premarket levels. Replay uses the current contract’s history. Entries require fresh bars and ETF options confirmation. Futures levels are in points. No orders are placed.</p></details>
+<tr><td>Dow</td><td>/YM</td><td>/MYM</td><td>DIA</td></tr>
+<tr><td>Gold</td><td>—</td><td>/MGC</td><td>GLD</td></tr>
+<tr><td>Bitcoin</td><td>—</td><td>/MBT</td><td>IBIT</td></tr></table>
+<p>MGC! and MBT! also work. GLD and IBIT serve as the respective market benchmarks and options proxies. Tastytrade supplies active-month futures candles. Monitoring follows NYSE hours, with 04:00–09:30 ET for premarket levels. Replay uses the current contract’s history. Entries require fresh bars and ETF options confirmation. Futures levels are in points. No orders are placed.</p></details>
 <label>Strategy <select id="etfMode"><option value="classic">Classic · fixed targets</option><option value="pullback">Premarket pullback · runner</option></select></label>
 <small>Pullback mode waits for a 15m close through the premarket high or low, a retest or flag and a volume-confirmed 2m break. EMA13 guides management. EMA50 and EMA200 provide context. Saving changes resets current monitoring plans.</small><label><input type="checkbox" id="etfOn"> Monitor selected symbols during NYSE hours</label>
 <label id="etfOnlyLabel" hidden><input type="checkbox" id="etfOnly"> Allow this monitor to run while background processes are paused</label>
@@ -331,7 +333,7 @@ function drawEtfs(){
   if(z)detail.append(node('p','Premarket '+fmt(z.pml)+' – '+fmt(z.pmh)+' · prior high zone '+z.pdh.map(x=>fmt(x)).join(' – ')+' · prior low zone '+z.pdl.map(x=>fmt(x)).join(' – ')))
   if(r.emas)detail.append(node('small','15m EMA 13 / 50 / 200   '+r.emas.map(x=>fmt(x)).join(' / ')+' · 2m EMA 13 / 50   '+r.fast.map(x=>fmt(x)).join(' / ')+(r.accepted?' · accepted '+r.accepted.slice(11,16)+' ET':'')))
   if(t?.original_target)detail.append(node('p','Initial stop '+fmt(t.stop)+' · initial T2 '+fmt(t.original_target)+' · current invalidation '+fmt(t.trail??t.stop)))
-  if(r.evidence)detail.append(node('small','Near '+fmt(r.anchor)+' · '+r.evidence.join(' / ')+' · since open '+pct(r.change)+' vs SPY '+pct(r.market)+(r.rsi_bar?' · 4h bar '+r.rsi_bar.slice(0,16)+' ET':'')))
+  if(r.evidence)detail.append(node('small','Near '+fmt(r.anchor)+' · '+r.evidence.join(' / ')+' · since open '+pct(r.change)+' vs '+(r.benchmark||'SPY')+' '+pct(r.market)+(r.rsi_bar?' · 4h bar '+r.rsi_bar.slice(0,16)+' ET':'')))
   if(trade)detail.append(node('p',(trade.proxy?trade.proxy+' proxy · ':'')+'OI change '+trade.build+' · opposing reduction '+trade.unwind+' · gamma walls '+trade.walls.join(' / ')+' · delta flow '+fmt(trade.delta,0)+' · volume '+fmt(trade.rvol,1)+'× · confirmation '+r.lag+'s after close'))
   if(t)detail.append(node('p',t.option+' · '+t.status+' · '+t.published.slice(11,19)+' ET'))
   details.append(detail)
