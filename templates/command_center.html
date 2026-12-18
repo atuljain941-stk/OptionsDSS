@@ -88,6 +88,8 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 <h2>ETF monitoring</h2>
 <label>Strategy <select id="etfMode"><option value="classic">Classic · fixed targets</option><option value="pullback">Premarket pullback · runner</option></select></label>
 <small>Pullback mode waits for a 15m close through the premarket high or low, a retest or flag and a volume-confirmed 2m break. EMA13 guides management. EMA50 and EMA200 provide context. Saving changes resets current monitoring plans.</small><label><input type="checkbox" id="etfOn"> Monitor SPY, QQQ and IWM during NYSE hours</label>
+<label id="etfOnlyLabel" hidden><input type="checkbox" id="etfOnly"> Allow ETF execution while background processes are paused</label>
+<small id="etfOnlyHelp" hidden>Leaves other scanners paused. The premarket plan keeps its existing exception. Changing the global pause clears this choice. Resuming globally can start other saved jobs.</small>
 <label><input type="checkbox" id="etfSend"> Send Telegram alerts for setup changes and plan milestones</label>
 <button id="etfSave">Save settings</button> <small id="etfFeedback" role="status"></small>
 <p>Watch and Armed are preparation only. Entry requires a completed 2m bar, positioning, volume, live flow and a liquid contract. Entry expires after 30 seconds. Target and stop touches use completed bars after the alert, assume no fills and do not manage orders.</p>
@@ -302,6 +304,8 @@ function drawEtfs(){
 }
 for(const button of document.querySelectorAll('[data-popup]'))button.onclick=()=>{
  if(button.dataset.popup==='etfConfig'){
+  $('etfOnlyLabel').hidden=$('etfOnlyHelp').hidden=!etfData?.paused
+  $('etfOnly').checked=!!etfData?.etf_only
   $('etfMode').value=etfData?.mode||'classic';$('etfOn').checked=!!etfData?.selected;$('etfSend').checked=!!etfData?.telegram;$('etfFeedback').textContent=''
  }
  $(button.dataset.popup).showModal()
@@ -310,13 +314,13 @@ async function etfLoad(save=false){
  if(etfBusy||(!save&&document.hidden))return
  etfBusy=true;$('etfSave').disabled=true
  try{
-  const opts=save?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:$('etfMode').value,enabled:$('etfOn').checked,telegram:$('etfSend').checked})}:{}
+  const opts=save?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:$('etfMode').value,etf_only:$('etfOn').checked&&$('etfOnly').checked,enabled:$('etfOn').checked,telegram:$('etfSend').checked})}:{}
   const started=Date.now()
   const res=await fetch('/momentum-radar/etfs',{...opts,cache:'no-store',signal:AbortSignal.timeout(8000)})
   const data=await res.json()
   if(!res.ok)throw Error(data.error||'Unavailable')
   etfData={...data,received:started}
-  $('etfStamp').textContent=(data.mode==='pullback'?'PM pullback · ':'Classic · ')+(data.enabled?'Monitoring · 2m':data.selected?'Scheduler paused':'Off')+(data.telegram?' · Telegram':'')+(data.stamp?' · last check '+data.stamp.slice(11,19)+' ET':'')
+  $('etfStamp').textContent=(data.mode==='pullback'?'PM pullback · ':'Classic · ')+(data.enabled?(data.etf_only?'ETF exception · 2m':'Monitoring · 2m'):data.selected?'Paused · see Alerts & history':'Off')+(data.telegram?' · Telegram':'')+(data.stamp?' · last check '+data.stamp.slice(11,19)+' ET':'')
   if(save)$('etfFeedback').textContent=data.enabled?'Monitoring enabled':data.selected?'Saved · global scheduler paused':'Disabled'
   if(data.alerts.length)table('etfHistory',['Time','Delivery','Message'],data.alerts.map(x=>[x.stamp.slice(11,19),x.status,x.message]))
   else empty('etfHistory','No alerts today')
@@ -340,7 +344,7 @@ $('runEtfReplay').onclick=async()=>{
  }catch(e){info.textContent=e.message}finally{btn.disabled=false}
 }
 $('etfSave').onclick=()=>etfLoad(true)
-etfLoad();setInterval(()=>etfLoad(),5000)
+etfLoad();setInterval(()=>etfLoad(),15000)
 setInterval(()=>{if(!document.hidden&&etfData?.rows.some(r=>r.expires))drawEtfs()},1000)
 document.addEventListener('visibilitychange',()=>{drawEtfs();etfLoad()})
 </script></body></html>

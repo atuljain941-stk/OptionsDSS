@@ -88,6 +88,7 @@ def register(
     *,
     low_priority: bool = False,
     min_interval_seconds: int = 15,
+    ready: Optional[Callable[[float], bool]] = None,
 ) -> bool:
     """Register a job to be run on a schedule by the shared dispatcher
     thread. Returns True if this call registered the job, False if a job
@@ -124,6 +125,7 @@ def register(
 
         _jobs[key] = {
             "fn": fn,
+            "ready": ready,
             "interval_seconds": interval,
             "low_priority": low_priority,
             "last_run": initial_last_run,
@@ -133,14 +135,14 @@ def register(
     return True
 
 
-def _due_interval_seconds(key: str, job: Dict[str, Any]) -> int:
+def _due_interval_seconds(key: str, job: Dict[str, Any], rows=None) -> int:
     """Prefer the live schedule from job_registry (interval_min, editable
     from the Scheduler Hub UI) over the interval captured at registration
     time, so changing a job's schedule in the UI takes effect without a
     restart -- same behavior the old per-job loops had."""
     try:
-        from .job_registry import get_schedule
-        sched = get_schedule(key)
+        from .job_registry import get_schedule, schedule_from_row
+        sched = get_schedule(key) if rows is None else schedule_from_row(key, rows.get(key))
         interval_min = sched.get("interval_min")
         if interval_min:
             return max(15, int(float(interval_min) * 60))
@@ -151,9 +153,11 @@ def _due_interval_seconds(key: str, job: Dict[str, Any]) -> int:
 
 def _run_job(key: str, job: Dict[str, Any]) -> None:
     from .job_registry import mark_start, mark_finished, mark_run, log_run_start, log_run_finish
-    mark_start(key)
+    from .job_registry import is_enabled
     run_id = None
     try:
+        if not is_enabled(key):
+            return
         run_id = log_run_start(key)
         result = job["fn"]()
         mark_run(key, True, f"{result}" if result is not None else "ok")
@@ -222,35 +226,42 @@ def _log_job_notification(key: str, success: bool, result) -> None:
         print(f"[unified_scheduler] failed to log notification for '{key}': {e}")
 
 
+def _dispatch_once(now):
+    from . import job_registry as registry
+    rows = registry.scheduler_rows()
+    with _lock:
+        candidates = sorted(_jobs.items(), key=lambda pair: (pair[1]["low_priority"],pair[1]["last_run"]))
+    for key, job in candidates:
+        if job["running"] or (job["low_priority"] and _scan_active_count):
+            continue
+        if not registry.enabled_from_rows(key,rows):
+            continue
+        if now - job["last_run"] < _due_interval_seconds(key,job,rows):
+            continue
+        try:
+            if job.get("ready") and not job["ready"](now):
+                continue
+        except Exception as exc:
+            job["last_run"] = now
+            print(f"[unified_scheduler] readiness failed for {key}: {exc}")
+            continue
+        with _lock:
+            if job["running"] or not registry.reserve(key,_MAX_WORKERS):
+                continue
+            job["running"] = True
+            try:
+                _get_executor().submit(_run_job,key,job)
+            except Exception:
+                job["running"] = False
+                registry.mark_finished(key)
+                raise
+
+
 def _dispatcher_loop() -> None:
-    from .job_registry import is_enabled
     while True:
         try:
-            now = time.time()
-            with _lock:
-                due_keys = []
-                for key, job in _jobs.items():
-                    if job["running"]:
-                        continue
-                    if job["low_priority"] and _scan_active_count > 0:
-                        continue  # yield the whole tick to the active scan
-                    interval = _due_interval_seconds(key, job)
-                    if now - job["last_run"] >= interval:
-                        due_keys.append(key)
-                available = max(0, _MAX_WORKERS - sum(bool(j["running"]) for j in _jobs.values()))
-                due_keys.sort(key=lambda k: (_jobs[k]["low_priority"], _jobs[k]["last_run"]))
-                for key in due_keys:
-                    if available <= 0:break
-                    try:
-                        if not is_enabled(key):
-                            _jobs[key]["last_run"] = now  # don't hot-loop re-checking a disabled job
-                            continue
-                    except Exception:
-                        continue  # fail closed if scheduler state is unavailable
-                    _jobs[key]["running"] = True
-                    available -= 1
-                    _get_executor().submit(_run_job, key, _jobs[key])
-        except Exception as e:  # noqa: BLE001
+            _dispatch_once(time.time())
+        except Exception as e:
             print(f"[unified_scheduler] dispatcher tick error: {e}")
         time.sleep(_TICK_SECONDS)
 
