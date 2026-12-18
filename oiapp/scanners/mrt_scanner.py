@@ -18,6 +18,7 @@ from ..services.mrt_quality import earnings_gate,confluence
 mrt_bp=Blueprint("mrt",__name__,url_prefix="/mrt-scanner")
 LOCK=threading.Lock()
 
+from ..services import scan_prices
 from ..services.market_data_access import connection, history
 
 @mrt_bp.route("/")
@@ -34,6 +35,7 @@ def watchlists():
         return jsonify([dict(id=r[0],name=r[1]) for r in con.execute("SELECT id,name FROM watchlists ORDER BY name")])
 
 @mrt_bp.route("/api/scan",methods=["POST"])
+@scan_prices.scoped
 def scan():
     if not LOCK.acquire(blocking=False):
         return jsonify(error="MRT scan already running"),409
@@ -115,7 +117,9 @@ def scan():
             if exclude_earnings: symbols=[sym for sym in symbols if earnings[sym]["pass"]]
             earnings_eligible=len(symbols)
             timings['earnings_filter']=round(time.monotonic()-started-timings['oi_filter'],3)
-            # Read canonical local history only as each eligible symbol is evaluated.
+            available=set(scan_prices.prepare(symbols))
+            if symbols and not available:
+                return jsonify(error="No fresh hourly prices available. Alerts withheld.",prices=scan_prices.summary()),503
             timings['preload']=round(time.monotonic()-started-timings['oi_filter']-timings['earnings_filter'],3)
             candidates=[]; skipped=[]; processed=0
             for symbol in symbols:
@@ -123,6 +127,7 @@ def scan():
                     timed_out=True;break
                 processed+=1
                 try:
+                    price=scan_prices.quote(symbol)
                     frame=history(symbol,tf)
                     if frame is None or len(frame)<250:
                         raise ValueError("Insufficient completed "+tf+" history")
@@ -162,7 +167,7 @@ def scan():
                                            if max(z["lo"]-t["spot"],t["spot"]-z["hi"],0)<=proximity*t["spot"]/100]
                                     zones=[dict(z,tf="structure") for z in zones]
                             if zones:
-                                candidates.append(dict(symbol=symbol,total_oi=totals[symbol],expiry=expiries[symbol],
+                                candidates.append(dict(symbol=symbol,market_price=price,total_oi=totals[symbol],expiry=expiries[symbol],
                                     earnings=earnings[symbol],zones=zones,setup_tf=tf,entry_tf=entry_tf,trade_class=kind,
                                     level_cfg=level_cfg,sessions=sessions,oi_thresholds=oi_limits,**t))
                         except Exception as exc:
@@ -242,7 +247,7 @@ def scan():
                     r["confluence"]["qualified"]=False
         stage_counts["spreads"]=sum(bool(t.get("trades")) for t in results)
         results.sort(key=lambda r:(bool(r.get("trades")),r.get("confluence",{}).get("score",0)),reverse=True)
-        return jsonify(stage_counts=stage_counts,partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,earnings_eligible=earnings_eligible,earnings_flagged=rejected,target_dte=target_dte,shortlisted=len(candidates),analyzed=len(results),
+        return jsonify(prices=scan_prices.summary(),stage_counts=stage_counts,partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,earnings_eligible=earnings_eligible,earnings_flagged=rejected,target_dte=target_dte,shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated MRT probability.")
     except (ValueError,KeyError,TypeError) as exc:
         return jsonify(error=str(exc)),400
@@ -302,6 +307,13 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65,de
         t["confluence"]=momentum_score(ev,bias,atr,local_bias,t.get("weekly"),min_score,bool(t.get("event_date")))
         t["classification"]="Momentum positioning aligned" if local_bias["confirmation"] else local_bias["classification"]
     reason=level_trades.evaluate(t,daily,df,p,ev,dates,cfg,bool(t.get("setup")),prepared)
+    if not reason and t.get("market_price"):
+        current=t["market_price"]["price"]
+        direction=1 if bias=="bullish" else -1
+        risk=direction*(current-t["stop"])
+        room=direction*(t["tp1"]-current)
+        if risk<=0 or room<cfg["level_rr"]*risk or abs(current-t["entry"])>.5*atr:
+            reason="Latest price invalidates entry or reward/risk"
     if reason:
         t["confluence"]["qualified"]=False
         t["reason"]=reason
@@ -411,10 +423,11 @@ el('save').onclick=async()=>{
   statusEl.textContent='Saved schedule #'+data.source.id+' · '+label
  }catch(e){statusEl.textContent=e.message}finally{el('save').disabled=false}
 }
-form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
+form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Checking prices and scanning completed candles…';try{
 const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config())});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
 statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.earnings_eligible+' passed earnings policy · '+d.scanned+'/'+d.earnings_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+Object.entries(d.timings).map(([k,v])=>k.replaceAll('_',' ')+': '+v.toFixed(2)+'s').join(' · ');
+if(d.prices)node('p',d.prices.cached+' prices reused · '+d.prices.refreshed+' refreshed · '+d.prices.unavailable+' unavailable',root);
 if(d.stage_counts)node('p',Object.entries(d.stage_counts).map(([k,v])=>k+': '+v).join(' → '),root);
 const table=node('table','',root);const head=node('tr','',table);
 ['Symbol / Bias','Level reaction','Fresh OI changes','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Positioning confirmation','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
@@ -422,6 +435,11 @@ for(const x of d.results){
  const tr=node('tr','',table);
  const symbolCell=node('td','',tr);
  const link=node('a',x.symbol,symbolCell);
+ if(x.market_price){
+  const p=x.market_price
+  node('div',fmt(p.price)+' · '+(p.partial?'forming':'closed')+' hourly bar',symbolCell)
+  node('small','Bar '+p.bar_start.slice(0,16)+' ET · checked '+p.observed.slice(11,16)+' ET',symbolCell)
+ }
  link.href='/?'+new URLSearchParams({tab:'dashboard',oi_popup:'1',symbol:x.symbol,expiry:x.expiry||''});
  link.target='_blank';link.rel='noopener noreferrer';
  link.style.cssText='color:#60a5fa;font-weight:700;text-decoration:underline';

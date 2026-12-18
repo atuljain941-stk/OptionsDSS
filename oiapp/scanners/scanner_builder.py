@@ -2945,7 +2945,10 @@ def _prepare_snapshot(df: pd.DataFrame, bench_df: Optional[pd.DataFrame], tf: st
     # (see store_technical_snapshot) -- this function doesn't compute
     # ADX/DI+/DI-/S-R, so a blind overwrite would wipe those out if
     # regime_scanner had already filled them in for today.
-    if symbol and tf in ("1d", "1w") and len(close) > 0:
+    from ..services import scan_prices
+    # A provisional session must not replace a completed daily record.
+    if symbol and tf in ("1d", "1w") and len(close) > 0 and not (
+            tf=="1d" and scan_prices.provisional(symbol)):
         try:
             from ..services.technical_snapshot import queue_technical_snapshot_write, is_snapshot_complete_today
             # Cheap check first (one indexed SELECT) -- skip the more
@@ -3164,7 +3167,8 @@ def _prepare_snapshot_cached(df: pd.DataFrame, bench_df: Optional[pd.DataFrame],
 
     symbol_u = symbol.upper().strip()
     as_of_date = pd.Timestamp(df.index[-1]).strftime("%Y-%m-%d")
-    if tf in ("1h", "2h", "4h"):
+    from ..services import scan_prices
+    if tf in ("1h", "2h", "4h") or scan_prices.active():
         # The old date-only key served the first snapshot all day. Include
         # actual bar identity, length and last-bar revisions, plus benchmark.
         import hashlib
@@ -7526,14 +7530,24 @@ def _expand_scan_nodes(node: Node, stack: Tuple[str, ...]) -> Node:
 
 
 def _scan_timeframe_snapshot(symbol, benchmark, tf, pattern_tf=None, bar_offset=0, cache_only_intraday=False):
-    if tf == pattern_tf and tf in ("1d", "1w"):
+    from ..services import scan_prices
+    if scan_prices.active():
+        from ..services.market_data_access import history
+        def refreshed(sym):
+            if tf=="1d" and pattern_tf is None:
+                return scan_prices.query_daily(sym,history(sym,"1d"))
+            if tf in ("1d","1w","1h","2h","4h"):
+                return history(sym,tf)
+            return _resample_ohlcv(history(sym,"1d"),"3ME" if tf=="3m" else "ME")
+        df = refreshed(symbol)
+    elif tf == pattern_tf and tf in ("1d", "1w"):
         daily = _price_cache_daily_history(symbol)
         df = _resample_ohlcv(daily, "W-FRI") if tf == "1w" and daily is not None else daily
     else:
         df = _history(symbol, tf, cache_only_intraday=cache_only_intraday)
     if df is None or len(df) < 25:
         raise ValueError(f"insufficient {tf} history")
-    bench_df = _history(benchmark, tf, cache_only_intraday=cache_only_intraday)
+    bench_df = refreshed(benchmark) if scan_prices.active() else _history(benchmark, tf, cache_only_intraday=cache_only_intraday)
     if bench_df is None or len(bench_df) < 25:
         bench_df = None
     # Bar-count alone doesn't catch STALE data -- a symbol can have
@@ -11681,6 +11695,9 @@ def api_run():
     if not _scan_admission.acquire(blocking=False):
         return jsonify(error="Scanner Builder already running; wait for the current scan"), 429
     try:
+        if (request.get_json(force=True) or {}).get("refresh_prices_and_indicators") is True:
+            from ..services import scan_prices
+            return scan_prices.scoped(_api_run_impl)()
         return _api_run_impl()
     finally:
         _scan_admission.release()
@@ -11791,7 +11808,10 @@ def _api_run_impl():
     _universe_size = len(symbols)
     _rank_periods = set(_collect_function_periods(root, {"rsrank", "rs_rank"})) | _collect_rsrank_periods_for_nodes([c.get("node") for c in parsed_columns if c.get("node") is not None])
     _adaptive_enabled = str(payload.get("optimizer", "adaptive")).lower() != "legacy"
-    _staged = bool(_adaptive_enabled and not pattern_tf and not _rank_periods and _price_only_filter(root))
+    # Explicit refresh prepares every query and output timeframe once in
+    # _symbol_ctx before evaluation. Avoid a second standalone builder pass.
+    refresh_requested = payload.get("refresh_prices_and_indicators") is True
+    _staged = bool(not refresh_requested and _adaptive_enabled and not pattern_tf and not _rank_periods and _price_only_filter(root))
     _scope = hashlib.sha256(json.dumps([optimizer_version, query_text, benchmark, sorted(symbols), req_tfs, pattern_tf, bar_offset, _scanner_history_source_mode(), _staged], default=str).encode()).hexdigest()
     _plan = AdaptivePlan(_adaptive_group, _node_to_text, _required_timeframes, _adaptive_cost, load_stats(DB_PATH, _scope)) if _adaptive_enabled else None
 
@@ -11818,6 +11838,24 @@ def _api_run_impl():
                                  "stats_saved": bool(_plan and save_stats(DB_PATH, _scope, _plan))},
                              "note": f"0 of {_before_prefilter} symbols passed the snapshot-free "
                                      f"pre-filter conditions -- no price history was loaded."})
+
+    refresh = None
+    unavailable = []
+    if refresh_requested:
+        from ..services import scan_prices
+        started = time.monotonic()
+        try:
+            fresh = set(scan_prices.prepare([*symbols,benchmark],budget=max(1,scan_deadline*.6)))
+        except Exception as exc:
+            profiling.request_scope_end()
+            return jsonify(error=f"Price refresh failed ({type(exc).__name__})"),503
+        refresh = scan_prices.summary()
+        unavailable = [sym for sym in symbols if sym.upper() not in fresh]
+        symbols = [sym for sym in symbols if sym.upper() in fresh]
+        if benchmark not in fresh or not symbols:
+            profiling.request_scope_end()
+            return jsonify(error="Fresh benchmark or watchlist prices unavailable. Query stopped.",refresh=refresh),503
+        scan_deadline = max(1,scan_deadline-int(time.monotonic()-started))
 
     _scan_backfills = _ScanBackfills()
 
@@ -11848,7 +11886,14 @@ def _api_run_impl():
     try:
         ex = get_executor()
         from ..services.task_executor import rolling_as_completed
+        from contextvars import copy_context
+        from ..services import scan_prices
+        price_context = copy_context() if scan_prices.active() else None
         def scan_one(sym):
+            if price_context is not None:
+                return price_context.copy().run(evaluate_one,sym)
+            return evaluate_one(sym)
+        def evaluate_one(sym):
             if _staged:
                 return _with_scan_backfills(_scan_backfills, _scan_symbol_adaptive, sym, root, benchmark, req_tfs, _plan)
             return _with_scan_backfills(_scan_backfills, _scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow)
@@ -11866,6 +11911,9 @@ def _api_run_impl():
     finally:
         unified_scheduler.scan_finished()
 
+    if refresh is not None:
+        refresh["ready"] = len(snapshots)
+        errors.extend({"symbol":s,"error":"Fresh prices unavailable"} for s in unavailable)
     rs_vals = [r.get("relative_strength") for r in snapshots if r.get("relative_strength") is not None]
     rs_sorted = sorted(rs_vals)
     n = len(rs_sorted)
@@ -12029,6 +12077,7 @@ def _api_run_impl():
         "result_template_id": result_template_id,
         "summary": summary,
         "backfill_queued": backfill_queued,
+        "refresh": refresh,
         "query_debug": query_debug,
         "optimizer_profile": _optimizer_profile,
         "errors": errors[:50],

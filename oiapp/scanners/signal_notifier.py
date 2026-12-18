@@ -40,6 +40,7 @@ from flask import Blueprint, jsonify, render_template, request
 
 signal_notifier_bp = Blueprint("signal_notifier", __name__, url_prefix="/signal-notifier")
 
+from ..services import scan_prices
 from ..config import DB_PATH as _OIAPP_DB_PATH  # centralized DB location
 DB_PATH = _OIAPP_DB_PATH
 MAX_WORKERS = 6
@@ -573,6 +574,7 @@ def _format_message(symbol: str, bucket: str, opp: Dict, source_label: str = "")
 
 # ── source 1: Trade Opportunity Scanner (options PS/CS/IC) ──────────────
 
+@scan_prices.scoped
 def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: bool,
                         source_id: Optional[int] = None, source_label: str = "Trade Opportunity Scanner") -> Dict[str, Any]:
     from .trade_opportunity_scanner import _watchlist_symbols, _scan_one, _batch_fetch_histories, DTE_MIN, DTE_MAX, MIN_EARN_DAYS
@@ -582,21 +584,22 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
     if not symbols:
         return {"ok": False, "error": "No symbols found for watchlist", "watchlist_id": watchlist_id}
 
+    fresh = set(scan_prices.prepare([*symbols,"SPY"]))
+    symbols = [s for s in symbols if s.upper() in fresh]
+    if not symbols or "SPY" not in fresh:
+        return {"ok":False,"error":"Fresh watchlist or SPY prices unavailable"}
     histories = _batch_fetch_histories(symbols, period="1y")
 
     results: List[Dict] = []
     from ..services.task_executor import get_background_executor
     ex = get_background_executor()
-    futs = {
-        ex.submit(_scan_one, sym, DTE_MIN, DTE_MAX, MIN_EARN_DAYS, min_score,
-                  prefetched_df=histories.get(sym.upper())): sym
-        for sym in symbols
-    }
-    for fut in as_completed(futs):
+    def check(sym):
+        return _scan_one(sym,DTE_MIN,DTE_MAX,MIN_EARN_DAYS,min_score,prefetched_df=histories.get(sym.upper()))
+    for fut,sym in scan_prices.workers(ex,symbols,check):
         try:
             r = fut.result()
         except Exception as e:
-            r = {"symbol": futs[fut], "filtered": True, "filter_reason": f"Error: {e}"}
+            r = {"symbol": sym, "filtered": True, "filter_reason": f"Error: {e}"}
         if r and not r.get("filtered"):
             results.append(r)
 
@@ -680,6 +683,7 @@ def _format_swing_message(symbol: str, r: Dict[str, Any], source_label: str = ""
     return "\n".join(lines)
 
 
+@scan_prices.scoped
 def _run_swing_positioning_scanner(*, watchlist_id: Optional[str], min_confidence: int,
                                     min_total_oi: int = None, min_avg_daily_volume: float = None,
                                     dry_run: bool, source_id: Optional[int] = None,
@@ -692,6 +696,12 @@ def _run_swing_positioning_scanner(*, watchlist_id: Optional[str], min_confidenc
     if watchlist_id and not symbols:
         return {"ok": False, "error": "No symbols found for watchlist", "watchlist_id": watchlist_id}
 
+    if symbols is None:
+        from .watchlist_manager import get_symbols_for_options_oi
+        symbols = get_symbols_for_options_oi()
+    symbols = scan_prices.prepare(symbols[:200])
+    if not symbols:
+        return {"ok":False,"error":"No fresh swing prices available"}
     scan = scan_watchlist(
         symbols=symbols, min_confidence=min_confidence,
         min_total_oi=min_total_oi if min_total_oi is not None else DEFAULT_MIN_TOTAL_OI,
@@ -855,6 +865,7 @@ def _mark_combined_alert_sent(source_id: int) -> None:
     pass  # the COMBINED-bucket row(s) _log_alert already writes ARE the record _combined_alert_already_sent_today checks -- nothing extra to persist
 
 
+@scan_prices.scoped
 def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmark: str,
                         dry_run: bool, source_id: Optional[int], source_kind: str, source_label: str,
                         min_conviction_score: int = 0, direction_tags: Optional[List[str]] = None,
@@ -886,12 +897,17 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
         return {"ok": False, "error": "No symbols found for the selected watchlist"}
 
     req_tfs = _required_timeframes(root)
+    benchmark = (benchmark or "SPY").upper()
+    fresh = set(scan_prices.prepare([*symbols,benchmark,"SPY"]))
+    symbols = [s for s in symbols if s.upper() in fresh]
+    if not symbols or benchmark not in fresh:
+        return {"ok":False,"error":"Fresh watchlist or benchmark prices unavailable"}
     passed: List[Dict[str, Any]] = []
     from ..services.task_executor import get_background_executor
     ex = get_background_executor()
-    futs = {ex.submit(_scan_symbol, sym, root, benchmark, req_tfs): sym for sym in symbols}
-    for fut in as_completed(futs):
-        sym = futs[fut]
+    def check(sym):
+        return _scan_symbol(sym,root,benchmark,req_tfs)
+    for fut,sym in scan_prices.workers(ex,symbols,check):
         try:
             ctx, err = fut.result()
         except Exception as e:
@@ -909,7 +925,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
                 reasons = []
             passed.append({
                 "symbol": sym,
-                "price": ctx.get("close") or ctx.get("spot") or ctx.get("price"),
+                "price": scan_prices.quote(sym)["price"],
                     "pros": reasons,
                     "_ctx": ctx,  # only used by the combine_alerts path below to evaluate score_expr without re-scanning; never serialized/logged
                 })
@@ -1197,11 +1213,20 @@ def _mark_source_run(source_id: int, count: int, error: Optional[str]) -> None:
         con.close()
 
 
+@scan_prices.scoped
 def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = False) -> Dict[str, Any]:
     kind = source.get("kind")
     label = source.get("label") or kind
     sid = source.get("id")
     try:
+        if kind in ("price_patterns","impulse_cisd"):
+            with closing(_conn()) as db:
+                names = [r[0] for r in db.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=?", (int(source["watchlist_id"]),))]
+            if not names or (kind=="impulse_cisd" and len(names)>300):
+                raise ValueError("Invalid watchlist for this scanner")
+            fresh = set(scan_prices.prepare(names+(["SPY"] if kind=="price_patterns" else [])))
+            if not any(s.upper() in fresh for s in names) or (kind=="price_patterns" and "SPY" not in fresh):
+                raise ValueError("Fresh price data unavailable")
         if kind == "trade_scanner":
             result = _run_trade_scanner(
                 watchlist_id=source.get("watchlist_id") or None,
@@ -2010,7 +2035,7 @@ def _run_mrt_source(source, dry_run):
             else:
                 print(f"[signal_notifier] {mode} {symbol}: Telegram delivery failed or unavailable; not saved as sent alert")
         sent.append({"symbol":symbol,"message":msg,"telegram_ok":ok})
-    return {"ok":True,"sent":sum(a["telegram_ok"] for a in sent),"candidates":len(sent),"delivery_failed":0 if dry_run else sum(not a["telegram_ok"] for a in sent),"preview":dry_run,"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
+    return {"ok":True,"sent":sum(a["telegram_ok"] for a in sent),"candidates":len(sent),"delivery_failed":0 if dry_run else sum(not a["telegram_ok"] for a in sent),"preview":dry_run,"prices":data.get("prices"),"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
 
 
 def _run_pattern_source(source, dry_run):

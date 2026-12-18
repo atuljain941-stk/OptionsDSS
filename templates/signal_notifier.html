@@ -364,7 +364,7 @@
         <div class="sn-kind-tab active" data-kind="trade_scanner">Trade Opportunity Scanner</div>
         <div class="sn-kind-tab" data-kind="dashboard_tile">Scanner Dashboard Tile</div>
         <div class="sn-kind-tab" data-kind="scanner_query">Scanner Query</div>
-        <div class="sn-kind-tab" data-kind="swing_positioning">Swing Positioning Scanner</div><div class="sn-kind-tab" data-kind="mrt_scanner">MRT Scanner</div><div class="sn-kind-tab" data-kind="impulse_cisd">Impulse &amp; CISD</div><div class="sn-kind-tab" data-kind="price_patterns">Price Action Patterns</div><div class="sn-kind-tab" data-kind="momentum_ui">Momentum Scanner</div>
+        <div class="sn-kind-tab" data-kind="swing_positioning">Swing Positioning Scanner</div><div class="sn-kind-tab" data-kind="mrt_scanner">Level Trades</div><div class="sn-kind-tab" data-kind="impulse_cisd">Impulse &amp; CISD</div><div class="sn-kind-tab" data-kind="price_patterns">Price Action Patterns</div>
       </div>
 
       <div class="sn-field">
@@ -507,7 +507,14 @@
         <div class="sn-legend">Reads stock volume vs price over the last ~2 weeks (Wyckoff effort-vs-result: heavy volume with little price movement is absorption or distribution) crossed against options walls at a 20-45 DTE swing horizon. Only alerts when the stock-side and options-side signals agree — either alone is a hypothesis, not a high-probability setup. One alert per symbol per day, same rule as Trade Opportunity Scanner. No defined entry/stop/POP-RR the way a trade alert has — this is a positioning read, not a specific trade.</div>
       </div>
 
-      <div id="sn-kind-mrt_scanner" class="sn-kind-panel" style="display:none"><label>Watchlist<select id="sn-mrt_scanner-watchlist" class="sn-select"></select></label><label>Scanner configuration (JSON)<textarea id="sn-mrt_scanner-config" class="sn-input" rows="12" style="width:100%"></textarea></label><p>Manual tests are previews only. Scheduled alerts are saved only after delivery. For graphical configuration use <a href="/mrt-scanner/" target="_blank">scanner page</a>.</p></div><div id="sn-kind-momentum_ui" class="sn-kind-panel" style="display:none"><label>Watchlist<select id="sn-momentum_ui-watchlist" class="sn-select"></select></label><label>Scanner configuration (JSON)<textarea id="sn-momentum_ui-config" class="sn-input" rows="12" style="width:100%"></textarea></label><p>Manual tests are previews only. Scheduled alerts are saved only after delivery. For graphical configuration use <a href="/mrt-scanner/momentum" target="_blank">scanner page</a>.</p></div><div id="sn-kind-impulse_cisd" class="sn-kind-panel" style="display:none"><label>Watchlist<select id="sn-cisd-watchlist" class="sn-select"></select></label><label>Scanner configuration (JSON)<textarea id="sn-cisd-config" class="sn-input" rows="10" style="width:100%"></textarea></label><p>Completed daily/weekly impulses, H1/H4 CISD. Optional volume. Manual tests preview only. <a href="/impulse-cisd/" target="_blank">Open scanner</a>.</p></div><div id="sn-kind-price_patterns" class="sn-kind-panel" style="display:none"><label>Watchlist<select id="sn-pattern-watchlist" class="sn-select"></select></label><label>Timeframe<select id="sn-pattern-tf" class="sn-select"></select></label><label>Candle offset (0=current, 1=previous, 2=two bars ago)<input id="sn-pattern-offset" type="number" min="0" max="100" value="1"></label><p>Select patterns (multiple allowed)</p><div id="sn-pattern-choices" style="max-height:240px;overflow:auto"></div></div><div class="sn-footer-actions">
+      <div id="sn-kind-mrt_scanner" class="sn-kind-panel" style="display:none"><label>Watchlist<select id="sn-mrt_scanner-watchlist" class="sn-select"></select></label>
+<label>Mode<select id="sn-level-mode" class="sn-select"><option value="both">Both</option><option value="mrt">Mean reversion</option><option value="momentum">Trend continuation</option></select></label>
+<label>Setup timeframe<select id="sn-level-tf" class="sn-select"><option>1h</option><option>2h</option><option>4h</option><option>1d</option></select></label>
+<label>Entry timeframe<select id="sn-level-entry" class="sn-select"><option>1h</option><option>2h</option><option>4h</option><option>1d</option></select></label>
+<label><input type="checkbox" id="sn-level-live"> Require live spread and flow validation (top five)</label>
+<p>Schedules use Eastern time on NYSE sessions. Prices are reused for up to two hours during the session. Signals use completed candles. Run preview sends no Telegram messages.</p>
+<details><summary>Advanced scanner filters</summary><textarea id="sn-mrt_scanner-config" class="sn-input" rows="12" style="width:100%"></textarea></details>
+<a href="/mrt-scanner/" target="_blank" rel="noopener">Open Level Trades</a></div><div id="sn-kind-impulse_cisd" class="sn-kind-panel" style="display:none"><label>Watchlist<select id="sn-cisd-watchlist" class="sn-select"></select></label><label>Scanner configuration (JSON)<textarea id="sn-cisd-config" class="sn-input" rows="10" style="width:100%"></textarea></label><p>Completed daily/weekly impulses, H1/H4 CISD. Optional volume. Manual tests preview only. <a href="/impulse-cisd/" target="_blank">Open scanner</a>.</p></div><div id="sn-kind-price_patterns" class="sn-kind-panel" style="display:none"><label>Watchlist<select id="sn-pattern-watchlist" class="sn-select"></select></label><label>Timeframe<select id="sn-pattern-tf" class="sn-select"></select></label><label>Candle offset (0=current, 1=previous, 2=two bars ago)<input id="sn-pattern-offset" type="number" min="0" max="100" value="1"></label><p>Select patterns (multiple allowed)</p><div id="sn-pattern-choices" style="max-height:240px;overflow:auto"></div></div><div class="sn-footer-actions">
         <button class="sn-btn" id="sn-modal-cancel">Cancel</button>
         <button class="sn-btn good" id="sn-modal-save">Save source</button>
       </div>
@@ -531,7 +538,7 @@
     </div>
   </div>
 
-  <script src="/static/signal_notifier.js?v=20261216-cisd"></script>
+  <script src="/static/signal_notifier.js?v=20261218-level-prices"></script>
   <script src="/static/panel_tools.js"></script>
 </body>
 </html>

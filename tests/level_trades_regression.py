@@ -110,7 +110,7 @@ class TestLevels(unittest.TestCase):
         for mode,count in [("mrt",1),("momentum",1),("both",2)]:
             req=MagicMock()
             req.get_json.return_value=dict(watchlist=1,mode=mode,tf="4h",entry_tf="1h")
-            with patch.object(scan,"request",req),patch.object(scan,"jsonify",side_effect=lambda **x:x), \
+            with patch.object(scan.scan_prices,"prepare",return_value=["SPY"]),patch.object(scan.scan_prices,"quote",return_value={"price":100.3}),patch.object(scan,"request",req),patch.object(scan,"jsonify",side_effect=lambda **x:x), \
                  patch.object(scan,"datetime") as dt,patch.object(lt,"session_days",return_value=DAYS), \
                  patch.object(scan,"history",return_value=f) as hist,patch.object(scan,"analyze"), \
                  patch.object(scan,"near_zones",return_value=[ZONE]),patch.object(scan,"technical",return_value=dict(common,stretch_evidence={"rsi":"bullish"})), \

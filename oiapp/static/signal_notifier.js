@@ -222,10 +222,10 @@ function renderSources() {
           <input type="checkbox" class="sn-select-cb" data-id="${s.id}" ${state.selectedSourceIds.has(s.id) ? 'checked' : ''} title="Select for bulk enable/disable" />
           <label class="sn-switch"><input type="checkbox" data-action="toggle" data-id="${s.id}" ${s.enabled ? 'checked' : ''}><span class="sn-slider"></span></label>
           ${esc(s.label)}
-          <span class="sn-kind-tag">${esc((s.kind==='mrt_scanner' ? (s.query_text||'').includes('"momentum"')?'Momentum Scanner':'MRT Scanner' : KIND_LABELS[s.kind]) || s.kind)}</span>
+          <span class="sn-kind-tag">${esc((s.kind==='mrt_scanner' ? levelLabel(s) : KIND_LABELS[s.kind]) || s.kind)}</span>
         </div>
         <div class="sn-source-actions">
-          <button class="sn-btn sm" data-action="dry-run" data-id="${s.id}">🧪 Test</button>
+          <button class="sn-btn sm" data-action="dry-run" data-id="${s.id}">${s.kind==='mrt_scanner'?'Run preview':'🧪 Test'}</button>
           <button class="sn-btn sm" data-action="edit" data-id="${s.id}">✎ Edit</button>
           <button class="sn-btn sm bad" data-action="delete" data-id="${s.id}">🗑</button>
         </div>
@@ -398,9 +398,21 @@ function closeAlertDetail() {
   $('sn-detail-backdrop').style.display = 'none';
 }
 
+function levelLabel(s) {
+  try {
+    const c=JSON.parse(s.query_text||'{}');
+    return 'Level Trades · '+({both:'Both',mrt:'MRT',momentum:'Trend'}[c.mode||'mrt'])+' · '+(c.tf||'1d')+' → '+(c.entry_tf||'1h')+(c.level_schedule?' ET':'');
+  } catch { return 'Level Trades'; }
+}
 function setKindPanel(kind) {
+  if(kind==='mrt_scanner' && !state.editingSourceId){
+    $('sn-f-schedule-kind').value='time';
+    if(!state.sourceFormScheduleTimes.length)state.sourceFormScheduleTimes=['10:30'];
+    renderSourceScheduleTimes();
+    updateSourceScheduleModeVisibility();
+  }
   state.editingKind = kind;
-  if (!state.editingSourceId && ['mrt_scanner','momentum_ui','impulse_cisd'].includes(kind)) $('sn-f-enabled').checked=false;
+  if (!state.editingSourceId && ['mrt_scanner','impulse_cisd'].includes(kind)) $('sn-f-enabled').checked=false;
   document.querySelectorAll('.sn-kind-tab').forEach(el => el.classList.toggle('active', el.dataset.kind === kind));
   document.querySelectorAll('.sn-kind-panel').forEach(el => { el.style.display = el.id === `sn-kind-${kind}` ? '' : 'none'; });
 }
@@ -471,12 +483,14 @@ function openSourceModal(source = null) {
   $('sn-cisd-config').value=JSON.stringify(cisd,null,2);
   let cfg={};
   if(source?.kind==='mrt_scanner'){try{cfg=JSON.parse(source.query_text||'{}')}catch(e){showModalError('Invalid saved scanner configuration');}}
-  for(const k of ['mrt_scanner','momentum_ui']){
-    $('sn-'+k+'-watchlist').innerHTML=watchlistOptionsHtml(source?.watchlist_id||'');
-    const defaults={min_total_oi:5000,target_dte:30,sr_proximity:.5,exclude_earnings:1,earnings_days:30,pop:65,rr:1,min_score:65,rsi:k==='momentum_ui'?10:20,gap:k==='momentum_ui'?.75:1.5,stretch:1.5,stretch_filters:['rsi','close','gap'],stretch_logic:'any',setups:['breakout','retest','trend','gap','candle'],trend_indicators:['rsi','gap','pullback']};
-    $('sn-'+k+'-config').value=JSON.stringify({...defaults,...cfg,mode:k==='momentum_ui'?'momentum':'mrt'},null,2);
-  }
-  const kind = source?.kind==='mrt_scanner'&&cfg.mode==='momentum'?'momentum_ui':source?.kind || 'trade_scanner';
+  $('sn-mrt_scanner-watchlist').innerHTML=watchlistOptionsHtml(source?.watchlist_id||'');
+  const {mode,tf,entry_tf,validate_live,watchlist,level_schedule,...filters}=cfg;
+  $('sn-level-mode').value=mode||(source?.kind==='mrt_scanner'?'mrt':'both');
+  $('sn-level-tf').value=tf||'1d';
+  $('sn-level-entry').value=entry_tf||'1h';
+  $('sn-level-live').checked=!!validate_live;
+  $('sn-mrt_scanner-config').value=JSON.stringify({stretch_logic:'any',setups:['breakout','retest','trend','gap','candle'],...filters},null,2);
+  const kind=source?.kind||'trade_scanner';
   setKindPanel(kind);
   $('sn-modal-backdrop').style.display = 'flex';
 }
@@ -548,13 +562,17 @@ function buildSourcePayload() {
     payload.query_text=JSON.stringify({patterns,timeframe,bar_offset});
     if(!payload.label)payload.label='Price Action Patterns';
   }
-  if(['mrt_scanner','momentum_ui'].includes(kind)){
-    const cfg=JSON.parse($('sn-'+kind+'-config').value);
-    payload.kind='mrt_scanner';
-    payload.watchlist_id=$('sn-'+kind+'-watchlist').value;
+  if(kind==='mrt_scanner'){
+    payload.watchlist_id=$('sn-mrt_scanner-watchlist').value;
     if(!payload.watchlist_id)throw Error('Select a watchlist');
-    payload.query_text=JSON.stringify({...cfg,mode:kind==='momentum_ui'?'momentum':'mrt',watchlist:payload.watchlist_id,validate_live:false});
-    if(!payload.label)payload.label=kind==='momentum_ui'?'Momentum Scanner':'MRT Scanner';
+    const cfg=JSON.parse($('sn-mrt_scanner-config').value);
+    const mode=$('sn-level-mode').value,tf=$('sn-level-tf').value,entry_tf=$('sn-level-entry').value;
+    if(!mode||!tf||!entry_tf)throw Error('Select mode and timeframes');
+    if(payload.schedule_kind==='time'&&!payload.schedule_times.length)throw Error('Add an Eastern run time');
+    if(mode!=='mrt'&&!cfg.setups?.length)cfg.setups=['trend','breakout','retest'];
+    if(mode!=='momentum'&&!cfg.stretch_filters?.length)cfg.stretch_filters=['rsi','close','gap'];
+    payload.query_text=JSON.stringify({...cfg,mode,tf,entry_tf,watchlist:payload.watchlist_id,level_schedule:true,validate_live:$('sn-level-live').checked});
+    if(!payload.label)payload.label='Level Trades';
   }
   return payload;
 }
@@ -782,10 +800,14 @@ function bindEvents() {
       btn.textContent = '…';
       try {
         const result = await api(`/signal-notifier/sources/${id}/run`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dry_run: true }),
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dry_run: true }), timeoutMs:Math.max(_globalApiTimeoutMs,200000),
         });
         if (result.ok) {
-          alert(`Dry run: ${result.candidates} candidate(s), ${result.sent} would be sent (${result.skipped_duplicate} already alerted today).`);
+          const prices=result.prices;
+          const info=prices?'\n'+prices.cached+' reused · '+prices.refreshed+' refreshed · '+prices.unavailable+' unavailable':'';
+          if(result.preview){
+            alert('Preview · '+result.candidates+' candidates · no Telegram sent'+info+'\n'+(result.alerts||[]).map(a=>a.message).join('\n\n'));
+          }else alert(`Dry run: ${result.candidates} candidate(s), ${result.sent} would be sent (${result.skipped_duplicate||0} already alerted today).${info}`);
         } else {
           alert(`Dry run failed: ${result.error || 'unknown error'}`);
         }

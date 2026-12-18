@@ -1320,6 +1320,9 @@ def _scan_one(symbol: str, dte_min: int, dte_max: int, min_earn_days: int, min_s
         ta = _get_ta(symbol, prefetched_df=prefetched_df)
         if not ta:
             return None
+        from ..services import scan_prices
+        if scan_prices.active():
+            ta = dict(ta,price=scan_prices.quote(symbol)["price"])
         spot = _safe(ta.get("price"))
         if not spot or spot <= 0:
             return None

@@ -93,7 +93,8 @@ def _normalize_history_schema(df):
 def _classify_effort_vs_result(symbol: str) -> Dict[str, Any]:
     from .scanner_builder import _price_cache_daily_history
 
-    df = _price_cache_daily_history(symbol)
+    from ..services import scan_prices
+    df = scan_prices.merge(symbol,_price_cache_daily_history(symbol),False)
     if df is None or len(df) < VOLUME_LOOKBACK_DAYS + EFFORT_LOOKBACK_DAYS:
         return {"ok": False, "error": f"Not enough stored daily history for {symbol} "
                                        f"(need {VOLUME_LOOKBACK_DAYS + EFFORT_LOOKBACK_DAYS}+ days)."}
@@ -200,7 +201,8 @@ def analyze_swing_positioning(symbol: str, min_total_oi: int = DEFAULT_MIN_TOTAL
     from ..services.market import get_spot
 
     symbol = symbol.upper().strip()
-    spot = get_spot(symbol)
+    from ..services import scan_prices
+    spot = scan_prices.quote(symbol)["price"] if scan_prices.active() else get_spot(symbol)
     if not spot:
         return {"ok": False, "symbol": symbol, "error": f"No spot price available for {symbol}."}
 
