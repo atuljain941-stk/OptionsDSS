@@ -12,6 +12,14 @@ from .yf_session import yf
 
 _seed_lock = Lock()
 _seed = {}
+_quarters = {}
+
+
+def prior_quarters(day,symbol):
+    with _seed_lock:
+        return _quarters.get((day,symbol))
+
+
 _retry = 0
 
 
@@ -55,6 +63,7 @@ def seeds(symbols,day,previous):
     with _seed_lock:
         if day not in _seed:
             _seed.clear()
+            _quarters.clear()
             _seed[day]={}
             _retry=0
         cache=_seed[day]
@@ -63,10 +72,11 @@ def seeds(symbols,day,previous):
             _retry=monotonic()+300
             try:
                 cal=schedule_for(int(day[:4])-1,day)
-                batch=yf.download(missing,interval="15m",period="1mo",group_by="ticker",threads=3,
+                batch=yf.download(missing,interval="15m",period="60d",group_by="ticker",threads=3,
                                   prepost=True,auto_adjust=False,progress=False,ignore_tz=False,timeout=7)
                 for sym in missing:
                     try:
+                        _quarters[day,sym]=batch[sym].dropna(subset=["Close"])
                         cache[sym]=seed(batch[sym],day,previous,cal)
                     except (KeyError,ValueError,TypeError,IndexError,AttributeError):
                         continue

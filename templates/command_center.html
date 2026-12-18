@@ -54,6 +54,10 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 #billboard{white-space:nowrap;overflow:auto;scrollbar-width:thin;color:#c9d8ec;font-size:12px}
 @media(min-width:1151px){html,body{overflow:auto}main,body.embedded main{min-height:740px;grid-template-rows:auto auto auto auto minmax(330px,1fr)}.stack:nth-child(2){grid-template-rows:1.1fr 1fr}.stack:nth-child(3){grid-template-rows:minmax(0,1fr)}}
 @media(max-width:760px){ #etfGrid{grid-template-columns:1fr}#execution{margin:12px 0}}
+.etfRsi{display:grid;grid-template-columns:auto repeat(5,minmax(0,1fr));gap:4px;align-items:center;text-align:center;border-top:1px solid var(--line);padding-top:7px;margin-top:8px;font-size:12px}
+.etfRsi strong{font-size:11px;font-weight:600;color:var(--muted)}
+.etfRsi small{margin-bottom:3px}.etfRsi .stretch{font-weight:800;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:460px){.etfRsi{grid-template-columns:repeat(5,1fr)}.etfRsi strong{grid-column:1/-1;text-align:left}}
 </style></head><body{% if request.args.get("embedded") == "1" %} class="embedded"{% endif %}><main><header><div><small>OPTIONSDSS / MARKET INTELLIGENCE</small><h1>Trading Command Center</h1><p class="muted">Market context · Rotation · Catalysts · Focus list</p></div><div class="toolbar"><a href="/" target="_blank" rel="noopener">Main app ↗</a><select id="watchlist" aria-label="Watchlist"></select><button id="quote-refresh">Refresh prices</button><button id="refresh">Refresh saved data</button></div></header>
 <div id="status" role="status" class="muted">Loading saved snapshots…</div><div><small id="quote-status" class="muted">Yahoo Finance · loading prices…</small><section id="market" class="market"></section></div>
 <section id="execution" aria-label="ETF &amp; futures execution">
@@ -86,6 +90,7 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 <div id="replayEvents"></div></dialog>
 <dialog id="etfConfig" class="etfDialog"><button style="float:right" onclick="this.closest('dialog').close()">Close</button>
 <h2>Execution symbols</h2>
+<p>RSIDiff90 uses completed NYSE candles and shows RSI14 minus its 90-bar EMA. Hover for the candle close. Underlined readings exceed ±20. A dash means no confirmed reading.</p>
 <p>Choose up to three US stocks, ETFs or index futures. Leave unused slots blank.</p>
 <div style="display:flex;flex-wrap:wrap;gap:8px">
 <input id="slot0" aria-label="Symbol 1" placeholder="SPY" size="9" maxlength="8" list="executionChoices">
@@ -285,6 +290,7 @@ function drawEtfs(){
  for(const symbol of etfData?.symbols||['SPY','QQQ','IWM']){
   const saved=etfPlan.find(x=>x.ticker===symbol),levels=saved?.levels||{}
   let r=etfData?.rows.find(x=>x.symbol===symbol)||{state:'Waiting',reason:'Awaiting monitor'}
+  const readings=r.rsidiff90||{}
   if(r.expires&&clock>=r.expires)r=r.trade?{state:'Tracking',reason:'Entry expired · no chase',tracking:r.tracking}:{state:'Waiting',reason:'Awaiting next bar'}
   const card=node('article',null,'etfCard'),top=node('div',null,'etfTop')
   card.dataset.state=r.state
@@ -305,9 +311,19 @@ function drawEtfs(){
     [['Prior low',levels.prior_day_low],['Gamma flip',levels.gex_flip],['Prior high',levels.prior_day_high]]
   for(const [k,v] of fields){const field=node('span');field.append(node('small',k),node('span',fmt(v)));risk.append(field)}
   card.append(risk)
+  const strip=node('div',null,'etfRsi')
+  strip.append(node('strong','RSIDiff90'))
+  for(const tf of ['2m','15m','1h','2h','4h']){
+   const point=readings[tf],value=point?.value,cell=node('span')
+   const shown=value==null?'—':(value>0?'+':'')+fmt(value)
+   cell.append(node('small',tf),node('span',shown,(value==null?'muted':color(value))+(Math.abs(value)>20?' stretch':'')))
+   cell.title=point?.bar?'Closed '+point.bar.slice(0,16).replace('T',' ')+' ET':'Awaiting complete history or fresh candles'
+   strip.append(cell)
+  }
+  card.append(strip)
   const line=t?(trade?.future?'Futures points':trade?'Est. T2 '+pct(trade.estimate)+' · no chase':('Original entry '+fmt(t.spot)+' · '+t.option)):
     r.zones?'PM '+fmt(r.zones.pml)+' – '+fmt(r.zones.pmh)+' · 15m EMA13 '+fmt(r.emas[0]):
-    r.daily?'W '+trend(r.weekly)+'   D '+trend(r.daily)+'   1h '+trend(r.hour)+'   15m '+trend(r.quarter)+'   ·   4h RSI diff '+fmt(r.rsi,1):
+    r.daily?'W '+trend(r.weekly)+'   D '+trend(r.daily)+'   1h '+trend(r.hour)+'   15m '+trend(r.quarter):
     saved?'Saved plan · expected move ±'+fmt(saved.implied_move_pct)+'%':'No current plan'
   card.append(node('small',r.proxy?'Tastytrade · '+r.proxy+' options proxy · '+line:line));grid.append(card)
   const detail=node('article');detail.append(node('b',symbol+' · '+r.state),node('p',r.reason))

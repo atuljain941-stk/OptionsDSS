@@ -37,7 +37,7 @@ async def snapshot(streamer,names,interval,start):
     async with feed.candle_reader(streamer,reverse,interval) as receive:
         try:
             await streamer.subscribe_candle(list(reverse),interval,start,extended_trading_hours=True)
-            for _ in range(40000):
+            for _ in range(65000 if interval=="30m" else 40000):
                 try:
                     event=await asyncio.wait_for(receive(),timeout=.85 if any(data.values()) else 2.5)
                 except asyncio.TimeoutError:
@@ -124,3 +124,15 @@ def load(roots,now,replay=False):
         if not result:
             cache["retry"]=monotonic()+120
         return result
+
+
+def card_history(names,now):
+    """A session warm-up only. Half-hour bars align with the NYSE open."""
+    async def read(session):
+        async with feed._ensure_streamer_creation_lock():
+            streamer=await feed._ensure_streamer_async(session)
+        return await snapshot(streamer,names,"30m",now-timedelta(days=405))
+    try:
+        return feed.run_coro(asyncio.wait_for(read(feed.get_session()),timeout=15),timeout=18)
+    except Exception:
+        return {}

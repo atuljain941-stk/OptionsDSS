@@ -250,9 +250,9 @@ def _live_batch(symbols,now):
             if sym in etfs:
                 two,*rest=result[sym]
                 if period=="5d":
-                    warm[sym]=two.loc[two.index.date<now.date()].tail(250)
+                    warm[sym]=two.loc[two.index.date<now.date()].tail(850)
                 else:
-                    result[sym]=(pd.concat([warm[sym],two.loc[two.index.date==now.date()]]),*rest)
+                    result[sym]=(pd.concat([warm[sym].tail(250),two.loc[two.index.date==now.date()]]),*rest)
         except (KeyError,IndexError,ValueError,TypeError):
             continue
     return result
