@@ -197,16 +197,29 @@ def live(symbols,now):
         return {s:cached[s] for s in symbols if s in cached}
 
 
+_ETF_WARMUP={}
+
 def _live_batch(symbols,now):
     from .yf_session import yf
     # Prior session supplies early hourly/15m structure and the volume baseline.
-    period = "5d" if now.hour*60+now.minute < 632 else "1d"
+    etfs=set(symbols).intersection(("SPY","QQQ","IWM"))
+    if now.date() not in _ETF_WARMUP:
+        _ETF_WARMUP.clear()
+        _ETF_WARMUP[now.date()]={}
+    warm=_ETF_WARMUP[now.date()]
+    period = "5d" if now.hour*60+now.minute < 632 or etfs-warm.keys() else "1d"
     batch = yf.download(sorted(symbols), period=period, interval="1m", group_by="ticker",
                         threads=4, auto_adjust=False, progress=False, prepost=False, timeout=8)
     result = {}
     for sym in symbols:
         try:
             result[sym] = engine.bars(batch[sym],now)
+            if sym in etfs:
+                two,*rest=result[sym]
+                if period=="5d":
+                    warm[sym]=two.loc[two.index.date<now.date()].tail(250)
+                else:
+                    result[sym]=(pd.concat([warm[sym],two]),*rest)
         except (KeyError,IndexError,ValueError,TypeError):
             continue
     return result

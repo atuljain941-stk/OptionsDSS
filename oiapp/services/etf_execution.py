@@ -6,6 +6,7 @@ import sqlite3
 
 import pandas as pd
 
+from . import etf_pullback as pullback
 from . import momentum_radar as radar, radar_engine as engine, alert_outbox, job_registry
 from .delta_flow import ET, number
 from .market_data_access import history
@@ -19,6 +20,7 @@ SYMBOLS = ("SPY","QQQ","IWM")
 def install():
     with radar.db() as c:
         c.executescript("""
+        CREATE TABLE IF NOT EXISTS etf_strategy (id INTEGER PRIMARY KEY, mode TEXT);
         CREATE TABLE IF NOT EXISTS etf_preferences (id INTEGER PRIMARY KEY, telegram INTEGER, revision INTEGER);
         CREATE TABLE IF NOT EXISTS etf_decisions (
             day TEXT, bucket INTEGER, stamp TEXT, body TEXT, PRIMARY KEY(day,bucket));
@@ -37,13 +39,18 @@ def install():
 def preferences(c):
     row = c.execute("SELECT telegram,revision FROM etf_preferences WHERE id=1").fetchone()
     state=job_registry._get_state_row(KEY)
-    return dict(selected=bool(state and state["enabled"]),enabled=bool(job_registry.is_enabled(KEY)),telegram=bool(row and row[0]),revision=row[1] if row else 0)
+    mode=c.execute("SELECT mode FROM etf_strategy WHERE id=1").fetchone()
+    return dict(mode=mode[0] if mode else "classic",selected=bool(state and state["enabled"]),enabled=bool(job_registry.is_enabled(KEY)),telegram=bool(row and row[0]),revision=row[1] if row else 0)
 
 
 def configure(body):
     if not isinstance(body,dict) or any(type(body.get(k)) is not bool for k in ("enabled","telegram")):
         raise ValueError("Choose monitoring and Telegram settings")
+    if body.get("mode","classic") not in ("classic","pullback"):
+        raise ValueError("Invalid ETF strategy")
     with radar.db() as c:
+        if "mode" in body:
+            c.execute("INSERT OR REPLACE INTO etf_strategy VALUES(1,?)",(body["mode"],))
         c.execute("""INSERT INTO etf_preferences VALUES(1,?,1)
                      ON CONFLICT(id) DO UPDATE SET telegram=excluded.telegram,revision=revision+1""",
                   (int(body["telegram"] and body["enabled"]),))
@@ -73,8 +80,10 @@ def view(now):
     return dict(**cfg,rows=rows,alerts=alerts,stamp=row[0] if row else None,now=now.timestamp())
 
 
-def context(sym,previous):
+def context(sym,previous,replay=False):
     daily = history(sym,"1d")
+    if replay and daily is not None:
+        daily=daily.loc[daily.index.strftime("%Y-%m-%d")<=previous]
     if daily is None or len(daily)<60 or str(daily.index[-1].date())!=previous:
         raise ValueError("Prior session history unavailable")
     series,atr = technical_series(daily,"1d")
@@ -91,6 +100,8 @@ def context(sym,previous):
     item = dict(symbol=sym,close=x,levels=list(levels.values()),sources=levels,atr=a,
                 daily=1 if x>series["ema13"].iloc[-1] else -1,
                 weekly=1 if weekly.iloc[-1]>weekly.iloc[-3] else -1,sector=sym,rank=0)
+    if replay:
+        return item
     try:
         four = history(sym,"4h")
     except ValueError:
@@ -203,20 +214,34 @@ def evaluate(now,sessions,close,cfg,prior):
         data = radar.live(set(SYMBOLS),now)
     except Exception:
         data = {}
+    strategy=cfg.get("mode")=="pullback"
+    bases=pullback.seeds(SYMBOLS,*sessions[:2]) if strategy else {}
     rows,plans,requests = {},{},[]
     for sym in SYMBOLS:
         try:
             if sym not in data:
                 raise ValueError("Missing current ETF or SPY bars")
-            track=follow(prior.get(sym,{}),data[sym][0])
+            before=prior.get(sym,{})
+            two,q,_,_=data[sym]
+            if strategy:
+                if sym not in bases:
+                    raise ValueError("Missing premarket range or prior 15m history")
+                frames=pullback.features(two,q,bases[sym])
+                original=before.get("tracking")
+                track=pullback.follow(original,frames[0]) if original and not original.get("done") else None
+            else:
+                track=follow(before,two)
             if track:
-                rows[sym]=dict(state="Review" if track.get("done") else "Tracking",tracking=track,
+                rows[sym]=dict(symbol=sym,state="Review" if track.get("done") else "Tracking",tracking=track,
                                reason=track["status"],price=float(data[sym][0].Close.iloc[-1]))
                 continue
             if "SPY" not in data:
                 raise ValueError("Missing market reference")
             item = context(sym,sessions[1])
-            row,plan = assess(item,data[sym],data["SPY"][3],cfg["minimum"])
+            if strategy:
+                row,plan=pullback.assess(item,frames,data["SPY"][3],cfg["minimum"])
+            else:
+                row,plan=assess(item,data[sym],data["SPY"][3],cfg["minimum"])
             rows[sym]=row
             if not plan:
                 continue
@@ -248,7 +273,10 @@ def evaluate(now,sessions,close,cfg,prior):
                 if stamp>=close or not 0<=(stamp-bar_end).total_seconds()<=60:
                     raise ValueError("Late confirmation")
                 trade=engine.contract(p,tape.get(sym,{}),strikes,expiry,stamp,cfg["minimum"],cfg)
-                rows[sym].update(state="Entry",trade=trade,tracking=tracking(trade,stamp),reason="Confirmed",lag=round((stamp-bar_end).total_seconds(),1),
+                tr=tracking(trade,stamp)
+                if strategy:
+                    tr.update(levels=p["levels"],original_target=trade["target"],zones=rows[sym]["zones"])
+                rows[sym].update(state="Entry",trade=trade,tracking=tr,reason="Confirmed",lag=round((stamp-bar_end).total_seconds(),1),
                                  expires=min(close.timestamp(),stamp.timestamp()+30))
             except (ValueError,KeyError,TypeError) as exc:
                 rows[sym]["reason"]=str(exc)[:96]
@@ -261,8 +289,9 @@ def notice(row,prior):
     sym,state=row["symbol"],row["state"]
     if state in ("Tracking","Review"):
         tr=row["tracking"]
-        if tr["status"]!=prior.get("tracking",{}).get("status"):
-            return "Review-"+tr["status"],f'{sym} PLAN · {tr["status"]} · invalid {tr["stop"]:.2f} · T1 {tr["first"]:.2f} · T2 {tr["target"]:.2f}'
+        old=prior.get("tracking",{})
+        if tr["status"]!=old.get("status") or tr["target"]!=old.get("target"):
+            return "Review-"+tr["status"]+str(tr["target"]),f'{sym} PLAN · {tr["status"]} · invalid {tr.get("trail",tr["stop"]):.2f} · T1 {tr["first"]:.2f} · T2 {tr["target"]:.2f}'
         return None,None
     if state=="Entry":
         return "Entry","ENTRY · "+engine.message(row["trade"])+" | expires "+datetime.fromtimestamp(row["expires"],ET).strftime("%H:%M:%S ET")
@@ -322,6 +351,7 @@ def tick():
             last=c.execute("SELECT body FROM etf_decisions WHERE day=? ORDER BY bucket DESC LIMIT 1",(day,)).fetchone()
             prior=json.loads(last[0]) if last else {}
             policy=radar.settings(c)
+            policy["mode"]=cfg["mode"]
             policy["minimum"]=max(2,policy["minimum"])
         sessions=[str(t.date()) for t in cal.index[-3:][::-1]]
         # A provider may still be finalizing the minute. Retry on the next

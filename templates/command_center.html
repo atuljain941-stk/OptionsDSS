@@ -59,7 +59,7 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 <section id="execution" aria-label="ETF execution">
 <div class="etfHead"><h2>ETF execution</h2><small id="etfStamp">Checking monitor…</small>
 <button data-popup="etfDetail">Plan &amp; levels</button><button data-popup="oiPanel">OI changes</button>
-<button data-popup="etfConfig">Alerts &amp; history</button></div>
+<button data-popup="etfReplay">Replay</button><button data-popup="etfConfig">Alerts &amp; history</button></div>
 <div id="etfGrid"></div><div id="billboard"></div></section>
 <div class="layout"><div class="stack"><section class="panel"><div class="head"><h2>Sector rotation</h2><a href="/?tab=sectors" target="_blank" rel="noopener">Full sectors ↗</a></div><small>5-session return vs SPY · price proxy</small><div id="sectors"></div></section><section class="panel"><div class="head"><h2>Research shortcuts</h2></div><div class="links"><a href="/?tab=gexplan" target="_blank" rel="noopener">GEX plan ↗</a><a href="/?tab=oibuildup" target="_blank" rel="noopener">OI buildup ↗</a><a href="/?tab=price-patterns" target="_blank" rel="noopener">Price patterns ↗</a><a href="/?tab=regime" target="_blank" rel="noopener">Market regime ↗</a><a href="/mrt-scanner/" target="_blank" rel="noopener">Mean reversion ↗</a><a href="/mrt-scanner/momentum" target="_blank" rel="noopener">Momentum ↗</a><a href="/premarket-plan/positional" target="_blank" rel="noopener">Positional intelligence ↗</a><a href="/?tab=news" target="_blank" rel="noopener">Market news ↗</a></div></section></div>
 <div class="stack"><section class="panel"><div class="head"><h2>Earnings radar</h2><a href="/earnings/intelligence" target="_blank" rel="noopener">Intelligence ↗</a></div><div id="earnings"></div></section><section class="panel"><div class="head"><h2>Previous session earnings</h2><a href="/?tab=earnings&amp;view=detail" target="_blank" rel="noopener">Analyze symbol ↗</a></div><div id="saved"></div></section></div>
@@ -76,8 +76,18 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 <button id="oiSPY">SPY</button><button id="oiQQQ">QQQ</button><button id="oiIWM">IWM</button>
 </section>
 </dialog>
+<dialog id="etfReplay" class="etfDialog"><button style="float:right" onclick="this.closest('dialog').close()">Close</button>
+<h2>ETF replay · price action only</h2>
+<p>Choose a completed session within the last seven calendar days. The earliest available date depends on prior bar coverage.</p>
+<select id="replaySymbol" aria-label="Replay ETF"><option>SPY</option><option>QQQ</option><option>IWM</option></select>
+<input type="date" id="replayDay" aria-label="Session date"><button id="runEtfReplay">Compare rules</button>
+<p id="replayInfo" role="status"></p><div id="replaySummary"></div>
+<p class="muted">Each model follows one theoretical underlying trade at a time from its trigger close. Fixed exits use the initial stop and T2. Runner exits use a trailing stop, confirmed EMA loss or the last mapped level. Open trades end at the close. R is the original entry-to-stop distance. Ambiguous bars are excluded from R. No historical options, OI, live flow, spreads, costs or actual fills are simulated.</p>
+<div id="replayEvents"></div></dialog>
 <dialog id="etfConfig" class="etfDialog"><button style="float:right" onclick="this.closest('dialog').close()">Close</button>
-<h2>ETF monitoring</h2><label><input type="checkbox" id="etfOn"> Monitor SPY, QQQ and IWM during NYSE hours</label>
+<h2>ETF monitoring</h2>
+<label>Strategy <select id="etfMode"><option value="classic">Classic · fixed targets</option><option value="pullback">Premarket pullback · runner</option></select></label>
+<small>Pullback mode waits for a 15m close through the premarket high or low, a retest or flag and a volume-confirmed 2m break. EMA13 guides management. EMA50 and EMA200 provide context. Saving changes resets current monitoring plans.</small><label><input type="checkbox" id="etfOn"> Monitor SPY, QQQ and IWM during NYSE hours</label>
 <label><input type="checkbox" id="etfSend"> Send Telegram alerts for setup changes and plan milestones</label>
 <button id="etfSave">Save settings</button> <small id="etfFeedback" role="status"></small>
 <p>Watch and Armed are preparation only. Entry requires a completed 2m bar, positioning, volume, live flow and a liquid contract. Entry expires after 30 seconds. Target and stop touches use completed bars after the alert, assume no fills and do not manage orders.</p>
@@ -269,16 +279,21 @@ function drawEtfs(){
   if(r.state==='Watch')headline+=' · '+fmt(r.anchor)
   card.append(node('p',headline))
   const risk=node('div',null,'etfRisk')
-  const fields=t?[['Stop',t.stop],['T1',t.first],['T2',t.target]]:
+  const fields=t?[[t.trail!=null?'Trail':'Stop',t.trail??t.stop],['T1',t.first],[t.trail!=null?'Next':'T2',t.target]]:
     r.price?[['Support',r.support],['Focus',r.anchor],['Resistance',r.resistance]]:
     [['Prior low',levels.prior_day_low],['Gamma flip',levels.gex_flip],['Prior high',levels.prior_day_high]]
   for(const [k,v] of fields){const field=node('span');field.append(node('small',k),node('span',fmt(v)));risk.append(field)}
   card.append(risk)
   const line=t?(trade?'Est. T2 '+pct(trade.estimate)+' · no chase':('Original entry '+fmt(t.spot)+' · '+t.option)):
+    r.zones?'PM '+fmt(r.zones.pml)+' – '+fmt(r.zones.pmh)+' · 15m EMA13 '+fmt(r.emas[0]):
     r.daily?'W '+trend(r.weekly)+'   D '+trend(r.daily)+'   1h '+trend(r.hour)+'   15m '+trend(r.quarter)+'   ·   4h RSI diff '+fmt(r.rsi,1):
     saved?'Saved plan · expected move ±'+fmt(saved.implied_move_pct)+'%':'No current plan'
   card.append(node('small',line));grid.append(card)
   const detail=node('article');detail.append(node('b',symbol+' · '+r.state),node('p',r.reason))
+  const z=r.zones||t?.zones
+  if(z)detail.append(node('p','Premarket '+fmt(z.pml)+' – '+fmt(z.pmh)+' · prior high zone '+z.pdh.map(x=>fmt(x)).join(' – ')+' · prior low zone '+z.pdl.map(x=>fmt(x)).join(' – ')))
+  if(r.emas)detail.append(node('small','15m EMA 13 / 50 / 200   '+r.emas.map(x=>fmt(x)).join(' / ')+' · 2m EMA 13 / 50   '+r.fast.map(x=>fmt(x)).join(' / ')+(r.accepted?' · accepted '+r.accepted.slice(11,16)+' ET':'')))
+  if(t?.original_target)detail.append(node('p','Initial stop '+fmt(t.stop)+' · initial T2 '+fmt(t.original_target)+' · current invalidation '+fmt(t.trail??t.stop)))
   if(r.evidence)detail.append(node('small','Near '+fmt(r.anchor)+' · '+r.evidence.join(' / ')+' · since open '+pct(r.change)+' vs SPY '+pct(r.market)+(r.rsi_bar?' · 4h bar '+r.rsi_bar.slice(0,16)+' ET':'')))
   if(trade)detail.append(node('p','OI change '+trade.build+' · opposing reduction '+trade.unwind+' · gamma walls '+trade.walls.join(' / ')+' · delta flow '+fmt(trade.delta,0)+' · volume '+fmt(trade.rvol,1)+'× · confirmation '+r.lag+'s after close'))
   if(t)detail.append(node('p',t.option+' · '+t.status+' · '+t.published.slice(11,19)+' ET'))
@@ -287,7 +302,7 @@ function drawEtfs(){
 }
 for(const button of document.querySelectorAll('[data-popup]'))button.onclick=()=>{
  if(button.dataset.popup==='etfConfig'){
-  $('etfOn').checked=!!etfData?.selected;$('etfSend').checked=!!etfData?.telegram;$('etfFeedback').textContent=''
+  $('etfMode').value=etfData?.mode||'classic';$('etfOn').checked=!!etfData?.selected;$('etfSend').checked=!!etfData?.telegram;$('etfFeedback').textContent=''
  }
  $(button.dataset.popup).showModal()
 }
@@ -295,18 +310,34 @@ async function etfLoad(save=false){
  if(etfBusy||(!save&&document.hidden))return
  etfBusy=true;$('etfSave').disabled=true
  try{
-  const opts=save?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:$('etfOn').checked,telegram:$('etfSend').checked})}:{}
+  const opts=save?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:$('etfMode').value,enabled:$('etfOn').checked,telegram:$('etfSend').checked})}:{}
   const started=Date.now()
   const res=await fetch('/momentum-radar/etfs',{...opts,cache:'no-store',signal:AbortSignal.timeout(8000)})
   const data=await res.json()
   if(!res.ok)throw Error(data.error||'Unavailable')
   etfData={...data,received:started}
-  $('etfStamp').textContent=(data.enabled?'Monitoring · 2m':data.selected?'Scheduler paused':'Off')+(data.telegram?' · Telegram':'')+(data.stamp?' · last check '+data.stamp.slice(11,19)+' ET':'')
+  $('etfStamp').textContent=(data.mode==='pullback'?'PM pullback · ':'Classic · ')+(data.enabled?'Monitoring · 2m':data.selected?'Scheduler paused':'Off')+(data.telegram?' · Telegram':'')+(data.stamp?' · last check '+data.stamp.slice(11,19)+' ET':'')
   if(save)$('etfFeedback').textContent=data.enabled?'Monitoring enabled':data.selected?'Saved · global scheduler paused':'Disabled'
   if(data.alerts.length)table('etfHistory',['Time','Delivery','Message'],data.alerts.map(x=>[x.stamp.slice(11,19),x.status,x.message]))
   else empty('etfHistory','No alerts today')
  }catch(e){etfData=null;$('etfStamp').textContent='Monitor unavailable';if(save)$('etfFeedback').textContent=e.message}
  finally{etfBusy=false;$('etfSave').disabled=false;drawEtfs()}
+}
+$('runEtfReplay').onclick=async()=>{
+ const btn=$('runEtfReplay'),info=$('replayInfo')
+ const day=$('replayDay').value,symbol=$('replaySymbol').value
+ if(!day){info.textContent='Choose a session date';return}
+ btn.disabled=true;info.textContent='Replaying completed candles…'
+ $('replaySummary').replaceChildren();$('replayEvents').replaceChildren()
+ try{
+  const res=await fetch('/momentum-radar/etfs/replay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({day,symbol}),signal:AbortSignal.timeout(45000)})
+  const d=await res.json()
+  if(!res.ok)throw Error(d.error||'Unavailable')
+  info.textContent=symbol+' · '+day+' ET · '+d.minimum+'R minimum · PM low '+fmt(d.zones.pml)+' · high '+fmt(d.zones.pmh)
+  table('replaySummary',['Model','Trades','Positive','Unknown','Total R'],d.summary.map(x=>[x.mode,x.trades,x.wins,x.unknown,fmt(x.total)]))
+  if(d.events.length)table('replayEvents',['ET','Model','Event','Entry','Stop','Target','R'],d.events.map(x=>[x.time,x.mode,x.status,fmt(x.entry),fmt(x.stop),fmt(x.target),fmt(x.r)]))
+  else empty('replayEvents','No qualifying price setups in this session.')
+ }catch(e){info.textContent=e.message}finally{btn.disabled=false}
 }
 $('etfSave').onclick=()=>etfLoad(true)
 etfLoad();setInterval(()=>etfLoad(),5000)
