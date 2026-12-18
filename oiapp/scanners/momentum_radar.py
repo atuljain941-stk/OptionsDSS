@@ -77,3 +77,14 @@ def session():
                    today=str(now.date()),
                    manual=manual,preview=manual["day"] if showing_preview else None,
                    states=states,running=radar.job_registry.is_enabled(radar.KEY),fresh=fresh)
+
+
+@radar_bp.route("/etfs",methods=["GET","POST"])
+def etf_panel():
+    from ..services import etf_execution as etfs
+    if request.method=="POST":
+        try:
+            etfs.configure(request.get_json())
+        except ValueError as exc:
+            return jsonify(error=str(exc)),400
+    return jsonify(etfs.view(datetime.now(radar.ET)))
