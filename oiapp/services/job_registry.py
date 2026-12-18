@@ -253,6 +253,37 @@ def register_job(
 
 
 _GLOBAL_PAUSE_KEY = "__global_pause__"
+_ETF_EXCEPTION = "__paused_etf_only__"
+
+
+def scheduler_rows(key=None):
+    """A single read per dispatcher pass, including the master switches."""
+    _ensure_table()
+    con = _conn()
+    try:
+        sql = "SELECT job_key,enabled,schedule_json FROM scheduled_jobs_state"
+        params = ()
+        if key is not None:
+            sql += " WHERE job_key IN (?,?,?)"
+            params = (key, _GLOBAL_PAUSE_KEY, _ETF_EXCEPTION)
+        return {row["job_key"]: row for row in con.execute(sql, params)}
+    finally:
+        con.close()
+
+
+def paused_etf(rows):
+    return _ETF_EXCEPTION in rows and bool(rows[_ETF_EXCEPTION]["enabled"])
+
+
+def enabled_from_rows(key, rows):
+    paused = _GLOBAL_PAUSE_KEY not in rows or bool(rows[_GLOBAL_PAUSE_KEY]["enabled"])
+    if paused and key != "premarket_context_plan":
+        if key != "etf_execution" or not paused_etf(rows) or key not in rows:
+            return False
+    if key == "signal_notifier":
+        return _signal_notifier_enabled_display()
+    return key not in rows or bool(rows[key]["enabled"])
+
 
 
 def is_globally_paused() -> bool:
@@ -273,7 +304,15 @@ def is_globally_paused() -> bool:
 
 
 def set_global_pause(paused: bool) -> None:
-    _upsert_state(_GLOBAL_PAUSE_KEY, enabled=1 if paused else 0)
+    _ensure_table()
+    con = _conn()
+    try:
+        with con:
+            con.execute("UPDATE scheduled_jobs_state SET enabled=0 WHERE job_key=?", (_ETF_EXCEPTION,))
+            con.execute("""INSERT INTO scheduled_jobs_state(job_key,enabled) VALUES(?,?)
+                ON CONFLICT(job_key) DO UPDATE SET enabled=excluded.enabled""", (_GLOBAL_PAUSE_KEY,int(paused)))
+    finally:
+        con.close()
 
 
 def _signal_notifier_enabled_display() -> bool:
@@ -289,28 +328,22 @@ def _signal_notifier_enabled_display() -> bool:
 
 
 def is_enabled(job_key: str) -> bool:
-    # The pre-market context plan is an explicit user-requested daily output.
-    # It remains schedulable in lean mode while retaining its own toggle.
-    if is_globally_paused() and job_key != "premarket_context_plan":
-        return False
-    if job_key == "signal_notifier":
-        # Signal Notifier runs its own dedicated thread (not dispatched
-        # through unified_scheduler like other jobs), and checks its OWN
-        # config's "enabled" flag -- not this generic per-job column. Without
-        # this special case, the Scheduler Hub toggle for it was cosmetic:
-        # flipping it here had zero effect on whether Signal Notifier (or
-        # anything folded into its loop -- journal P&L/health alerts,
-        # telegram price alerts) actually ran. Scheduler Hub is meant to be
-        # the one place that governs everything, including this, so read
-        # the real source of truth here instead of a disconnected duplicate.
-        return _signal_notifier_enabled_display()
-    row = _get_state_row(job_key)
-    if row is None:
-        return True
-    return bool(row["enabled"])
+    return enabled_from_rows(job_key, scheduler_rows(job_key))
+
+
+def set_etf_switch(con, enabled, exception):
+    # Called inside the ETF preferences transaction. Never resume other jobs.
+    pause = con.execute("SELECT enabled FROM scheduled_jobs_state WHERE job_key=?", (_GLOBAL_PAUSE_KEY,)).fetchone()
+    if exception and (not enabled or (pause and not pause[0])):
+        raise ValueError("ETF exception requires paused background processes and ETF monitoring enabled")
+    con.executemany("""INSERT INTO scheduled_jobs_state(job_key,enabled) VALUES(?,?)
+        ON CONFLICT(job_key) DO UPDATE SET enabled=excluded.enabled""",
+        [("etf_execution",int(enabled)),(_ETF_EXCEPTION,int(exception))])
 
 
 def set_enabled(job_key: str, enabled: bool) -> None:
+    if job_key == "etf_execution" and not enabled:
+        _upsert_state(_ETF_EXCEPTION, enabled=0)
     if job_key == "signal_notifier":
         try:
             from ..scanners.signal_notifier import set_config
@@ -322,6 +355,10 @@ def set_enabled(job_key: str, enabled: bool) -> None:
 
 def get_schedule(job_key: str) -> Dict[str, Any]:
     row = _get_state_row(job_key)
+    return schedule_from_row(job_key, row)
+
+
+def schedule_from_row(job_key, row):
     meta = _registry.get(job_key)
     default = meta["default_schedule"] if meta else {}
     if row is None or not row["schedule_json"]:
@@ -368,6 +405,14 @@ def clear_stop(job_key: str) -> None:
         _stop_requested.pop(job_key, None)
 
 
+def reserve(job_key, limit):
+    with _running_lock:
+        if job_key in _running or len(_running) >= limit:
+            return False
+        _running[job_key] = _time.time()
+        return True
+
+
 def mark_start(job_key: str) -> None:
     with _running_lock:
         _running[job_key] = _time.time()
@@ -390,14 +435,14 @@ def run_now(job_key: str) -> Dict[str, Any]:
     fn = meta.get("run_now_fn")
     if not fn:
         return {"ok": False, "error": "This job does not support manual triggering."}
-    with _running_lock:
-        if job_key in _running:
-            return {"ok": False, "error": "Already running — wait for it to finish before running it again."}
+    from .unified_scheduler import _MAX_WORKERS
+    if not reserve(job_key, _MAX_WORKERS):
+        return {"ok": False, "error": "Job running or background capacity reached. Try again later."}
 
     def _bg():
-        mark_start(job_key)
-        run_id = log_run_start(job_key)
+        run_id = None
         try:
+            run_id = log_run_start(job_key)
             fn()
             mark_run(job_key, True, "Manually triggered")
             log_run_finish(run_id, True, "Manually triggered")
@@ -408,7 +453,11 @@ def run_now(job_key: str) -> Dict[str, Any]:
             mark_finished(job_key)
 
     t = threading.Thread(target=_bg, daemon=True)
-    t.start()
+    try:
+        t.start()
+    except Exception:
+        mark_finished(job_key)
+        raise
     return {"ok": True, "message": f"{meta['label']} started in the background."}
 
 

@@ -33,19 +33,35 @@ def install():
     job_registry.register_job(KEY,"ETF execution","SPY, QQQ and IWM · completed 2m",
                               "interval",{"interval_min":.25},group="Scanners",run_now_fn=tick,editable=False)
     from .unified_scheduler import register
-    register(KEY,tick,15)
+    register(KEY,tick,15,ready=ready)
+
+
+_completed_bucket = None
+
+
+def ready(stamp):
+    now = datetime.fromtimestamp(stamp,ET)
+    if now.weekday()>=5 or not 572<=now.hour*60+now.minute<960 or stamp%120<5 or int(stamp)//120==_completed_bucket:
+        return False
+    day=str(now.date())
+    cal=schedule_for(now.year-1,day)
+    return not cal.empty and str(cal.index[-1].date())==day and now<cal.market_close.iloc[-1]
 
 
 def preferences(c):
     row = c.execute("SELECT telegram,revision FROM etf_preferences WHERE id=1").fetchone()
-    state=job_registry._get_state_row(KEY)
+    rows=job_registry.scheduler_rows(KEY)
+    state=rows.get(KEY)
+    paused=job_registry._GLOBAL_PAUSE_KEY not in rows or bool(rows[job_registry._GLOBAL_PAUSE_KEY]["enabled"])
     mode=c.execute("SELECT mode FROM etf_strategy WHERE id=1").fetchone()
-    return dict(mode=mode[0] if mode else "classic",selected=bool(state and state["enabled"]),enabled=bool(job_registry.is_enabled(KEY)),telegram=bool(row and row[0]),revision=row[1] if row else 0)
+    return dict(mode=mode[0] if mode else "classic",selected=bool(state and state["enabled"]),paused=paused,etf_only=job_registry.paused_etf(rows),enabled=job_registry.enabled_from_rows(KEY,rows),telegram=bool(row and row[0]),revision=row[1] if row else 0)
 
 
 def configure(body):
     if not isinstance(body,dict) or any(type(body.get(k)) is not bool for k in ("enabled","telegram")):
         raise ValueError("Choose monitoring and Telegram settings")
+    if type(body.get("etf_only",False)) is not bool:
+        raise ValueError("Invalid ETF exception")
     if body.get("mode","classic") not in ("classic","pullback"):
         raise ValueError("Invalid ETF strategy")
     with radar.db() as c:
@@ -55,7 +71,7 @@ def configure(body):
                      ON CONFLICT(id) DO UPDATE SET telegram=excluded.telegram,revision=revision+1""",
                   (int(body["telegram"] and body["enabled"]),))
         c.execute("UPDATE alert_outbox SET status='failed',error='ETF settings changed' WHERE source=? AND status='pending'",(KEY,))
-    job_registry.set_enabled(KEY,body["enabled"])
+        job_registry.set_etf_switch(c,body["enabled"],body.get("etf_only",False))
 
 
 def view(now):
@@ -330,6 +346,7 @@ def record(c,now,rows,cfg):
 
 
 def tick():
+    global _completed_bucket
     if not job_registry.is_enabled(KEY):
         return
     with closing(radar._SQLITE_CONNECT(str(radar.DB_PATH)+".etf-lock",timeout=0)) as lock:
@@ -346,6 +363,7 @@ def tick():
             return
         with radar.db() as c:
             if c.execute("SELECT 1 FROM etf_decisions WHERE day=? AND bucket=?",(day,int(now.timestamp())//120)).fetchone():
+                _completed_bucket=int(now.timestamp())//120
                 return
             cfg=preferences(c)
             last=c.execute("SELECT body FROM etf_decisions WHERE day=? ORDER BY bucket DESC LIMIT 1",(day,)).fetchone()
@@ -367,5 +385,6 @@ def tick():
             if cfg!=preferences(c) or not cfg["enabled"]:
                 return
             record(c,now,rows,cfg)
+        _completed_bucket=int(now.timestamp())//120
         if cfg["telegram"]:
             alert_outbox.process_due_alerts(limit=6,source=KEY)

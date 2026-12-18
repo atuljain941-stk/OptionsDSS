@@ -30,7 +30,7 @@ def install():
     job_registry.register_job(KEY,"Reversal monitor","RSI shortlist and confirmed EMA crosses",
         "interval",{"interval_min":.25},group="Scanners",run_now_fn=tick,editable=False)
     from .unified_scheduler import register
-    register(KEY,tick,15)
+    register(KEY,tick,15,ready=ready)
 
 
 def settings(c):
@@ -632,10 +632,21 @@ def run(now,manual=False):
         alert_outbox.process_due_alerts(limit=25,source=KEY)
 
 
+_last_minute = None
+
+
+def ready(stamp):
+    return stamp%60>=5 and int(stamp)//60!=_last_minute and radar.session_due(stamp,570)
+
+
 def tick():
+    global _last_minute
     if job_registry.is_enabled(KEY):
         with guard():
-            run(datetime.now(ET))
+            now=datetime.now(ET)
+            run(now)
+            if now.second>=5:
+                _last_minute=int(now.timestamp())//60
 
 
 def outcome(plan,minutes,at,cfg):

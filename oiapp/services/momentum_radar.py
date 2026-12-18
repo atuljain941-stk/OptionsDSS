@@ -40,7 +40,7 @@ def install():
     job_registry.register_job(KEY, "Momentum Radar", "08:30 ET discovery and completed candle monitoring",
                               "interval", {"interval_min": .25}, group="Scanners", run_now_fn=tick, editable=False)
     from .unified_scheduler import register
-    register(KEY, tick, 15)
+    register(KEY, tick, 15, ready=lambda stamp: session_due(stamp,510))
     from . import etf_execution
     etf_execution.install()
     from . import reversal_monitor
@@ -342,6 +342,15 @@ def record(c, day, now, states, telegram):
             oid = alert_outbox.enqueue_in_transaction(c,engine.message(p),KEY,{"expires":now.timestamp()+120})
             c.execute("UPDATE radar_alerts SET outbox=? WHERE day=? AND symbol=? AND sign=? AND setup=?",
                       (oid,*key))
+
+
+def session_due(stamp, start):
+    now = datetime.fromtimestamp(stamp,ET)
+    if now.weekday()>=5 or not start<=now.hour*60+now.minute<960:
+        return False
+    day = str(now.date())
+    cal = schedule_for(now.year-1,day)
+    return not cal.empty and str(cal.index[-1])[:10]==day and now<cal.market_close.iloc[-1]
 
 
 def tick():
