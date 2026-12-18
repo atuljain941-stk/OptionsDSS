@@ -1298,6 +1298,25 @@ def _source_due(source: Dict[str, Any], now: datetime) -> bool:
     except Exception:
         legacy_last_run = None
 
+    if source.get("kind")=="mrt_scanner":
+        try:
+            plan = json.loads(source.get("query_text") or "{}")
+            if plan.get("level_schedule"):
+                from datetime import timezone
+                from ..services.delta_flow import ET
+                from ..services.mrt_bars import schedule_for
+                now = now.astimezone(ET)
+                if legacy_last_run:
+                    # _mark_source_run stores SQLite datetime('now') in UTC.
+                    legacy_last_run = legacy_last_run.replace(tzinfo=timezone.utc).astimezone(ET)
+                if now.weekday()>=5:
+                    return False
+                calendar = schedule_for(now.year,str(now.date()))
+                if calendar.empty or calendar.index[-1].date()!=now.date():
+                    return False
+        except (ValueError,TypeError,AttributeError,ImportError):
+            return False
+
     if source.get("schedule_kind") == "time":
         times = source.get("schedule_times") or []
         if not times:
@@ -1941,6 +1960,16 @@ def api_backtest_export_csv():
                      headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
+def _level_message(row,t,mode,legs):
+    plan = row["level_plan"]
+    zone = plan["zone"]
+    oi = row["fresh_oi"]
+    return (f'{mode} {row["symbol"]} {row["bias"]} {row["setup_tf"]}/{row["entry_tf"]} | {plan["state"]} {zone["lo"]:.2f}–{zone["hi"]:.2f}\n'
+            f'Entry {row["entry"]:.2f} | Stop {row["stop"]:.2f} | Target {row["tp1"]:.2f} | Underlying R/R {row["underlying_rr"]:.2f}\n'
+            f'Put OI {oi["put"]["change"]:+,.0f} | Call OI {oi["call"]["change"]:+,.0f} | {oi["dates"][-1]}\n'
+            f'{row["expiry"]} {t["strategy"]} {legs} | Saved credit {t["credit"]:.2f} | Model POP {t["pop"]:.0%} | Spread R/R {t["rr"]:.2f} · Verify quotes')
+
+
 def _run_mrt_source(source, dry_run):
     from flask import current_app
     from .mrt_scanner import scan
@@ -1966,15 +1995,10 @@ def _run_mrt_source(source, dry_run):
             with closing(_conn()) as db:
                 duplicate=db.execute("SELECT 1 FROM signal_notifier_alerts WHERE source_id=? AND alert_date=? AND symbol=? AND expiry=? AND legs=? AND telegram_ok=1 LIMIT 1",(source.get("id"),_today(),symbol,expiry,legs)).fetchone()
             if duplicate: continue
-        windows=row.get("historical_positioning",{}).get("windows",{})
-        w=windows.get("event") or windows.get("5",{})
-        mode="Momentum" if config.get("mode")=="momentum" or row.get("trade_class")=="continuation" else "MRT"
-        msg=(f'{mode} {symbol} | {t["strategy"]} {legs} | {expiry}\n'
-             + (f'Continuation from {row.get("original_mrt_bias")} MRT\n' if row.get("trade_class")=="continuation" else '') +
-             f'Credit {t["credit"]:.2f} | POP {t["pop"]:.0%} | R/R {t["rr"]:.2f}\n'
-             f'RSI diff {row["rsidiff90"]:.1f} | Stretch {row["stretch"]:.1f} ATR\n'
-             f'OI: support { (w.get("support") or {}).get("state")}, opposite {(w.get("opposite") or {}).get("state")} | Score {row["confluence"]["score"]}\n'
-             'Saved quotes; verify before entry.')
+        if not row.get("entry_confirmed") or not row.get("fresh_oi",{}).get("confirmed"):
+            continue
+        mode="Momentum" if row.get("trade_class")=="momentum" else "MRT"
+        msg=_level_message(row,t,mode,legs)
         opp=dict(row,dte=(date.fromisoformat(expiry)-date.fromisoformat(_today())).days,trade_type="PS" if row["bias"]=="bullish" else "CS",legs=legs,score=row["confluence"]["score"],pop=t["pop"]*100,sell_strike=t["short"],buy_strike=t["long"],est_credit=t["credit"],max_loss=t["max_loss"],rationale=msg)
         ok=False
         if not dry_run:

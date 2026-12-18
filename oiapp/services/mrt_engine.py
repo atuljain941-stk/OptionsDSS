@@ -18,15 +18,11 @@ def match_stretch(r,x,y,threshold,stretch,gap,filters=("rsi","close","gap"),logi
 
 
 def technical(df, tf, threshold=20, stretch=2, gap=1.5, filters=("rsi","close","gap"),logic="all"):
-    from ..scanners.scanner_builder import _ema, _rsi, _atr_series
+    from .technical_access import technical_series
     if df is None or len(df)<(515 if 'rsi' in filters else 250):
         return None
-    close=df["Close"].astype(float)
-    rsi=_rsi(close,14)
-    diff=rsi-_ema(rsi,90) if rsi.notna().sum()>=500 else None
-    p,e,f=map(number,(close.iloc[-1],_ema(close,13).iloc[-1],_ema(close,50).iloc[-1]))
-    r=number(diff.iloc[-1]) if diff is not None else None
-    a=number(_atr_series(df["High"].astype(float),df["Low"].astype(float),close,14).iloc[-1])
+    series,atr = technical_series(df,tf)
+    p,e,f,r,a = [number(x.iloc[-1]) for x in (series["close"],series["ema13"],series["ema50"],series["rsi_diff_90"],atr)]
     if None in (p,e,f,a) or a<=0:
         return None
     x,y=(p-e)/a,(e-f)/a
@@ -78,9 +74,9 @@ def recovery_triggers(df, weekly, t, config):
     hits={}
     def add(name,sign):
         hits[name]="bullish" if sign==1 else "bearish"
-    c=df.Close.astype(float); e=_ema(c,13); f=_ema(c,50)
-    a=_atr_series(df.High.astype(float),df.Low.astype(float),c,14)
-    r=_rsi(c,14); d=r-_ema(r,90)
+    from .technical_access import technical_series
+    series,a=technical_series(df,config.get("tf","1d"))
+    c,e,d=series["close"],series["ema13"],series["rsi_diff_90"]
     for sign in (1,-1):
         exhausted=bool((sign*((c-e)/a).iloc[-look:]<=-float(config.get("stretch",1.5))).any() or (sign*d.iloc[-look:]<=-float(config.get("rsi",20))).any())
         improving=sign*(d.iloc[-1]-d.iloc[-4])>0

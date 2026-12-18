@@ -6,18 +6,26 @@ def evidence(con, symbol, expiry, spot, bias, zones, atr, event_date=None, build
     opposite = "c" if side=="p" else "p"
     lo=min(z["lo"] for z in zones)
     hi=max(z["hi"] for z in zones)
-    stamps=con.execute("""SELECT date,MAX(fetch_ts) FROM options
-        WHERE symbol=? AND expiration=? GROUP BY date ORDER BY date DESC LIMIT 25""",(symbol,expiry)).fetchall()
-    history=[]
-    for day,stamp in reversed(stamps):
-        rows={}
-        for typ,k,oi,g,d in con.execute("SELECT type,strike,oi,gamma,delta FROM options WHERE symbol=? AND expiration=? AND date=? AND fetch_ts IS ?",(symbol,expiry,day,stamp)):
-            key=(str(typ).lower()[:1],float(k))
-            if key in rows:
-                raise ValueError("Ambiguous contract identity")
-            rows[key]=(oi,g,d)
-        history.append((day,rows))
-    return summarize(history,spot,side,opposite,lo,hi,atr,event_date,build_pct,unwind_pct,stable_pct)
+    source = "data_source" if any(r[1]=="data_source" for r in con.execute("PRAGMA table_info(options)")) else "NULL"
+    records = con.execute(f"""WITH latest AS (
+        SELECT date,MAX(fetch_ts) AS stamp FROM options WHERE symbol=? AND expiration=?
+        GROUP BY date ORDER BY date DESC LIMIT 25)
+        SELECT o.date,o.fetch_ts,o.type,o.strike,o.oi,o.gamma,o.delta,{source}
+        FROM latest l JOIN options o ON o.date=l.date AND o.fetch_ts=l.stamp
+        WHERE o.symbol=? AND o.expiration=? ORDER BY o.date""",(symbol,expiry,symbol,expiry))
+    days,providers = {},{}
+    for day,stamp,typ,k,oi,g,d,provider in records:
+        rows = days.setdefault(day,{})
+        providers.setdefault(day,set()).add(provider or "default")
+        key = (str(typ).lower()[:1],float(k))
+        if key in rows or str(stamp)[:10]!=day or (oi is not None and oi<0):
+            raise ValueError("Ambiguous positioning snapshot")
+        rows[key] = (oi,g,d)
+    result = summarize(list(days.items()),spot,side,opposite,lo,hi,atr,event_date,build_pct,unwind_pct,stable_pct)
+    pair = list(days)[-2:]
+    result["pair"] = pair
+    result["same_source"] = len(pair)==2 and len(providers[pair[0]] | providers[pair[1]])==1
+    return result
 
 def summarize(history,spot,side,opposite,lo,hi,atr,event_date=None, build_pct=10, unwind_pct=10, stable_pct=5):
     def relevant(k,s):

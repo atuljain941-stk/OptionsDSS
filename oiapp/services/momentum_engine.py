@@ -1,13 +1,13 @@
-"""Completed daily bars only; event baselines exclude the event candle."""
+"""Completed setup bars only; event baselines exclude the event candle."""
 from .mrt_engine import technical
 
 def detect(df, config):
-    from ..scanners.scanner_builder import _ema,_rsi,_atr_series
-    t=technical(df,"1d",filters=("rsi",))
+    from .technical_access import technical_series
+    tf = config.get("tf","1d")
+    t=technical(df,tf,filters=("rsi",))
     if not t or t["rsidiff90"] is None:return None
-    c,h,l,o,v=[df[k].astype(float) for k in ("Close","High","Low","Open","Volume")]
-    atr=_atr_series(h,l,c,14); e=_ema(c,13); f=_ema(c,50)
-    r=_rsi(c,14); diff=r-_ema(r,90)
+    series,atr=technical_series(df,tf)
+    c,h,l,o,v,e=[series[k] for k in ("close","high","low","open","volume","ema13")]
     look=int(config.get("event_lookback",5))
     if not 1<=look<=20:raise ValueError("Invalid event lookback")
     setups=config.get("setups",["breakout","retest","trend","gap","candle"])
@@ -25,14 +25,14 @@ def detect(df, config):
             level=float(h.iloc[i-20:i].max() if sign==1 else l.iloc[i-20:i].min())
             from ..scanners.scanner_builder import _tv_sr_channels
             prior=df.iloc[:i]
-            ctx={"timeframes":{"1d":{"series":{k.lower():prior[k] for k in ("Open","High","Low","Close")}}}}
-            zones=_tv_sr_channels(ctx,tf_default="1d") if rv>=float(config.get("rvol",1.5)) and ("breakout" in setups or "retest" in setups) else []
-            if rv>=float(config.get("rvol",1.5)) and ("breakout" in setups or "retest" in setups):
-                for tf,rule in (("1w","W-FRI"),("1m","ME")):
+            ctx={"timeframes":{tf:{"series":{k.lower():prior[k] for k in ("Open","High","Low","Close")}}}}
+            zones=_tv_sr_channels(ctx,tf_default=tf) if rv>=float(config.get("rvol",1.5)) and ("breakout" in setups or "retest" in setups) else []
+            if tf=="1d" and rv>=float(config.get("rvol",1.5)) and ("breakout" in setups or "retest" in setups):
+                for higher_tf,rule in (("1w","W-FRI"),("1m","ME")):
                     higher=prior.resample(rule).agg({"Open":"first","High":"max","Low":"min","Close":"last"}).dropna().iloc[:-1]
                     if len(higher)<20:continue
-                    ctx_h={"timeframes":{tf:{"series":{k.lower():higher[k] for k in ("Open","High","Low","Close")}}}}
-                    zones.extend(_tv_sr_channels(ctx_h,tf_default=tf))
+                    ctx_h={"timeframes":{higher_tf:{"series":{k.lower():higher[k] for k in ("Open","High","Low","Close")}}}}
+                    zones.extend(_tv_sr_channels(ctx_h,tf_default=higher_tf))
             crossed=[float(z["hi"] if sign==1 else z["lo"]) for z in zones if sign*(prev-float(z["hi"] if sign==1 else z["lo"]))<=0 and sign*(closing-float(z["hi"] if sign==1 else z["lo"]))>0]
             if crossed: level=min(crossed,key=lambda x:abs(x-closing))
             boundary=float(l.iloc[i] if sign==1 else h.iloc[i])
@@ -59,7 +59,7 @@ def detect(df, config):
     if len(directions)!=1:return None
     if events:
         i,kind,bias,level,rv=max(events,key=lambda x:x[0])
-        t.update(bias=bias,setup=kind,event_date=str(df.index[i])[:10],event_rvol=rv,level=level)
+        t.update(bias=bias,setup=kind,event_date=str(df.index[i].tz_convert("America/New_York") if df.index.tz is not None else df.index[i])[:10],event_rvol=rv,level=level)
     elif trend_hits:
         t.update(bias=trend_hits[0][0],setup="trend",event_date=None,level=t["ema13"])
     else:return None
