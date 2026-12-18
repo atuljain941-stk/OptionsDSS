@@ -28,6 +28,7 @@ Install:
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
 import logging
 import os
 import re
@@ -375,20 +376,66 @@ class TastytradeFeed:
     # real error), and every subsequent candle fetch just
     # subscribe_candle/unsubscribe_candle's on the same open connection.
     #
-    # Locking strategy (revised): a single global lock around the ENTIRE
-    # fetch (the first version of this fix) made every candle fetch queue
-    # behind every other one, regardless of symbol -- meaning 4 windows
-    # with different symbols would serialize instead of running
-    # concurrently, which is the actual cause of "impossible to use, too
-    # slow" with multiple windows open. Fixed properly: streamer *creation*
-    # still needs a brief global lock (only one physical connection can
-    # exist), but the actual subscribe -> collect -> unsubscribe cycle now
-    # uses a per-(symbol, interval) lock, so different symbols fetch fully
-    # concurrently on the shared connection. This is safe because of the
-    # event_symbol filtering below, which discards any candle event that
-    # doesn't belong to the specific fetch waiting for it -- that filter is
-    # what makes concurrent access across symbols correct, not the lock.
-    # ---------------------------------------------------------------
+    # DXLink exposes one receive queue per event class. One short-lived
+    # reader routes candles to concurrent requests without competing reads.
+    @staticmethod
+    def _candle_interval(value):
+        return "1"+value if value in ("s","m","h","d","w","mo") else value
+
+    async def _route_candles(self, streamer, routes):
+        from tastytrade.dxfeed import Candle
+        try:
+            while routes:
+                event=await streamer.get_event(Candle)
+                name,_,spec=event.event_symbol.partition("{")
+                unit=spec.strip("}").split(",")[0].lstrip("=")
+                queue=routes.get((name,self._candle_interval(unit)))
+                if queue is not None:
+                    await queue.put(event)
+        except Exception as exc:
+            for queue in set(routes.values()):
+                if not queue.full():
+                    queue.put_nowait(exc)
+
+    @asynccontextmanager
+    async def candle_reader(self, streamer, symbols, interval):
+        keys=sorted({(s,self._candle_interval(interval)) for s in symbols})
+        async with AsyncExitStack() as stack:
+            for key in keys:
+                await stack.enter_async_context(self._get_symbol_lock(key))
+            if not hasattr(self,"_candle_routes"):
+                self._candle_routes={}
+            stream_id=id(streamer)
+            routes=self._candle_routes.setdefault(stream_id,{})
+            queue=asyncio.Queue(maxsize=4096)
+            reader=getattr(self,"_candle_reader_tasks",None)
+            if reader is None:
+                self._candle_reader_tasks=reader={}
+            for key in keys:
+                routes[key]=queue
+            if stream_id not in reader or reader[stream_id].done():
+                reader[stream_id]=asyncio.create_task(self._route_candles(streamer,routes))
+
+            async def receive():
+                value=await queue.get()
+                if isinstance(value,Exception):
+                    raise value
+                return value
+
+            try:
+                yield receive
+            finally:
+                for key in keys:
+                    routes.pop(key,None)
+                # Release a reader waiting for space if this request timed out.
+                if queue.full():
+                    queue.get_nowait()
+                if not routes:
+                    del self._candle_routes[stream_id]
+                    task=reader.pop(stream_id)
+                    task.cancel()
+                    await asyncio.gather(task,return_exceptions=True)
+
     def _ensure_streamer_creation_lock(self):
         if self._streamer_creation_lock is None:
             self._streamer_creation_lock = asyncio.Lock()  # must be created on the loop it's used on
@@ -591,8 +638,6 @@ class TastytradeFeed:
         }
 
     async def _fetch_candles_async(self, session, symbol, interval, start_time, extended_hours, idle_timeout):
-        from tastytrade.dxfeed import Candle
-
         # Streamer creation: brief, one-time (or once-per-reconnect) global
         # lock. This does NOT serialize the actual data fetches below.
         creation_lock = self._ensure_streamer_creation_lock()
@@ -605,31 +650,14 @@ class TastytradeFeed:
 
         resolved_symbol = await self._resolve_streamer_symbol(session, symbol)
 
-        # Per-(symbol, interval) lock: keyed by the ORIGINAL symbol so it
-        # still matches the caller's own cache key concept; only prevents
-        # the SAME symbol+interval from racing with itself. Different
-        # symbols proceed concurrently.
-        lock = self._get_symbol_lock((symbol, interval))
-        async with lock:
+        async with self.candle_reader(streamer,[resolved_symbol],interval) as receive:
             candles = {}
             try:
                 await streamer.subscribe_candle(
                     [resolved_symbol], interval, start_time, extended_trading_hours=extended_hours
                 )
                 while True:
-                    c = await asyncio.wait_for(streamer.get_event(Candle), timeout=idle_timeout)
-                    # Defensive filter: only accept events for the symbol we
-                    # actually asked for (the resolved one, since that's
-                    # what dxfeed will report events under). dxfeed's candle
-                    # event_symbol typically embeds the interval (e.g.
-                    # "SPY{=5m}"), so an exact prefix match is the safe
-                    # check here rather than assuming an exact full-string
-                    # match. This filter is what makes concurrent
-                    # multi-symbol access on the shared streamer correct,
-                    # not the lock above.
-                    ev_symbol = str(getattr(c, "event_symbol", "") or "")
-                    if ev_symbol and not ev_symbol.startswith(resolved_symbol):
-                        continue
+                    c = await asyncio.wait_for(receive(), timeout=idle_timeout)
                     candles[int(c.time)] = c
                     if getattr(c, "snapshot_end", False):
                         break
@@ -637,7 +665,7 @@ class TastytradeFeed:
                 pass  # no new candle within idle_timeout -- treat backfill as complete
             finally:
                 try:
-                    await streamer.unsubscribe_candle(resolved_symbol, interval)
+                    await streamer.unsubscribe_candle(resolved_symbol, interval, extended_trading_hours=extended_hours)
                 except Exception:
                     pass
         return list(candles.values())
