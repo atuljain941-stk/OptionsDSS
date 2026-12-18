@@ -11,8 +11,14 @@ button{cursor:pointer;background:#49dec3;color:#08152b;font-weight:bold}p,small,
 table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #243750}
 </style>
 <header><h1>Momentum Radar</h1><a href="/signal-notifier">Signal Notifier ↗</a></header>
-<form id="settings">
-<label>Saved scanner <select name="query">{% for id,name in queries %}<option value="{{id}}" {% if cfg.query==id %}selected{% endif %}>{{name}}</option>{% endfor %}</select></label>
+<form id="settings" data-saved="{{ 'yes' if cfg.queries else 'no' }}">
+<details style="flex-basis:100%" id="scanners">
+<summary style="cursor:pointer">Saved scanners · <strong id="checked"></strong></summary>
+<p>Match any selected scanner. One shared watchlist, daily schedule and liquidity filter. Daily and weekly queries only.</p>
+<input id="search" type="search" placeholder="Filter scanners" aria-label="Filter scanners">
+<div id="choices" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));max-height:220px;overflow:auto;gap:8px;margin-top:12px">
+{% for id,name in queries %}<label><input type="checkbox" name="queries" value="{{id}}" {% if id in cfg.queries or (not cfg.queries and name=='Momentum Radar - Daily Discovery') %}checked{% endif %}>{{name}}</label>{% endfor %}
+</div></details>
 <label>Watchlist <select name="watchlist">{% for id,name in lists %}<option value="{{id}}" {% if cfg.watchlist==id %}selected{% endif %}>{{name}}</option>{% endfor %}</select></label>
 <label>Check every <input type="number" name="interval" min="15" max="3600" value="{{cfg.interval}}"> s</label>
 <label>Min R/R <input type="number" name="minimum" min="1" max="10" step=".1" value="{{cfg.minimum}}"></label>
@@ -23,8 +29,9 @@ table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;bord
 <div style="display:flex;flex-wrap:wrap;gap:14px">{% for key,label,default,lo,hi,step in fields %}
 <label>{{label}} <input style="width:90px" required name="{{key}}" type="number" min="{{lo}}" max="{{hi}}" step="{{step}}" value="{{cfg[key]}}"></label>
 {% endfor %}</div></details>
-<button>Save</button><strong id="notice"></strong>
+<button>Save</button><button id="run" type="button">Run now</button><a href="/command-center/">Trading Command Center ↗</a><strong id="notice"></strong>
 </form>
+<p id="runStatus" role="status"></p><p>Run now uses saved settings, rebuilds the shortlist and checks live setups during market hours. Manual checks are silent and work while paused. After close, preview the next session.</p>
 <p>08:30 ET discovery · 09:30–09:45 opening range · through NYSE close. New signals require a completed 2m candle, fresh positioning and live flow. Query changes apply at the next discovery.</p>
 <header><h2 id="summary"></h2><div>Replay <input type="date" id="day" value="{{today}}"> <select id="frame"></select> <button id="play">Play</button></div></header>
 <section id="active"></section>
@@ -33,7 +40,29 @@ table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;bord
 <p>Score is heuristic. Validated POP unavailable. T2 return assumes a 30-minute hold, 5% relative IV decline and crossing the spread. OI decreases may indicate covering or unwinding. Replay shows recorded decisions only.</p>
 <script>
 const el=id=>document.getElementById(id), form=el('settings'), day=el('day'), frame=el('frame')
-let playing=false, seq=0, manualDay=false
+let playing=false, seq=0, manualDay=false, dirty=form.dataset.saved!=="yes", polling=false
+const choices=Array.from(el('choices').querySelectorAll('input'))
+function countSelected(){
+ const names=choices.filter(x=>x.checked).map(x=>x.parentNode.textContent.trim())
+ el('checked').textContent=names.length+' selected · '+(names.slice(0,3).join(', ')||'Choose scanners')+(names.length>3?' +'+(names.length-3):'')
+}
+countSelected()
+el('search').oninput=()=>{for(const x of choices)x.parentNode.hidden=!x.parentNode.textContent.toLowerCase().includes(el('search').value.toLowerCase())}
+form.oninput=e=>{if(e.target===el('search'))return;countSelected();dirty=true;el('notice').textContent='Save changes before running'}
+el('run').onclick=async()=>{
+ if(dirty){el('notice').textContent='Save changes before running';return}
+ el('run').disabled=true
+ try{
+  const res=await fetch('/momentum-radar/run',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+  const data=await res.json()
+  if(!res.ok)throw Error(data.error)
+  if(playing)el('play').click()
+  manualDay=false;frame.value='';el('notice').textContent=''
+  polling=true;await refresh()
+ }catch(e){el('notice').textContent=e.message}
+ finally{el('run').disabled=false}
+}
+setInterval(()=>{if(polling)refresh()},3000)
 function table(id,headers,rows){
  const box=el(id);box.replaceChildren()
  if(!rows.length){box.textContent='No entries';return}
@@ -55,17 +84,19 @@ async function refresh(){
  const r=await fetch('/momentum-radar/session?'+new URLSearchParams({day:day.value,stamp}))
  if(!r.ok)throw Error('Session unavailable')
  const d=await r.json();if(n!==seq)return
+ polling=d.manual.state==='running'
+ el('runStatus').textContent=d.manual.stamp?'Manual run · '+d.manual.stamp.slice(0,19).replace('T',' ')+' ET · '+d.manual.message:''
  frame.replaceChildren(new Option('Latest',''),...d.stamps.map(s=>new Option(s.slice(11,19)+' ET',s)))
  frame.value=stamp
  const replay=stamp||day.value!==d.today
- el('summary').textContent=(d.running?'Job enabled':'Job off or paused')+' · '+(d.stamp?d.stamp.slice(11,19)+' ET':'No frame')+' · '+(d.day.scanned??0)+' scanned · '+(d.day.errors??0)+' errors'
+ el('summary').textContent=(d.preview?'Preview '+d.preview+' · ':'')+(d.running?'Job enabled':'Job off or paused')+' · '+(d.stamp?d.stamp.slice(11,19)+' ET':'No frame')+' · '+(d.day.scanned??0)+' scanned · '+(d.day.errors??0)+' errors'
  table('active',fields,Object.values(d.states).filter(p=>p.state==='Active'&&(replay||d.fresh)).map(trade))
- el('active').prepend(replay?'Recorded opportunities':'Active opportunities')
- el('liquidity').textContent=[(d.day.matches??0)+' matches → '+(d.day.items?.length??0)+' shortlisted',...Object.entries(d.day.rejected||{}).map(([why,n])=>why+' ('+n+')')].join(' · ')
+ const heading=document.createElement('h2');heading.textContent=replay?'Recorded opportunities':'Active opportunities';el('active').prepend(heading)
+ el('liquidity').textContent=[(d.day.matches??0)+' matches → '+(d.day.items?.length??0)+' shortlisted',...Object.entries(d.day.scanner_counts||{}).map(([name,n])=>name+' '+n),...Object.entries(d.day.rejected||{}).map(([why,n])=>why+' ('+n+')')].join(' · ')
  table('list',['Symbol','Sector','Liquidity /100','Prior volume','Total OI','Avg spread','OTM C / P','Best expiry','Discovery','Daily / weekly','State','Score','OI build / unwind','GEX walls','Net delta'],(d.day.items||[]).map(p=>{
  const s=d.states[p.symbol]||{}
  const l=p.liquidity||{}
- return [p.symbol,p.sector,l.score,l.volume?.toLocaleString(),l.oi?.toLocaleString(),l.avg==null?'—':l.avg+'%',l.calls==null?'—':l.calls+' / '+l.puts,l.expiry,p.tags.join(', ')||'Query match',[p.daily,p.weekly].map(v=>v>0?'↑':'↓').join(' / '),s.state==='Active'&&!d.fresh&&!replay?'Expired':s.state||'Watching',s.score,s.build==null?'—':s.build+' / '+s.unwind,s.walls?.join(' / '),s.delta?.toFixed(0)]
+ return [p.symbol,p.sector,l.score,l.volume?.toLocaleString(),l.oi?.toLocaleString(),l.avg==null?'—':l.avg+'%',l.calls==null?'—':l.calls+' / '+l.puts,l.expiry,[...(p.scanners||[]),...p.tags].join(' · ')||'Query match',[p.daily,p.weekly].map(v=>v>0?'↑':'↓').join(' / '),s.state==='Active'&&!d.fresh&&!replay?'Expired':s.state||'Watching',s.score,s.build==null?'—':s.build+' / '+s.unwind,s.walls?.join(' / '),s.delta?.toFixed(0)]
  }))
  el('list').append((d.day.examples||[]).join(' · '))
  table('alerts',['ET','Outbox',...fields],d.history.map(h=>[h.time.slice(11,19),h.status,...trade(h.trade)]))
@@ -73,9 +104,13 @@ async function refresh(){
 }
 form.onsubmit=async e=>{
  e.preventDefault()
- let body=Object.fromEntries(new FormData(form))
+ const data=new FormData(form)
+ let body=Object.fromEntries(data)
+ body.queries=data.getAll('queries')
+ if(!body.queries.length&&form.elements.enabled.checked){el('notice').textContent='Choose scanners';return}
  for(const k of ['enabled','telegram'])body[k]=form.elements[k].checked
  let r=await fetch('/momentum-radar/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ if(r.ok)dirty=!body.queries.length
  el('notice').textContent=r.ok?'Saved':(await r.json()).error
  refresh()
 }

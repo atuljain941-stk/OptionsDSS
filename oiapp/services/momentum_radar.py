@@ -1,6 +1,7 @@
 """Opt-in, bounded Radar job. No provider calls on page reads."""
 import json
 import sqlite3
+import threading
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 import pandas as pd
@@ -27,6 +28,7 @@ def install():
     alert_outbox._ensure_table()
     with db() as c:
         c.executescript("""
+        CREATE TABLE IF NOT EXISTS radar_manual(id INTEGER PRIMARY KEY, body TEXT);
         CREATE TABLE IF NOT EXISTS radar_settings(id INTEGER PRIMARY KEY, body TEXT);
         CREATE TABLE IF NOT EXISTS radar_days(day TEXT PRIMARY KEY, body TEXT);
         CREATE TABLE IF NOT EXISTS radar_frames(day TEXT, stamp TEXT, body TEXT, PRIMARY KEY(day,stamp));
@@ -43,62 +45,117 @@ def install():
 
 def settings(c):
     row = c.execute("SELECT body FROM radar_settings WHERE id=1").fetchone()
-    return {**DEFAULT, **json.loads(row[0])} if row else DEFAULT.copy()
+    cfg = {**DEFAULT, **json.loads(row[0])} if row else DEFAULT.copy()
+    cfg.setdefault("queries",[cfg["query"]] if cfg["query"] else [])
+    return cfg
 
 
 def configure(body):
-    cfg = dict(query=int(body["query"]), watchlist=int(body["watchlist"]),
+    ids = body.get("queries",[body.get("query",0)])
+    if not isinstance(ids,list):
+        raise ValueError("Expected a list of saved scanners")
+    ids = list(dict.fromkeys(int(x) for x in ids if int(x)>0))
+    if not ids and body.get("enabled"):
+        raise ValueError("Choose at least one scanner")
+    cfg = dict(queries=ids, query=ids[0] if ids else 0, watchlist=int(body["watchlist"]),
                interval=int(body["interval"]), minimum=float(body["minimum"]),
                enabled=body.get("enabled") is True, telegram=body.get("telegram") is True)
     cfg.update(liquidity.policy(body))
     if not 15<=cfg["interval"]<=3600 or not 1<=cfg["minimum"]<=10:
         raise ValueError("Invalid interval or R/R")
     with db() as c:
-        if cfg["enabled"]:
-            selection(c,cfg)
+        if ids:
+            scanners,_ = selection(c,cfg)
+            compile_queries(scanners)
         c.execute("INSERT OR REPLACE INTO radar_settings VALUES(1,?)",(json.dumps(cfg),))
     job_registry.set_enabled(KEY,cfg["enabled"])
 
 
 def selection(c,cfg):
-    row = c.execute("SELECT query_text,benchmark FROM scanner_definitions WHERE id=?",(cfg["query"],)).fetchone()
-    symbols = [r[0].upper() for r in c.execute(
-        "SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(cfg["watchlist"],))]
-    if not row or not symbols:
-        raise ValueError("Select a saved query and nonempty watchlist")
-    return row[0], row[1] or "SPY", symbols
+    scanners = []
+    for ident in cfg.get("queries",[cfg.get("query")]):
+        row = c.execute("SELECT name,query_text,benchmark FROM scanner_definitions WHERE id=?",(ident,)).fetchone()
+        if not row:
+            raise ValueError(f"Saved scanner {ident} unavailable")
+        scanners.append(row)
+    symbols = [r[0] for r in c.execute(
+        "SELECT DISTINCT upper(symbol) FROM watchlist_symbols WHERE watchlist_id=? ORDER BY 1",(cfg["watchlist"],))]
+    if not scanners or not symbols:
+        raise ValueError("Select at least one saved scanner and a nonempty watchlist")
+    return scanners,symbols
 
 
-def discover(cfg, previous, day):
+def compile_queries(scanners):
+    from ..scanners import scanner_builder as sb
+    groups = {}
+    for name,query,benchmark in scanners:
+        try:
+            root = sb._expand_scan_nodes(sb._parse_query(query), ())
+            tfs = set(sb._required_timeframes(root))
+            if tfs-{"1d","1w"} or sb._collect_function_periods(root,{"rsrank","rs_rank"}):
+                raise ValueError("Use daily/weekly queries without cross-sectional ranks")
+            price_only = (sb._price_only_filter(root) or
+                          query.strip()==sb.BUILTIN_SCANNER_QUERY_MAP["momentum radar - daily discovery"])
+            groups.setdefault((benchmark or "SPY").upper(),[]).append((name,root,tfs,price_only))
+        except Exception as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+    return groups
+
+
+def discover(cfg, previous, day, manual=False):
     from ..scanners import scanner_builder as sb
     from ..scanners.command_center import SECTORS
     with db() as c:
-        query, benchmark, symbols = selection(c,cfg)
-    root = sb._expand_scan_nodes(sb._parse_query(query), ())
-    tfs = sb._required_timeframes(root)
-    if set(tfs)-{"1d","1w"} or sb._collect_function_periods(root,{"rsrank","rs_rank"}):
-        raise ValueError("Use a daily/weekly query without cross-sectional ranks")
-    calls = sb._collect_function_nodes(root, {"squeezeon","squeeze_on","ttmsqueeze"})
-    squeeze = next((node for node in calls if not node.args),None) or sb._parse_query("SqueezeOn()")
-    price_only = sb._price_only_filter(root) or query.strip() == sb.BUILTIN_SCANNER_QUERY_MAP["momentum radar - daily discovery"]
+        scanners,symbols = selection(c,cfg)
+    groups = compile_queries(scanners)
+    counts = {name:0 for name,_,_ in scanners}
+    squeeze = sb._parse_query("SqueezeOn()")
     found, errors = [], []
+    evaluated = 0
     # Serial by design. Never enqueue the watchlist on the interactive pool.
     for i,symbol in enumerate(symbols):
-        if i % 25 == 0 and (not job_registry.is_enabled(KEY) or job_registry.is_stop_requested(KEY)):
+        if not manual and i % 25 == 0 and (not job_registry.is_enabled(KEY) or job_registry.is_stop_requested(KEY)):
             raise ValueError("Discovery interrupted")
         try:
-            ctx = sb._symbol_ctx(symbol,benchmark,tfs,defer_flow=True,defer_metadata=True)
-            d = ctx["timeframes"]["1d"]["series"]
-            close, hi, lo = d["close"],d["high"],d["low"]
-            if str(close.index[-1])[:10] != previous:
-                raise ValueError("Daily history not current")
-            d = dict(d,atr=sb._atr_series(hi,lo,close,14))
-            ctx["timeframes"]["1d"] = dict(ctx["timeframes"]["1d"],series=d)
-            if not price_only:
-                sb._enrich_scan_metadata(ctx)
-                sb._enrich_scan_flow(ctx)
-            if not sb._eval(root,ctx):
+            matched = []
+            first = None
+            atr = None
+            for benchmark,queries in groups.items():
+                try:
+                    context = sb._symbol_ctx(symbol,benchmark,["1d"],defer_flow=True,defer_metadata=True)
+                    daily = context["timeframes"]["1d"]["series"]
+                    if str(daily["close"].index[-1])[:10]!=previous:
+                        raise ValueError("Daily history not current")
+                    if atr is None:
+                        atr = sb._atr_series(daily["high"],daily["low"],daily["close"],14)
+                    snapshot = context["timeframes"]["1d"]
+                    context["timeframes"]["1d"] = dict(snapshot,series=dict(daily,atr=atr))
+                except Exception as exc:
+                    errors.append(f"{symbol} ({benchmark}): {exc}"[:160])
+                    continue
+                enriched = False
+                for name,root,tfs,price_only in queries:
+                    try:
+                        if "1w" in tfs and "1w" not in context["timeframes"]:
+                            context["timeframes"]["1w"] = sb._scan_timeframe_snapshot(symbol,benchmark,"1w")[0]
+                        if not price_only and not enriched:
+                            sb._enrich_scan_metadata(context)
+                            sb._enrich_scan_flow(context)
+                            enriched = True
+                        hit = sb._eval(root,context)
+                        evaluated += 1
+                        if hit:
+                            matched.append(name)
+                            counts[name]+=1
+                            if first is None:
+                                first = context
+                    except Exception as exc:
+                        errors.append(f"{symbol} ({name}): {exc}"[:160])
+            if not matched:
                 continue
+            ctx = first
+            d = ctx["timeframes"]["1d"]["series"]
+            close,hi,lo = d["close"],d["high"],d["low"]
             sector = sb._symbol_sector(symbol)
             etf = sb._SECTOR_ETF_BY_NAME.get(sector) or sb._sector_compare_key(sector)
             if etf not in SECTORS:
@@ -108,15 +165,17 @@ def discover(cfg, previous, day):
             weekly = close.resample("W-FRI").last()
             weekly = weekly[weekly.index.strftime("%Y-%m-%d")<=previous]
             levels = [float(op(v.tail(n))) for n in (1,5,20,60) for op,v in ((max,hi),(min,lo))]
-            found.append(dict(symbol=symbol,close=x,sector=etf,tags=tags,atr=a,levels=levels,
+            found.append(dict(symbol=symbol,scanners=matched,close=x,sector=etf,tags=tags,atr=a,levels=levels,
                               daily=1 if x>ctx["ema13"] else -1,weekly=1 if weekly.iloc[-1]>weekly.iloc[-3] else -1,
                               rank=rank))
         except Exception as exc:
             errors.append(f"{symbol}: {exc}"[:160])
+    if manual and not evaluated and errors:
+        raise ValueError("No scanner could evaluate the watchlist. "+errors[0])
     with db() as c:
         items, rejected = liquidity.screen(c,found,previous,day,cfg)
     return dict(items=items, candidates=found, liquidity_policy=liquidity.policy(cfg), rejected=rejected, matches=len(found), scanned=len(symbols), errors=len(errors), examples=errors[:3],
-                query=query, watchlist=cfg["watchlist"])
+                scanner_counts=counts, watchlist=cfg["watchlist"])
 
 
 def live(symbols,now):
@@ -256,8 +315,9 @@ def run(now):
     saved = json.loads(row[0]) if row else {}
     # Upgrade legacy sessions once. Explicit policy changes re-screen saved
     # matches where possible; no universe scan on ordinary monitoring ticks.
-    if not row or "liquidity_policy" not in saved:
+    if not row or "liquidity_policy" not in saved or saved.get("before_schedule"):
         result = discover(cfg,sessions[1],day)
+        result["market_close"] = close.isoformat()
         with db() as c:
             if settings(c)!=cfg or not job_registry.is_enabled(KEY):
                 return
@@ -283,3 +343,99 @@ def run(now):
     with db() as c:
         if settings(c)==cfg and job_registry.is_enabled(KEY):
             record(c,day,now,states,cfg["telegram"])
+
+
+def manual_status(c):
+    row = c.execute("SELECT body FROM radar_manual WHERE id=1").fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def _status(c, state, message, **extra):
+    data = dict(state=state, message=message, stamp=datetime.now(ET).isoformat(), **extra)
+    c.execute("INSERT OR REPLACE INTO radar_manual VALUES(1,?)",(json.dumps(data,allow_nan=False),))
+
+
+def manual_run(cfg, now):
+    """One explicit discovery. Off-hours previews never replace scheduled sessions."""
+    today = str(now.date())
+    calendar = schedule_for(now.year-1,str(now.date()+timedelta(days=14)))
+    upcoming = calendar[calendar.market_close>now]
+    if upcoming.empty:
+        raise ValueError("NYSE calendar unavailable")
+    session = upcoming.iloc[0]
+    day = str(upcoming.index[0])[:10]
+    sessions = [str(t)[:10] for t in calendar.loc[:day].index[-3:][::-1]]
+    result = discover(cfg,sessions[1],day,manual=True)
+    stamp = datetime.now(ET)
+    if stamp>=session.market_close:
+        raise ValueError("Session closed during discovery. Run again for the next session.")
+    result.update(discovered_at=stamp.isoformat(), market_close=session.market_close.isoformat(),
+                  before_schedule=now.hour*60+now.minute<510)
+    items = result["items"]
+    live_now = day==today and stamp>=session.market_open+timedelta(minutes=2,seconds=5)
+    states = {}
+    if items and live_now:
+        try:
+            states = evaluate(items,stamp,sessions,cfg,session.market_close)
+        except Exception as exc:
+            states = {item["symbol"]:{"state":"Live data unavailable · "+type(exc).__name__} for item in items}
+    summary = f'{result["scanned"]} scanned · {len(items)} shortlisted'
+    with db() as c:
+        if cfg!=settings(c):
+            raise ValueError("Settings changed. Run again.")
+        if day!=today:
+            result.pop("candidates",None)
+            _status(c,"done",summary+" · preview for "+day,preview=result,day=day)
+            return
+        c.execute("INSERT INTO radar_days VALUES(?,?) ON CONFLICT(day) DO UPDATE SET body=excluded.body",
+                  (day,json.dumps(result,allow_nan=False)))
+        if states:
+            # Do not consume the scheduled notifier's deduplication key.
+            c.execute("INSERT INTO radar_frames VALUES(?,?,?)",
+                      (day,stamp.isoformat(),json.dumps(states,allow_nan=False)))
+        _status(c,"done",summary+(" · checked live" if states else " · discovery only"),day=day)
+
+
+def start_manual():
+    # Acquire before returning HTTP 202. Never enqueue a second run or hold
+    # the application database open while a provider is working.
+    lock = _SQLITE_CONNECT(str(DB_PATH)+".radar-lock",timeout=0,check_same_thread=False)
+    try:
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise RuntimeError("Radar is busy. Retry after this check finishes.") from exc
+        with db() as c:
+            cfg = settings(c)
+            selection(c,cfg)
+            _status(c,"running","Scanning saved watchlist…")
+
+        def worker():
+            try:
+                manual_run(cfg,datetime.now(ET))
+            except Exception as exc:
+                with db() as c:
+                    _status(c,"error",str(exc)[:240])
+            finally:
+                lock.close()
+
+        threading.Thread(target=worker,name="radar-manual",daemon=True).start()
+    except Exception:
+        lock.close()
+        raise
+
+
+def recommendations(items,states,fresh):
+    rows = []
+    for item in items:
+        symbol = item["symbol"]
+        plan = states.get(symbol,{})
+        state = plan.get("state","Awaiting live check")
+        active = fresh and state=="Active"
+        row = dict(symbol=symbol, scanners=item.get("scanners",[]), sector=item.get("sector"), liquidity=item.get("liquidity",{}).get("score"),
+                   action="WAIT", reason=state if fresh or not plan else "Expired check")
+        if active:
+            row.update(action="BUY CALL" if plan["sign"]>0 else "BUY PUT",reason=plan["setup"],
+                       trade={k:plan[k] for k in ("option","ask","spot","stop","first","target","rr","estimate","option_rr")})
+        rows.append(row)
+    return sorted(rows,key=lambda row:row["action"]=="WAIT")
