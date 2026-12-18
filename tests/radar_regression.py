@@ -53,12 +53,13 @@ class Radar(unittest.TestCase):
             r.install()
         with r.db() as c:
             c.executescript("""
-            CREATE TABLE scanner_definitions(id,query_text,benchmark);
+            CREATE TABLE scanner_definitions(id,query_text,benchmark,name);
+            INSERT INTO scanner_definitions VALUES(2,'close > 99','SPY','Above 99'),(3,'close < 10','SPY','Below 10');
             CREATE TABLE watchlist_symbols(symbol,watchlist_id);
             INSERT INTO watchlist_symbols VALUES('ABC',1),('OTHER',2);
             CREATE TABLE options(symbol,expiration,fetch_ts,type,strike,oi,gamma,delta,bid,ask,volume,price,date);
             """)
-            c.execute("INSERT INTO scanner_definitions VALUES(1,?,'SPY')",
+            c.execute("INSERT INTO scanner_definitions VALUES(1,?,'SPY','Momentum')",
                       (sb.BUILTIN_SCANNER_QUERY_MAP["momentum radar - daily discovery"],))
             for day,oi in zip(SESSION[1:],[6000,5000]):
                 for kind,k,v in [('call',101,6000),('put',99,oi),('call',102,5000),('put',98,5000)]:
@@ -102,7 +103,7 @@ class Radar(unittest.TestCase):
         snapshot = sb._prepare_snapshot(f,f,"1d")
         schedule = pd.DataFrame(dict(market_open=[NOW.replace(hour=9,minute=30,second=0)]*3,
                                      market_close=[NOW.replace(hour=16)]*3),index=pd.to_datetime(SESSION[::-1]))
-        cfg = dict(r.DEFAULT,query=1,watchlist=1,enabled=True,telegram=True)
+        cfg = dict(r.DEFAULT,queries=[1,2,3,2],watchlist=1,enabled=True,telegram=True)
         with patch.object(r,"schedule_for",return_value=schedule), patch.object(sb,"_scan_timeframe_snapshot",return_value=(snapshot,None)) as scan, \
              patch.object(sb,"_symbol_sector",return_value="Technology"),patch.object(sb,"_enrich_scan_flow"),patch.object(sb,"_enrich_scan_metadata"):
             r.run(NOW)
@@ -115,6 +116,8 @@ class Radar(unittest.TestCase):
             with r.db() as c:
                 day = r.json.loads(c.execute("SELECT body FROM radar_days").fetchone()[0])
             self.assertEqual(len(day["items"]),1,day)
+            self.assertEqual(day["scanner_counts"],{"Momentum":1,"Above 99":1,"Below 10":0})
+            self.assertEqual(day["items"][0]["scanners"],["Momentum","Above 99"])
             self.assertEqual(day["items"][0]["liquidity"]["qualified"]["2026-12-24"]["c"],[101,102])
             for threshold,expected in ((999999,0),(20000,1)):
                 r.configure(dict(cfg,total_oi=threshold))
@@ -294,3 +297,60 @@ class Radar(unittest.TestCase):
             live = asyncio.run(mrt_live.collect(None,[("TEST",str(expiry),[101])],seconds=.05,liquidity=True))
             q = live["TEST"]["quotes"]["call:101.0"]
             self.assertEqual((q["day_volume"],q["delta"],q["bid"],q["ask"]),(1324,.4,.98,1))
+
+    def test_manual_while_paused_and_preview(self):
+        import threading
+        idx = pd.to_datetime(["2026-12-21","2026-12-22","2026-12-23","2026-12-24"])
+        openings = [datetime.combine(d.date(),NOW.time(),r.ET).replace(hour=9,minute=30) for d in idx]
+        calendar = pd.DataFrame(dict(market_open=openings,market_close=[d.replace(hour=16) for d in openings]),index=idx)
+        stamp = openings[2]+timedelta(minutes=21)
+        r.configure(dict(r.DEFAULT,query=1,watchlist=1,enabled=False,telegram=True))
+        with r.db() as c:
+            cfg = r.settings(c)
+            self.assertEqual(cfg["queries"],[1])
+            old = c.execute("SELECT COUNT(*) FROM alert_outbox").fetchone()[0]
+        done = threading.Event()
+        def fake_scan(*args,**kwargs):
+            self.assertTrue(kwargs["manual"])
+            return dict(scanned=1,errors=0,matches=1,items=[ITEM],liquidity_policy=r.liquidity.policy(cfg))
+        original = r.manual_run
+        def started(*args):
+            try:
+                original(*args)
+            finally:
+                done.set()
+        with patch.object(r,"datetime",wraps=datetime) as dt,patch.object(r,"schedule_for",return_value=calendar), \
+                patch.object(r,"discover",side_effect=fake_scan),patch.object(r,"manual_run",side_effect=started), \
+                patch.object(r,"evaluate",return_value={"ABC":{"state":"Volume"}}) as evaluate:
+            dt.now.return_value=stamp
+            r.start_manual()
+            self.assertTrue(done.wait(5))
+            evaluate.assert_called_once()
+            with r.db() as c:
+                self.assertEqual(r.manual_status(c)["state"],"done")
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM radar_frames WHERE day='2026-12-23'").fetchone()[0],1)
+                self.assertEqual(old,c.execute("SELECT COUNT(*) FROM alert_outbox").fetchone()[0])
+                self.assertFalse(r.settings(c)["enabled"])
+            dt.now.return_value=stamp.replace(hour=17)
+            original(cfg,dt.now.return_value)
+            evaluate.assert_called_once()
+            with r.db() as c:
+                self.assertEqual(r.manual_status(c)["day"],"2026-12-24")
+                self.assertFalse(c.execute("SELECT 1 FROM radar_days WHERE day='2026-12-24'").fetchone())
+
+    def test_recommendations(self):
+        for s,action in ((1,"BUY CALL"),(-1,"BUY PUT")):
+            p = e.signal(ITEM,candles(s),0,0,2)
+            q = e.contract(p,tape(s),[100+s],"2026-12-24",NOW,2)
+            states = {"ABC":dict(q,state="Active")}
+            result = r.recommendations([dict(ITEM,symbol="XYZ"),ITEM],states,True)
+            self.assertEqual([x["action"] for x in result],[action,"WAIT"])
+            self.assertEqual(result[0]["trade"]["option"],q["option"])
+            stale = r.recommendations([ITEM],states,False)[0]
+            self.assertEqual(stale["action"],"WAIT")
+            self.assertNotIn("trade",stale)
+
+    def test_reject_bad_scanner_selection(self):
+        for ids in ([],[999],[1,999]):
+            with self.assertRaises(ValueError):
+                r.configure(dict(r.DEFAULT,queries=ids,watchlist=1,enabled=True))
