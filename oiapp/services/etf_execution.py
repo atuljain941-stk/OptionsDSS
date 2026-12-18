@@ -1,7 +1,10 @@
-"""Three fixed instruments. One decision per completed 2m bar, independent of discovery."""
+"""Up to three configurable instruments. One decision per completed 2m bar, independent of discovery."""
 from contextlib import closing
 from datetime import datetime, timedelta
 import json
+import re
+import math
+from . import execution_futures as futures
 import sqlite3
 
 import pandas as pd
@@ -17,9 +20,73 @@ KEY = "etf_execution"
 SYMBOLS = ("SPY","QQQ","IWM")
 
 
+FUTURES = futures.ROOTS
+
+
+def selections(raw):
+    if not isinstance(raw,(list,tuple)) or not 1<=len(raw)<=3:
+        raise ValueError("Choose one to three symbols")
+    result=[]
+    for value in raw:
+        if not isinstance(value,str):
+            raise ValueError("Enter a ticker")
+        symbol=value.strip().upper()
+        if symbol.endswith("=F"):
+            symbol="/"+symbol[:-2]
+        if symbol not in FUTURES and not re.fullmatch(r"[A-Z]{1,6}(?:-[A-Z])?",symbol):
+            raise ValueError("Use a US stock or ETF ticker, /ES, /NQ, /RTY or /YM")
+        if symbol in result:
+            raise ValueError("Choose different symbols")
+        result.append(symbol)
+    return result
+
+
+def selected(c):
+    row=c.execute("SELECT symbols FROM etf_instruments WHERE id=1").fetchone()
+    return selections(json.loads(row[0]) if row else SYMBOLS)
+
+
+def universe(symbols):
+    return (set(symbols)-FUTURES.keys())|{"SPY"}|{FUTURES[s][0] for s in symbols if s in FUTURES}
+
+
+def proxy_plan(plan,frames):
+    """Apply the existing equity option gates in proxy units, never mix price scales."""
+    proxy,_=FUTURES[plan["symbol"]]
+    if proxy not in frames or frames[proxy][0].index[-1]!=pd.Timestamp(plan["bar"]):
+        raise ValueError("Missing synchronized "+proxy+" proxy candle")
+    ratio=float(frames[proxy][0].Close.iloc[-1])/plan["entry"]
+    if not math.isfinite(ratio) or ratio<=0:
+        raise ValueError("Invalid proxy price")
+    scaled=dict(plan,symbol=proxy)
+    for key in ("entry","stop","target","level"):
+        scaled[key]=plan[key]*ratio
+    return scaled,ratio
+
+
+def future_trade(native,confirmed,ratio,minimum):
+    sym=native["symbol"]
+    proxy,tick=FUTURES[sym]
+    sign=native["sign"]
+    # Round the stop away from entry and the proxy-limited target toward entry.
+    align=math.floor if sign>0 else math.ceil
+    snap=lambda value: round(align(round(value/tick,8))*tick,8)
+    stop=snap(native["stop"])
+    target=snap(confirmed["target"]/ratio)
+    spot=native["entry"]
+    risk=sign*(spot-stop)
+    if risk<=0 or sign*(target-spot)<minimum*risk:
+        raise ValueError("Insufficient room after futures tick rounding")
+    return dict(native,spot=spot,stop=stop,target=target,first=spot+sign*risk,
+                rr=round(sign*(target-spot)/risk,2),future=True,proxy=proxy,
+                option="Long future" if sign>0 else "Short future",
+                build=confirmed["build"],unwind=confirmed["unwind"],walls=confirmed["walls"],delta=confirmed["delta"])
+
+
 def install():
     with radar.db() as c:
         c.executescript("""
+        CREATE TABLE IF NOT EXISTS etf_instruments (id INTEGER PRIMARY KEY, symbols TEXT);
         CREATE TABLE IF NOT EXISTS etf_strategy (id INTEGER PRIMARY KEY, mode TEXT);
         CREATE TABLE IF NOT EXISTS etf_preferences (id INTEGER PRIMARY KEY, telegram INTEGER, revision INTEGER);
         CREATE TABLE IF NOT EXISTS etf_decisions (
@@ -30,7 +97,7 @@ def install():
         """)
     if job_registry._get_state_row(KEY) is None:
         job_registry.set_enabled(KEY,False)
-    job_registry.register_job(KEY,"ETF execution","SPY, QQQ and IWM · completed 2m",
+    job_registry.register_job(KEY,"ETF execution","Up to three symbols · completed 2m",
                               "interval",{"interval_min":.25},group="Scanners",run_now_fn=tick,editable=False)
     from .unified_scheduler import register
     register(KEY,tick,15,ready=ready)
@@ -54,7 +121,7 @@ def preferences(c):
     state=rows.get(KEY)
     paused=job_registry._GLOBAL_PAUSE_KEY not in rows or bool(rows[job_registry._GLOBAL_PAUSE_KEY]["enabled"])
     mode=c.execute("SELECT mode FROM etf_strategy WHERE id=1").fetchone()
-    return dict(mode=mode[0] if mode else "classic",selected=bool(state and state["enabled"]),paused=paused,etf_only=job_registry.paused_etf(rows),enabled=job_registry.enabled_from_rows(KEY,rows),telegram=bool(row and row[0]),revision=row[1] if row else 0)
+    return dict(symbols=selected(c),mode=mode[0] if mode else "classic",selected=bool(state and state["enabled"]),paused=paused,etf_only=job_registry.paused_etf(rows),enabled=job_registry.enabled_from_rows(KEY,rows),telegram=bool(row and row[0]),revision=row[1] if row else 0)
 
 
 def configure(body):
@@ -65,6 +132,9 @@ def configure(body):
     if body.get("mode","classic") not in ("classic","pullback"):
         raise ValueError("Invalid ETF strategy")
     with radar.db() as c:
+        if "symbols" in body:
+            names=selections(body["symbols"])
+            c.execute("INSERT OR REPLACE INTO etf_instruments VALUES(1,?)",(json.dumps(names),))
         if "mode" in body:
             c.execute("INSERT OR REPLACE INTO etf_strategy VALUES(1,?)",(body["mode"],))
         c.execute("""INSERT INTO etf_preferences VALUES(1,?,1)
@@ -85,20 +155,25 @@ def view(now):
     data = json.loads(row[1]) if row else {}
     current = cfg["enabled"] and data.get("revision")==cfg["revision"]
     rows = []
-    for sym in SYMBOLS:
+    for sym in cfg["symbols"]:
         r = data.get("rows",{}).get(sym,{})
         if current and r.get("state")=="Entry" and r["expires"]<=now.timestamp()<r["expires"]+130:
             r=dict(state="Tracking",reason="Entry expired · no chase",tracking=r["tracking"],expires=r["expires"]+130)
         if not current or now.timestamp()>=r.get("expires",0):
             r = dict(state="Waiting" if cfg["enabled"] else "Off",
                      reason="Awaiting fresh completed bars" if cfg["enabled"] else "Monitoring disabled")
+        if sym in FUTURES:
+            r=dict(r,proxy=FUTURES[sym][0])
         rows.append(dict(r,symbol=sym))
     return dict(**cfg,rows=rows,alerts=alerts,stamp=row[0] if row else None,now=now.timestamp())
 
 
-def context(sym,previous,replay=False):
-    daily = history(sym,"1d")
-    if replay and daily is not None:
+def context(sym,previous,replay=False,daily=None):
+    if sym not in FUTURES:
+        daily = history(sym,"1d")
+    elif daily is None:
+        raise ValueError("tastytrade daily history unavailable")
+    if (replay or sym in FUTURES) and daily is not None:
         daily=daily.loc[daily.index.strftime("%Y-%m-%d")<=previous]
     if daily is None or len(daily)<60 or str(daily.index[-1].date())!=previous:
         raise ValueError("Prior session history unavailable")
@@ -116,7 +191,7 @@ def context(sym,previous,replay=False):
     item = dict(symbol=sym,close=x,levels=list(levels.values()),sources=levels,atr=a,
                 daily=1 if x>series["ema13"].iloc[-1] else -1,
                 weekly=1 if weekly.iloc[-1]>weekly.iloc[-3] else -1,sector=sym,rank=0)
-    if replay:
+    if replay or sym in FUTURES:
         return item
     try:
         four = history(sym,"4h")
@@ -226,17 +301,36 @@ def tracking(trade,stamp):
 def evaluate(now,sessions,close,cfg,prior):
     from .delta_flow_live import recent_net
     from .mrt_live import validate
+    symbols=cfg.get("symbols",SYMBOLS)
+    radar.execution_symbols(universe(symbols))
     try:
-        data = radar.live(set(SYMBOLS),now)
+        data = radar.live(universe(symbols),now)
     except Exception:
         data = {}
     strategy=cfg.get("mode")=="pullback"
-    bases=pullback.seeds(SYMBOLS,*sessions[:2]) if strategy else {}
+    equities=[s for s in symbols if s not in FUTURES]
+    bases=pullback.seeds(equities,*sessions[:2]) if strategy and equities else {}
+    snapshots=futures.load(symbols,now)
     rows,plans,requests = {},{},[]
-    for sym in SYMBOLS:
+
+    native={}
+    for sym in symbols:
         try:
+            if sym in FUTURES:
+                snapshot=snapshots.get(sym)
+                if not snapshot or "1m" not in snapshot:
+                    raise ValueError("No tastytrade futures candles · check CME access")
+                if prior.get(sym,{}).get("tracking") and not prior[sym]["tracking"].get("done") and prior[sym].get("contract")!=snapshot["contract"]:
+                    raise ValueError("Futures contract changed · review previous plan")
+                minutes=snapshot["1m"]
+                try:
+                    data[sym]=engine.bars(minutes,now)
+                except ValueError:
+                    raise ValueError("No fresh 2m bar · last minute "+minutes.index[-1].strftime("%m-%d %H:%M ET"))
+                if strategy and "15m" in snapshot:
+                    bases[sym]=pullback.seed(snapshot["15m"],*sessions[:2],schedule_for(now.year-1,sessions[0]))
             if sym not in data:
-                raise ValueError("Missing current ETF or SPY bars")
+                raise ValueError("Missing current bars")
             before=prior.get(sym,{})
             two,q,_,_=data[sym]
             if strategy:
@@ -253,7 +347,7 @@ def evaluate(now,sessions,close,cfg,prior):
                 continue
             if "SPY" not in data:
                 raise ValueError("Missing market reference")
-            item = context(sym,sessions[1])
+            item = context(sym,sessions[1],daily=snapshot.get("1d")) if sym in FUTURES else context(sym,sessions[1])
             if strategy:
                 row,plan=pullback.assess(item,frames,data["SPY"][3],cfg["minimum"])
             else:
@@ -262,7 +356,12 @@ def evaluate(now,sessions,close,cfg,prior):
             if not plan:
                 continue
             row["state"]="Wait"
-            flow = recent_net(sym,now)
+            if sym in FUTURES:
+                original=plan
+                plan,ratio=proxy_plan(original,data)
+                native[sym]=(original,ratio)
+                item=dict(item,symbol=plan["symbol"],close=plan["entry"])
+            flow = recent_net(plan["symbol"],now)
             if flow is not None and flow*plan["sign"]<=0:
                 raise ValueError("Opposing rolling delta")
             with radar.db() as c:
@@ -270,8 +369,15 @@ def evaluate(now,sessions,close,cfg,prior):
                 if not passed:
                     raise ValueError(next(iter(rejected),"Liquidity unavailable"))
                 plan["qualified_strikes"]=passed[0]["liquidity"]["qualified"]
-                requests.append(radar.shortlist(c,plan,now,sessions,cfg))
-                plans[sym]=plan
+                req=radar.shortlist(c,plan,now,sessions,cfg)
+                previous=next((q for q in requests if q[0]==req[0]),None)
+                if previous:
+                    if previous[1]!=req[1]:
+                        raise ValueError("Proxy expiry conflict")
+                    previous[2].extend(k for k in req[2] if k not in previous[2])
+                else:
+                    requests.append((req[0],req[1],list(req[2])))
+                plans[sym]=(plan,req)
         except Exception as exc:
             if prior.get(sym,{}).get("tracking") and not prior[sym]["tracking"].get("done"):
                 rows[sym]=dict(tracking=prior[sym]["tracking"])
@@ -282,13 +388,17 @@ def evaluate(now,sessions,close,cfg,prior):
         except Exception:
             tape={}
         stamp=datetime.now(ET)
-        for sym,expiry,strikes in requests:
+        for sym,(p,(underlying,expiry,strikes)) in plans.items():
             try:
-                p=plans[sym]
                 bar_end=datetime.fromisoformat(p["bar"])+timedelta(minutes=2)
                 if stamp>=close or not 0<=(stamp-bar_end).total_seconds()<=60:
                     raise ValueError("Late confirmation")
-                trade=engine.contract(p,tape.get(sym,{}),strikes,expiry,stamp,cfg["minimum"],cfg)
+                trade=engine.contract(p,tape.get(underlying,{}),strikes,expiry,stamp,cfg["minimum"],cfg)
+                if sym in native:
+                    p,ratio=native[sym]
+                    trade=future_trade(p,trade,ratio,cfg["minimum"])
+                    trade["contract"]=snapshots[sym]["contract"]
+                    trade["option"]+=" "+trade["contract"]
                 tr=tracking(trade,stamp)
                 if strategy:
                     tr.update(levels=p["levels"],original_target=trade["target"],zones=rows[sym]["zones"])
@@ -296,7 +406,12 @@ def evaluate(now,sessions,close,cfg,prior):
                                  expires=min(close.timestamp(),stamp.timestamp()+30))
             except (ValueError,KeyError,TypeError) as exc:
                 rows[sym]["reason"]=str(exc)[:96]
-    for row in rows.values():
+    for sym,row in rows.items():
+        if sym in FUTURES:
+            contract=snapshots.get(sym,{}).get("contract")
+            if row.get("tracking"):
+                contract=prior.get(sym,{}).get("contract") if row["reason"].startswith("Futures contract changed") else contract
+            row.update(proxy=FUTURES[sym][0],contract=contract or prior.get(sym,{}).get("contract"))
         row.setdefault("expires",min(close.timestamp(),(int(now.timestamp())//120+1)*120+5))
     return rows
 
@@ -310,6 +425,9 @@ def notice(row,prior):
         reason=tr["status"].removeprefix("Exit · ")
         return "Exit",f'EXIT · {sym} {tr["option"]} · {reason} · stop {tr.get("trail",tr["stop"]):.2f} · target {tr["target"]:.2f}'
     if state=="Entry":
+        t=row["trade"]
+        if t.get("future"):
+            return "Entry",f'ENTRY · {sym} {t["option"]} · 2m close {t["spot"]:.2f} · SL {t["stop"]:.2f} · T1 {t["first"]:.2f} T2 {t["target"]:.2f} · {t["rr"]}R · {t["proxy"]} proxy · expires '+datetime.fromtimestamp(row["expires"],ET).strftime("%H:%M:%S ET")
         return "Entry","ENTRY · "+engine.message(row["trade"])+" | expires "+datetime.fromtimestamp(row["expires"],ET).strftime("%H:%M:%S ET")
     return None,None
 
@@ -360,14 +478,16 @@ def tick():
             last=c.execute("SELECT body FROM etf_decisions WHERE day=? ORDER BY bucket DESC LIMIT 1",(day,)).fetchone()
             prior=json.loads(last[0]) if last else {}
             policy=radar.settings(c)
+            policy["symbols"]=cfg["symbols"]
             policy["mode"]=cfg["mode"]
             policy["minimum"]=max(2,policy["minimum"])
         sessions=[str(t.date()) for t in cal.index[-3:][::-1]]
+        radar.execution_symbols(universe(cfg["symbols"]))
         # A provider may still be finalizing the minute. Retry on the next
         # scheduler tick before spending an options validation window.
         if now.timestamp()%120<35:
             try:
-                if len(radar.live(set(SYMBOLS),now))<len(SYMBOLS):
+                if not radar.live(universe(cfg["symbols"]),now) and not set(cfg["symbols"])&FUTURES.keys():
                     return
             except Exception:
                 return

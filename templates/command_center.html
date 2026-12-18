@@ -56,10 +56,10 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 @media(max-width:760px){ #etfGrid{grid-template-columns:1fr}#execution{margin:12px 0}}
 </style></head><body{% if request.args.get("embedded") == "1" %} class="embedded"{% endif %}><main><header><div><small>OPTIONSDSS / MARKET INTELLIGENCE</small><h1>Trading Command Center</h1><p class="muted">Market context · Rotation · Catalysts · Focus list</p></div><div class="toolbar"><a href="/" target="_blank" rel="noopener">Main app ↗</a><select id="watchlist" aria-label="Watchlist"></select><button id="quote-refresh">Refresh prices</button><button id="refresh">Refresh saved data</button></div></header>
 <div id="status" role="status" class="muted">Loading saved snapshots…</div><div><small id="quote-status" class="muted">Yahoo Finance · loading prices…</small><section id="market" class="market"></section></div>
-<section id="execution" aria-label="ETF execution">
-<div class="etfHead"><h2>ETF execution</h2><small id="etfStamp">Checking monitor…</small>
+<section id="execution" aria-label="ETF &amp; futures execution">
+<div class="etfHead"><h2>ETF &amp; futures execution</h2><small id="etfStamp">Checking monitor…</small>
 <button data-popup="etfDetail">Plan &amp; levels</button><button data-popup="oiPanel">OI changes</button>
-<button data-popup="etfReplay">Replay</button><button data-popup="etfConfig">Alerts &amp; history</button></div>
+<button data-popup="etfReplay">Replay</button><button data-popup="etfConfig">Symbols, alerts &amp; history</button></div>
 <div id="etfGrid"></div><div id="billboard"></div></section>
 <div class="layout"><div class="stack"><section class="panel"><div class="head"><h2>Sector rotation</h2><a href="/?tab=sectors" target="_blank" rel="noopener">Full sectors ↗</a></div><small>5-session return vs SPY · price proxy</small><div id="sectors"></div></section><section class="panel"><div class="head"><h2>Research shortcuts</h2></div><div class="links"><a href="/?tab=gexplan" target="_blank" rel="noopener">GEX plan ↗</a><a href="/?tab=oibuildup" target="_blank" rel="noopener">OI buildup ↗</a><a href="/?tab=price-patterns" target="_blank" rel="noopener">Price patterns ↗</a><a href="/?tab=regime" target="_blank" rel="noopener">Market regime ↗</a><a href="/mrt-scanner/" target="_blank" rel="noopener">Mean reversion ↗</a><a href="/mrt-scanner/momentum" target="_blank" rel="noopener">Momentum ↗</a><a href="/premarket-plan/positional" target="_blank" rel="noopener">Positional intelligence ↗</a><a href="/?tab=news" target="_blank" rel="noopener">Market news ↗</a></div></section></div>
 <div class="stack"><section class="panel"><div class="head"><h2>Earnings radar</h2><a href="/earnings/intelligence" target="_blank" rel="noopener">Intelligence ↗</a></div><div id="earnings"></div></section><section class="panel"><div class="head"><h2>Previous session earnings</h2><a href="/?tab=earnings&amp;view=detail" target="_blank" rel="noopener">Analyze symbol ↗</a></div><div id="saved"></div></section></div>
@@ -77,18 +77,36 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 </section>
 </dialog>
 <dialog id="etfReplay" class="etfDialog"><button style="float:right" onclick="this.closest('dialog').close()">Close</button>
-<h2>ETF replay · price action only</h2>
+<h2>Execution replay · price action only</h2>
 <p>Choose a completed session within the last seven calendar days. The earliest available date depends on prior bar coverage.</p>
-<select id="replaySymbol" aria-label="Replay ETF"><option>SPY</option><option>QQQ</option><option>IWM</option></select>
+<select id="replaySymbol" aria-label="Replay symbol"><option>SPY</option><option>QQQ</option><option>IWM</option></select>
 <input type="date" id="replayDay" aria-label="Session date"><button id="runEtfReplay">Compare rules</button>
 <p id="replayInfo" role="status"></p><div id="replaySummary"></div>
 <p class="muted">Each model follows one theoretical underlying trade at a time from its trigger close. Fixed exits use the initial stop and T2. Runner exits use a trailing stop, confirmed EMA loss or the last mapped level. Open trades end at the close. R is the original entry-to-stop distance. Ambiguous bars are excluded from R. No historical options, OI, live flow, spreads, costs or actual fills are simulated.</p>
 <div id="replayEvents"></div></dialog>
 <dialog id="etfConfig" class="etfDialog"><button style="float:right" onclick="this.closest('dialog').close()">Close</button>
-<h2>ETF monitoring</h2>
+<h2>Execution symbols</h2>
+<p>Choose up to three US stocks, ETFs or index futures. Leave unused slots blank.</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<input id="slot0" aria-label="Symbol 1" placeholder="SPY" size="9" maxlength="8" list="executionChoices">
+<input id="slot1" aria-label="Symbol 2" placeholder="QQQ" size="9" maxlength="8" list="executionChoices">
+<input id="slot2" aria-label="Symbol 3" placeholder="IWM" size="9" maxlength="8" list="executionChoices"></div>
+<datalist id="executionChoices"><option>SPY</option><option>QQQ</option><option>IWM</option><option>DIA</option>
+<option value="/ES">S&amp;P 500</option><option value="/MES">Micro S&amp;P 500</option>
+<option value="/NQ">Nasdaq 100</option><option value="/MNQ">Micro Nasdaq 100</option>
+<option value="/RTY">Russell 2000</option><option value="/M2K">Micro Russell 2000</option>
+<option value="/YM">Dow</option><option value="/MYM">Micro Dow</option></datalist>
+<p>Quick fill <button id="slotEtfs">ETFs</button> <button id="slotMini">E-minis</button> <button id="slotMicro">Micros</button></p>
+<details><summary>Futures symbols and data</summary>
+<table><tr><th>Index</th><th>Mini</th><th>Micro</th><th>Options proxy</th></tr>
+<tr><td>S&amp;P 500</td><td>/ES</td><td>/MES</td><td>SPY</td></tr>
+<tr><td>Nasdaq 100</td><td>/NQ</td><td>/MNQ</td><td>QQQ</td></tr>
+<tr><td>Russell 2000</td><td>/RTY</td><td>/M2K</td><td>IWM</td></tr>
+<tr><td>Dow</td><td>/YM</td><td>/MYM</td><td>DIA</td></tr></table>
+<p>Use the slash prefix. Tastytrade supplies active-month futures candles. Monitoring follows NYSE hours, with 04:00–09:30 ET for premarket levels. Replay uses the current contract’s history. Entries require fresh bars and ETF options confirmation. Futures levels are in points. No orders are placed.</p></details>
 <label>Strategy <select id="etfMode"><option value="classic">Classic · fixed targets</option><option value="pullback">Premarket pullback · runner</option></select></label>
-<small>Pullback mode waits for a 15m close through the premarket high or low, a retest or flag and a volume-confirmed 2m break. EMA13 guides management. EMA50 and EMA200 provide context. Saving changes resets current monitoring plans.</small><label><input type="checkbox" id="etfOn"> Monitor SPY, QQQ and IWM during NYSE hours</label>
-<label id="etfOnlyLabel" hidden><input type="checkbox" id="etfOnly"> Allow ETF execution while background processes are paused</label>
+<small>Pullback mode waits for a 15m close through the premarket high or low, a retest or flag and a volume-confirmed 2m break. EMA13 guides management. EMA50 and EMA200 provide context. Saving changes resets current monitoring plans.</small><label><input type="checkbox" id="etfOn"> Monitor selected symbols during NYSE hours</label>
+<label id="etfOnlyLabel" hidden><input type="checkbox" id="etfOnly"> Allow this monitor to run while background processes are paused</label>
 <small id="etfOnlyHelp" hidden>Leaves other scanners paused. The premarket plan keeps its existing exception. Changing the global pause clears this choice. Resuming globally can start other saved jobs.</small>
 <label><input type="checkbox" id="etfSend"> Telegram · confirmed entries and exits only</label>
 <button id="etfSave">Save settings</button> <small id="etfFeedback" role="status"></small>
@@ -264,20 +282,21 @@ function drawEtfs(){
  grid.replaceChildren();details.replaceChildren()
  const clock=etfData?etfData.now+(Date.now()-etfData.received)/1000:0
  const trend=n=>n>0?'↑':n<0?'↓':'—'
- for(const symbol of ['SPY','QQQ','IWM']){
+ for(const symbol of etfData?.symbols||['SPY','QQQ','IWM']){
   const saved=etfPlan.find(x=>x.ticker===symbol),levels=saved?.levels||{}
   let r=etfData?.rows.find(x=>x.symbol===symbol)||{state:'Waiting',reason:'Awaiting monitor'}
   if(r.expires&&clock>=r.expires)r=r.trade?{state:'Tracking',reason:'Entry expired · no chase',tracking:r.tracking}:{state:'Waiting',reason:'Awaiting next bar'}
   const card=node('article',null,'etfCard'),top=node('div',null,'etfTop')
   card.dataset.state=r.state
   const t=r.tracking,trade=r.trade
-  const title=r.state==='Entry'?(r.sign>0?'CALL':'PUT')+' · '+Math.ceil(r.expires-clock)+'s':r.state.toUpperCase()+
+  const title=r.state==='Entry'?(trade?.future?(trade.sign>0?'LONG':'SHORT'):(r.sign>0?'CALL':'PUT'))+' · '+Math.ceil(r.expires-clock)+'s':r.state.toUpperCase()+
     (['Watch','Armed'].includes(r.state)?' · NO ENTRY':'')
-  top.append(node('b',symbol+(r.price?'  '+fmt(r.price):'')),node('span',title,'etfState'))
+  top.append(node('b',symbol+(r.contract?' · '+r.contract:'')+(r.price?'  '+fmt(r.price):'')),node('span',title,'etfState'))
   card.append(top)
   let headline=r.reason
   if(r.state==='Armed')headline=r.setup+' · watch '+(r.sign>0?'above ':'below ')+fmt(r.trigger)+' · invalid '+fmt(r.invalid)
-  if(trade)headline='Entry '+fmt(trade.spot)+' · '+trade.option+' @ '+fmt(trade.ask)+' · '+trade.rr+'R'
+  if(trade?.future)headline='Trigger '+fmt(trade.spot)+' · '+trade.rr+'R · '+trade.proxy+' proxy'
+  else if(trade)headline='Entry '+fmt(trade.spot)+' · '+trade.option+' @ '+fmt(trade.ask)+' · '+trade.rr+'R'
   if(r.state==='Watch')headline+=' · '+fmt(r.anchor)
   card.append(node('p',headline))
   const risk=node('div',null,'etfRisk')
@@ -286,24 +305,32 @@ function drawEtfs(){
     [['Prior low',levels.prior_day_low],['Gamma flip',levels.gex_flip],['Prior high',levels.prior_day_high]]
   for(const [k,v] of fields){const field=node('span');field.append(node('small',k),node('span',fmt(v)));risk.append(field)}
   card.append(risk)
-  const line=t?(trade?'Est. T2 '+pct(trade.estimate)+' · no chase':('Original entry '+fmt(t.spot)+' · '+t.option)):
+  const line=t?(trade?.future?'Futures points':trade?'Est. T2 '+pct(trade.estimate)+' · no chase':('Original entry '+fmt(t.spot)+' · '+t.option)):
     r.zones?'PM '+fmt(r.zones.pml)+' – '+fmt(r.zones.pmh)+' · 15m EMA13 '+fmt(r.emas[0]):
     r.daily?'W '+trend(r.weekly)+'   D '+trend(r.daily)+'   1h '+trend(r.hour)+'   15m '+trend(r.quarter)+'   ·   4h RSI diff '+fmt(r.rsi,1):
     saved?'Saved plan · expected move ±'+fmt(saved.implied_move_pct)+'%':'No current plan'
-  card.append(node('small',line));grid.append(card)
+  card.append(node('small',r.proxy?'Tastytrade · '+r.proxy+' options proxy · '+line:line));grid.append(card)
   const detail=node('article');detail.append(node('b',symbol+' · '+r.state),node('p',r.reason))
   const z=r.zones||t?.zones
   if(z)detail.append(node('p','Premarket '+fmt(z.pml)+' – '+fmt(z.pmh)+' · prior high zone '+z.pdh.map(x=>fmt(x)).join(' – ')+' · prior low zone '+z.pdl.map(x=>fmt(x)).join(' – ')))
   if(r.emas)detail.append(node('small','15m EMA 13 / 50 / 200   '+r.emas.map(x=>fmt(x)).join(' / ')+' · 2m EMA 13 / 50   '+r.fast.map(x=>fmt(x)).join(' / ')+(r.accepted?' · accepted '+r.accepted.slice(11,16)+' ET':'')))
   if(t?.original_target)detail.append(node('p','Initial stop '+fmt(t.stop)+' · initial T2 '+fmt(t.original_target)+' · current invalidation '+fmt(t.trail??t.stop)))
   if(r.evidence)detail.append(node('small','Near '+fmt(r.anchor)+' · '+r.evidence.join(' / ')+' · since open '+pct(r.change)+' vs SPY '+pct(r.market)+(r.rsi_bar?' · 4h bar '+r.rsi_bar.slice(0,16)+' ET':'')))
-  if(trade)detail.append(node('p','OI change '+trade.build+' · opposing reduction '+trade.unwind+' · gamma walls '+trade.walls.join(' / ')+' · delta flow '+fmt(trade.delta,0)+' · volume '+fmt(trade.rvol,1)+'× · confirmation '+r.lag+'s after close'))
+  if(trade)detail.append(node('p',(trade.proxy?trade.proxy+' proxy · ':'')+'OI change '+trade.build+' · opposing reduction '+trade.unwind+' · gamma walls '+trade.walls.join(' / ')+' · delta flow '+fmt(trade.delta,0)+' · volume '+fmt(trade.rvol,1)+'× · confirmation '+r.lag+'s after close'))
   if(t)detail.append(node('p',t.option+' · '+t.status+' · '+t.published.slice(11,19)+' ET'))
   details.append(detail)
  }
 }
+function fillSlots(names){
+ for(let i=0;i<3;i++)$('slot'+i).value=names[i]||''
+}
+$('slotEtfs').onclick=()=>fillSlots(['SPY','QQQ','IWM'])
+$('slotMini').onclick=()=>fillSlots(['/ES','/NQ','/RTY'])
+$('slotMicro').onclick=()=>fillSlots(['/MES','/MNQ','/M2K'])
 for(const button of document.querySelectorAll('[data-popup]'))button.onclick=()=>{
  if(button.dataset.popup==='etfConfig'){
+  if(!etfData){etfLoad();$('etfStamp').textContent='Loading settings · reopen when ready';return}
+  fillSlots(etfData.symbols)
   $('etfOnlyLabel').hidden=$('etfOnlyHelp').hidden=!etfData?.paused
   $('etfOnly').checked=!!etfData?.etf_only
   $('etfMode').value=etfData?.mode||'classic';$('etfOn').checked=!!etfData?.selected;$('etfSend').checked=!!etfData?.telegram;$('etfFeedback').textContent=''
@@ -314,17 +341,23 @@ async function etfLoad(save=false){
  if(etfBusy||(!save&&document.hidden))return
  etfBusy=true;$('etfSave').disabled=true
  try{
-  const opts=save?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:$('etfMode').value,etf_only:$('etfOn').checked&&$('etfOnly').checked,enabled:$('etfOn').checked,telegram:$('etfSend').checked})}:{}
+  const opts=save?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbols:[0,1,2].map(i=>$('slot'+i).value.trim().toUpperCase()).filter(Boolean),mode:$('etfMode').value,etf_only:$('etfOn').checked&&$('etfOnly').checked,enabled:$('etfOn').checked,telegram:$('etfSend').checked})}:{}
   const started=Date.now()
   const res=await fetch('/momentum-radar/etfs',{...opts,cache:'no-store',signal:AbortSignal.timeout(8000)})
   const data=await res.json()
   if(!res.ok)throw Error(data.error||'Unavailable')
+  if(JSON.stringify(data.symbols)!==JSON.stringify(etfData?.symbols)){
+   const select=$('replaySymbol'),previous=select.value
+   select.replaceChildren(...data.symbols.map(name=>node('option',name)))
+   if(data.symbols.includes(previous))select.value=previous
+  }
+  if(save)fillSlots(data.symbols)
   etfData={...data,received:started}
-  $('etfStamp').textContent=(data.mode==='pullback'?'PM pullback · ':'Classic · ')+(data.enabled?(data.etf_only?'ETF exception · 2m':'Monitoring · 2m'):data.selected?'Paused · see Alerts & history':'Off')+(data.telegram?' · Telegram':'')+(data.stamp?' · last check '+data.stamp.slice(11,19)+' ET':'')
+  $('etfStamp').textContent=(data.mode==='pullback'?'PM pullback · ':'Classic · ')+(data.enabled?(data.etf_only?'Monitor exception · 2m':'Monitoring · 2m'):data.selected?'Paused · see Alerts & history':'Off')+(data.telegram?' · Telegram':'')+(data.stamp?' · last check '+data.stamp.slice(11,19)+' ET':'')
   if(save)$('etfFeedback').textContent=data.enabled?'Monitoring enabled':data.selected?'Saved · global scheduler paused':'Disabled'
   if(data.alerts.length)table('etfHistory',['Time','Delivery','Message'],data.alerts.map(x=>[x.stamp.slice(11,19),x.status,x.message]))
   else empty('etfHistory','No alerts today')
- }catch(e){etfData=null;$('etfStamp').textContent='Monitor unavailable';if(save)$('etfFeedback').textContent=e.message}
+ }catch(e){if(!save)etfData=null;$('etfStamp').textContent='Monitor unavailable';if(save)$('etfFeedback').textContent=e.message}
  finally{etfBusy=false;$('etfSave').disabled=false;drawEtfs()}
 }
 $('runEtfReplay').onclick=async()=>{
@@ -337,7 +370,7 @@ $('runEtfReplay').onclick=async()=>{
   const res=await fetch('/momentum-radar/etfs/replay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({day,symbol}),signal:AbortSignal.timeout(45000)})
   const d=await res.json()
   if(!res.ok)throw Error(d.error||'Unavailable')
-  info.textContent=symbol+' · '+day+' ET · '+d.minimum+'R minimum · PM low '+fmt(d.zones.pml)+' · high '+fmt(d.zones.pmh)
+  info.textContent=symbol+(d.contract?' '+d.contract:'')+' · '+day+' ET · '+d.minimum+'R minimum · PM low '+fmt(d.zones.pml)+' · high '+fmt(d.zones.pmh)
   table('replaySummary',['Model','Trades','Positive','Unknown','Total R'],d.summary.map(x=>[x.mode,x.trades,x.wins,x.unknown,fmt(x.total)]))
   if(d.events.length)table('replayEvents',['ET','Model','Event','Entry','Stop','Target','R'],d.events.map(x=>[x.time,x.mode,x.status,fmt(x.entry),fmt(x.stop),fmt(x.target),fmt(x.r)]))
   else empty('replayEvents','No qualifying price setups in this session.')

@@ -274,8 +274,9 @@ _replaying=Lock()
 def replay(sym,day,now):
     """Manual, read-only comparison over Yahoo's recent one-minute window."""
     from . import etf_execution as execution
-    if sym not in execution.SYMBOLS:
-        raise ValueError("Choose SPY, QQQ or IWM")
+    with execution.radar.db() as c:
+        if sym not in execution.selected(c):
+            raise ValueError("Choose a saved execution symbol")
     if not _replaying.acquire(blocking=False):
         raise ValueError("A replay is already running")
     try:
@@ -286,21 +287,32 @@ def replay(sym,day,now):
         if day not in cal.index or cal.loc[day].market_close>now:
             raise ValueError("Choose a completed NYSE session")
         previous=str(cal.loc[:day].index[-2].date())
-        item=execution.context(sym,previous,replay=True)
+        future=sym in execution.FUTURES
+        if future:
+            # Use the current active contract's own history and disclose it.
+            snap=execution.futures.load([sym],now,replay=True).get(sym,{})
+            if not all(k in snap for k in ("1d","15m","1m")):
+                raise ValueError("Missing tastytrade futures history")
+            item=execution.context(sym,previous,replay=True,daily=snap["1d"])
+        else:
+            item=execution.context(sym,previous,replay=True)
         with execution.radar.db() as c:
             minimum=max(2,execution.radar.settings(c)["minimum"])
         names=sorted({sym,"SPY"})
         def fetch(names,period,tf,extended):
             return yf.download(names,period=period,interval=tf,group_by="ticker",threads=2,
                                prepost=extended,auto_adjust=False,progress=False,ignore_tz=False,timeout=8)
-        batch=fetch(names,"7d","1m",False)
-        base=seed(fetch([sym],"1mo","15m",True)[sym],day,previous,cal)
+        batch=fetch(["SPY"] if future else names,"7d","1m",False)
+        base=seed(snap["15m"] if future else fetch([sym],"1mo","15m",True)[sym],day,previous,cal)
         end=cal.loc[day].market_close
         data={}
         for name in names:
-            minutes=regular(batch[name],cal)
+            minutes=regular(snap["1m"] if future and name==sym else batch[name],cal)
             data[name]=engine_bars(minutes,end.to_pydatetime().astimezone(ET))
-        return compare(item,data[sym],data["SPY"][0],base,minimum,day,cal.loc[day])
+        result=compare(item,data[sym],data["SPY"][0],base,minimum,day,cal.loc[day])
+        if future:
+            result["contract"]=snap["contract"]
+        return result
     finally:
         _replaying.release()
 

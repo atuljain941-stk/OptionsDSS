@@ -200,6 +200,17 @@ def live(symbols,now):
 
 
 _ETF_WARMUP={}
+_execution_names=frozenset(("SPY","QQQ","IWM"))
+
+
+def execution_symbols(names):
+    global _execution_names
+    with _BAR_LOCK:
+        _execution_names=frozenset(names)
+        for warm in _ETF_WARMUP.values():
+            for stale in warm.keys()-_execution_names:
+                del warm[stale]
+
 
 _MINUTE_LOCK=threading.Lock()
 _MINUTES={}
@@ -225,7 +236,7 @@ def minute_batch(symbols,now,period):
 
 def _live_batch(symbols,now):
     # Prior session supplies early hourly/15m structure and the volume baseline.
-    etfs=set(symbols).intersection(("SPY","QQQ","IWM"))
+    etfs=set(symbols).intersection(_execution_names)
     if now.date() not in _ETF_WARMUP:
         _ETF_WARMUP.clear()
         _ETF_WARMUP[now.date()]={}
