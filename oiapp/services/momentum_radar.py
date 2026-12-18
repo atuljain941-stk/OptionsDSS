@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 import pandas as pd
 from ..config import DB_PATH, _SQLITE_CONNECT
+from . import radar_liquidity as liquidity
 from . import alert_outbox, job_registry, radar_engine as engine
 from .delta_flow import ET
 from .mrt_bars import schedule_for
@@ -12,7 +13,7 @@ from .positioning_access import positioning
 from .momentum_engine import discovery_tags
 
 KEY = "momentum_radar"
-DEFAULT = dict(query=0, watchlist=0, interval=30, minimum=2, enabled=False, telegram=False)
+DEFAULT = dict(query=0, watchlist=0, interval=30, minimum=2, **liquidity.DEFAULTS, enabled=False, telegram=False)
 
 
 @contextmanager
@@ -42,13 +43,14 @@ def install():
 
 def settings(c):
     row = c.execute("SELECT body FROM radar_settings WHERE id=1").fetchone()
-    return json.loads(row[0]) if row else DEFAULT.copy()
+    return {**DEFAULT, **json.loads(row[0])} if row else DEFAULT.copy()
 
 
 def configure(body):
     cfg = dict(query=int(body["query"]), watchlist=int(body["watchlist"]),
                interval=int(body["interval"]), minimum=float(body["minimum"]),
                enabled=body.get("enabled") is True, telegram=body.get("telegram") is True)
+    cfg.update(liquidity.policy(body))
     if not 15<=cfg["interval"]<=3600 or not 1<=cfg["minimum"]<=10:
         raise ValueError("Invalid interval or R/R")
     with db() as c:
@@ -67,7 +69,7 @@ def selection(c,cfg):
     return row[0], row[1] or "SPY", symbols
 
 
-def discover(cfg, previous):
+def discover(cfg, previous, day):
     from ..scanners import scanner_builder as sb
     from ..scanners.command_center import SECTORS
     with db() as c:
@@ -106,13 +108,14 @@ def discover(cfg, previous):
             weekly = close.resample("W-FRI").last()
             weekly = weekly[weekly.index.strftime("%Y-%m-%d")<=previous]
             levels = [float(op(v.tail(n))) for n in (1,5,20,60) for op,v in ((max,hi),(min,lo))]
-            found.append(dict(symbol=symbol,sector=etf,tags=tags,atr=a,levels=levels,
+            found.append(dict(symbol=symbol,close=x,sector=etf,tags=tags,atr=a,levels=levels,
                               daily=1 if x>ctx["ema13"] else -1,weekly=1 if weekly.iloc[-1]>weekly.iloc[-3] else -1,
                               rank=rank))
         except Exception as exc:
             errors.append(f"{symbol}: {exc}"[:160])
-    found.sort(key=lambda r:(bool(r["sector"]),r["rank"]),reverse=True)
-    return dict(items=found[:25], scanned=len(symbols), errors=len(errors), examples=errors[:3],
+    with db() as c:
+        items, rejected = liquidity.screen(c,found,previous,day,cfg)
+    return dict(items=items, candidates=found, liquidity_policy=liquidity.policy(cfg), rejected=rejected, matches=len(found), scanned=len(symbols), errors=len(errors), examples=errors[:3],
                 query=query, watchlist=cfg["watchlist"])
 
 
@@ -131,23 +134,28 @@ def live(symbols,now):
     return result
 
 
-def shortlist(c, plan, now, sessions, minimum):
+def shortlist(c, plan, now, sessions, cfg):
     symbol = plan["symbol"]
-    for (expiry,) in c.execute("""SELECT DISTINCT expiration FROM options WHERE symbol=?
-        AND expiration BETWEEN ? AND ? ORDER BY expiration LIMIT 4""",
-        (symbol,str(now.date()+timedelta(days=2)),str(now.date()+timedelta(days=21)))):
+    for expiry, eligible in list(plan["qualified_strikes"].items())[:4]:
+        dte = (datetime.fromisoformat(expiry).date()-now.date()).days
+        if not cfg["dte_min"]<=dte<=cfg["dte_max"]:
+            continue
         p = positioning(c,symbol,expiry,plan["entry"],lookback=1)
         if not p or (str(p["fetch_ts"])[:10],str(p["prior_fetch"])[:10]) not in zip(sessions,sessions[1:]):
             continue
         try:
-            engine.support(plan,p,sessions[1],sessions[0],minimum)
+            candidate = plan.copy()
+            engine.support(candidate,p,sessions[1],sessions[0],cfg["minimum"])
         except ValueError:
             continue
         kind = "c" if plan["sign"]>0 else "p"
-        strikes = sorted([r["strike"] for r in p["rows"] if r["kind"]==kind and r["oi"]>=100
-                          and 0<plan["sign"]*(r["strike"]/plan["entry"]-1)<=.03],
+        strikes = sorted([r["strike"] for r in p["rows"] if r["kind"]==kind and r["oi"]>=cfg["strike_oi"]
+                          and r["strike"] in eligible[kind]
+                          and 0<plan["sign"]*(r["strike"]/plan["entry"]-1)<=.030000001],
                          key=lambda k:abs(k-plan["entry"]))[:5]
         if strikes:
+            plan.update(candidate)
+            plan.pop("qualified_strikes")
             return symbol,expiry,strikes
     raise ValueError("No fresh supportive OI/GEX or liquid strikes")
 
@@ -165,6 +173,7 @@ def evaluate(items,now,sessions,cfg,close):
             if market_delta is not None and plan["sign"]*market_delta < 0:
                 raise ValueError("Opposing SPY delta flow")
             plan["market_delta"] = market_delta
+            plan["qualified_strikes"] = item["liquidity"]["qualified"]
             pending.append(plan)
             states[sym] = {"state":"Live batch capacity"}
         except (KeyError,IndexError):
@@ -178,14 +187,14 @@ def evaluate(items,now,sessions,cfg,close):
                 break
             sym = p["symbol"]
             try:
-                requests[sym] = shortlist(c,p,now,sessions,cfg["minimum"])
+                requests[sym] = shortlist(c,p,now,sessions,cfg)
                 states[sym] = p
             except Exception as exc:
                 states[sym] = {"state":str(exc)[:150]}
     if requests:
         try:
             from .mrt_live import validate
-            tape = validate(list(requests.values()), seconds=12)
+            tape = validate(list(requests.values()), seconds=12, liquidity=True)
         except Exception as exc:
             for sym in requests:
                 states[sym] = dict(states[sym],state="DXLink unavailable: "+type(exc).__name__)
@@ -195,7 +204,7 @@ def evaluate(items,now,sessions,cfg,close):
             try:
                 if stamp >= close or (stamp-now).total_seconds()>90:
                     raise ValueError("Expired signal")
-                trade = engine.contract(states[sym],tape.get(sym,{}),strikes,expiry,stamp,cfg["minimum"])
+                trade = engine.contract(states[sym],tape.get(sym,{}),strikes,expiry,stamp,cfg["minimum"],cfg)
                 states[sym] = dict(trade,state="Active")
             except ValueError as exc:
                 states[sym] = dict(states[sym],state=str(exc))
@@ -244,14 +253,23 @@ def run(now):
             return
         row = c.execute("SELECT body FROM radar_days WHERE day=?",(day,)).fetchone()
         last = c.execute("SELECT MAX(stamp) FROM radar_frames WHERE day=?",(day,)).fetchone()[0]
-    if not row:
-        result = discover(cfg,sessions[1])
+    saved = json.loads(row[0]) if row else {}
+    # Upgrade legacy sessions once. Explicit policy changes re-screen saved
+    # matches where possible; no universe scan on ordinary monitoring ticks.
+    if not row or "liquidity_policy" not in saved:
+        result = discover(cfg,sessions[1],day)
         with db() as c:
             if settings(c)!=cfg or not job_registry.is_enabled(KEY):
                 return
-            c.execute("INSERT INTO radar_days VALUES(?,?)",(day,json.dumps(result,allow_nan=False)))
+            c.execute("INSERT INTO radar_days VALUES(?,?) ON CONFLICT(day) DO UPDATE SET body=excluded.body",(day,json.dumps(result,allow_nan=False)))
         return {"discovered":len(result["items"])}
-    items = json.loads(row[0])["items"]
+    items = saved["items"]
+    if saved["liquidity_policy"] != liquidity.policy(cfg):
+        with db() as c:
+            items, rejected = liquidity.screen(c,saved["candidates"],sessions[1],day,cfg)
+            saved.update(items=items,liquidity_policy=liquidity.policy(cfg))
+            saved["rejected"] = rejected
+            c.execute("UPDATE radar_days SET body=? WHERE day=?",(json.dumps(saved),day))
     if not items or now<schedule.market_open.iloc[-1]+timedelta(minutes=2,seconds=5):
         return
     if last:

@@ -853,7 +853,7 @@ class TastytradeFeed:
                                          max_dte: int = DEFAULT_OPTION_MAX_DTE,
                                          weekly_expiry_limit: int = DEFAULT_WEEKLY_EXPIRY_LIMIT,
                                          strikes_each_side: Optional[int] = None,
-                                         collect_timeout: float = 20.0) -> dict:
+                                         collect_timeout: float = 20.0, include_liquidity: bool = False) -> dict:
         """Same Greeks/OI/volume capture as get_live_chain_snapshot(),
         but subscribed across MULTIPLE expiries in ONE DXLink session,
         waiting ONCE for everything to arrive -- not once per expiry.
@@ -903,6 +903,7 @@ class TastytradeFeed:
         async def _run():
             from tastytrade import DXLinkStreamer
             from tastytrade.dxfeed import Greeks, Trade
+            from .delta_flow import ET, number, session_volume
             from tastytrade.instruments import get_option_chain
             import datetime as _dt
 
@@ -948,6 +949,7 @@ class TastytradeFeed:
             greeks_map: dict = {}
             summary_map: dict = {}
             volume_map: dict = {}
+            quotes, day_volumes = {}, {}
             max_print_map: dict = {}
             large_print_count: dict = {}
             BLOCK_SIZE_THRESHOLD = 50
@@ -955,6 +957,9 @@ class TastytradeFeed:
             async with DXLinkStreamer(session) as streamer:
                 await streamer.subscribe(Greeks, streamer_symbols)
                 await streamer.subscribe(Trade, streamer_symbols)
+                if include_liquidity:
+                    from tastytrade.dxfeed import Quote
+                    await streamer.subscribe(Quote, streamer_symbols)
                 # Open interest as a STREAMED value, not just a static
                 # instrument-metadata attribute. This exists because of a
                 # real, confirmed production failure: a full watchlist
@@ -1002,7 +1007,25 @@ class TastytradeFeed:
                             streamer, Summary, streamer_symbols, summary_map, greeks_done
                         )
 
+                async def _collect_quotes():
+                    if include_liquidity:
+                        await _collect_summary_until_quiet(
+                            streamer, Quote, streamer_symbols, quotes, greeks_done, quiet_after_greeks=1.5
+                        )
+
                 async def _collect_trades():
+                    if include_liquidity:
+                        trades = {}
+                        try:
+                            await _collect_summary_until_quiet(
+                                streamer, Trade, streamer_symbols, trades, greeks_done, quiet_after_greeks=1.5
+                            )
+                        finally:
+                            now = _dt.datetime.now(ET)
+                            for sym,event in trades.items():
+                                day_volumes[sym] = session_volume(event,now)
+                                volume_map[sym] = number(getattr(event,"size",None)) or 0
+                        return
                     # Trade events are best-effort enrichment (volume,
                     # block-print detection) -- unlike Greeks there's no
                     # "we have them all" condition, since a strike simply
@@ -1033,7 +1056,7 @@ class TastytradeFeed:
 
                 try:
                     await asyncio.wait_for(
-                        asyncio.gather(_collect_greeks(), _collect_trades(), _collect_summary()),
+                        asyncio.gather(_collect_greeks(), _collect_trades(), _collect_summary(), _collect_quotes()),
                         timeout=collect_timeout,
                     )
                 except asyncio.TimeoutError:
@@ -1076,7 +1099,7 @@ class TastytradeFeed:
             for o in all_options:
                 g = greeks_map.get(o.streamer_symbol)
                 summary = summary_map.get(o.streamer_symbol)
-                is_call = str(getattr(o, "option_type", "")).upper().startswith("C")
+                is_call = str(getattr(o.option_type, "value", o.option_type)).upper().startswith("C")
                 exp_str = option_expiry_map[o.streamer_symbol]
 
                 oi_from_summary = getattr(summary, "open_interest", None) if summary is not None else None
@@ -1120,6 +1143,9 @@ class TastytradeFeed:
                     "iv": float(g.volatility) if g is not None and getattr(g, "volatility", None) is not None else None,
                     "oi": oi_final,
                     "volume": volume_map.get(o.streamer_symbol, 0.0),
+                    "day_volume": day_volumes.get(o.streamer_symbol),
+                    "bid": number(getattr(quotes.get(o.streamer_symbol), "bid_price", None)),
+                    "ask": number(getattr(quotes.get(o.streamer_symbol), "ask_price", None)),
                     "max_print_size": max_print_map.get(o.streamer_symbol, 0.0),
                     "large_print_count": large_print_count.get(o.streamer_symbol, 0),
                     "streamer_symbol": o.streamer_symbol,

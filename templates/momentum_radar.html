@@ -18,12 +18,17 @@ table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;bord
 <label>Min R/R <input type="number" name="minimum" min="1" max="10" step=".1" value="{{cfg.minimum}}"></label>
 <label><input name="enabled" type="checkbox" {% if cfg.enabled %}checked{% endif %}> Enable daily job</label>
 <label><input name="telegram" type="checkbox" {% if cfg.telegram %}checked{% endif %}> Telegram</label>
+<details style="flex-basis:100%"><summary style="cursor:pointer">Mandatory options liquidity · thresholds</summary>
+<p>Totals use the prior session’s latest saved snapshot per expiry inside the DTE window. Both sides must qualify in the same expiry, within 3% OTM. Spreads use the midpoint. Changes recheck today’s saved scanner matches on the next job tick.</p>
+<div style="display:flex;flex-wrap:wrap;gap:14px">{% for key,label,default,lo,hi,step in fields %}
+<label>{{label}} <input style="width:90px" required name="{{key}}" type="number" min="{{lo}}" max="{{hi}}" step="{{step}}" value="{{cfg[key]}}"></label>
+{% endfor %}</div></details>
 <button>Save</button><strong id="notice"></strong>
 </form>
 <p>08:30 ET discovery · 09:30–09:45 opening range · through NYSE close. New signals require a completed 2m candle, fresh positioning and live flow. Query changes apply at the next discovery.</p>
 <header><h2 id="summary"></h2><div>Replay <input type="date" id="day" value="{{today}}"> <select id="frame"></select> <button id="play">Play</button></div></header>
 <section id="active"></section>
-<h2>Monitoring list</h2><section id="list"></section>
+<h2>Monitoring list</h2><p id="liquidity"></p><section id="list"></section>
 <h2>Alert history</h2><section id="alerts"></section>
 <p>Score is heuristic. Validated POP unavailable. T2 return assumes a 30-minute hold, 5% relative IV decline and crossing the spread. OI decreases may indicate covering or unwinding. Replay shows recorded decisions only.</p>
 <script>
@@ -56,9 +61,11 @@ async function refresh(){
  el('summary').textContent=(d.running?'Job enabled':'Job off or paused')+' · '+(d.stamp?d.stamp.slice(11,19)+' ET':'No frame')+' · '+(d.day.scanned??0)+' scanned · '+(d.day.errors??0)+' errors'
  table('active',fields,Object.values(d.states).filter(p=>p.state==='Active'&&(replay||d.fresh)).map(trade))
  el('active').prepend(replay?'Recorded opportunities':'Active opportunities')
- table('list',['Symbol','Sector','Discovery','Daily / weekly','State','Score','OI build / unwind','GEX walls','Net delta'],(d.day.items||[]).map(p=>{
+ el('liquidity').textContent=[(d.day.matches??0)+' matches → '+(d.day.items?.length??0)+' shortlisted',...Object.entries(d.day.rejected||{}).map(([why,n])=>why+' ('+n+')')].join(' · ')
+ table('list',['Symbol','Sector','Liquidity /100','Prior volume','Total OI','Avg spread','OTM C / P','Best expiry','Discovery','Daily / weekly','State','Score','OI build / unwind','GEX walls','Net delta'],(d.day.items||[]).map(p=>{
  const s=d.states[p.symbol]||{}
- return [p.symbol,p.sector,p.tags.join(', ')||'Query match',[p.daily,p.weekly].map(v=>v>0?'↑':'↓').join(' / '),s.state==='Active'&&!d.fresh&&!replay?'Expired':s.state||'Watching',s.score,s.build==null?'—':s.build+' / '+s.unwind,s.walls?.join(' / '),s.delta?.toFixed(0)]
+ const l=p.liquidity||{}
+ return [p.symbol,p.sector,l.score,l.volume?.toLocaleString(),l.oi?.toLocaleString(),l.avg==null?'—':l.avg+'%',l.calls==null?'—':l.calls+' / '+l.puts,l.expiry,p.tags.join(', ')||'Query match',[p.daily,p.weekly].map(v=>v>0?'↑':'↓').join(' / '),s.state==='Active'&&!d.fresh&&!replay?'Expired':s.state||'Watching',s.score,s.build==null?'—':s.build+' / '+s.unwind,s.walls?.join(' / '),s.delta?.toFixed(0)]
  }))
  el('list').append((d.day.examples||[]).join(' · '))
  table('alerts',['ET','Outbox',...fields],d.history.map(h=>[h.time.slice(11,19),h.status,...trade(h.trade)]))

@@ -138,8 +138,10 @@ def _write_chain_rows(symbol: str, expiry: str, rows: List[dict], spot=None) -> 
     keep_rows = [r for r in rows if (r.get("oi") or 0) > 0]
     if not keep_rows:
         return 0
-    today = datetime.now().strftime("%Y-%m-%d")
-    fetch_ts = datetime.now().isoformat(timespec="seconds")
+    from .delta_flow import ET
+    now = datetime.now(ET)
+    today = str(now.date())
+    fetch_ts = now.replace(tzinfo=None).isoformat(timespec="seconds")
     con = _conn()
     try:
         from ..db import _ensure_options_enrichment_columns
@@ -157,8 +159,8 @@ def _write_chain_rows(symbol: str, expiry: str, rows: List[dict], spot=None) -> 
             [
                 (
                     symbol, expiry, r["type"], r["strike"],
-                    r.get("last"), r.get("oi"), r.get("volume"), today,
-                    None, None, r.get("last"), r.get("iv"), spot, fetch_ts,
+                    r.get("last"), r.get("oi"), r.get("day_volume", r.get("volume")), today,
+                    r.get("bid"), r.get("ask"), r.get("last"), r.get("iv"), spot, fetch_ts,
                     r.get("delta"), r.get("gamma"), r.get("theta"), r.get("vega"), "tastytrade",
                 )
                 for r in keep_rows
@@ -192,6 +194,7 @@ def fetch_and_store_symbol(symbol: str, max_dte: int = DEFAULT_MAX_DTE) -> Dict[
         max_dte=max(1, int(max_dte)),
         weekly_expiry_limit=DEFAULT_WEEKLY_EXPIRY_LIMIT,
         strikes_each_side=DEFAULT_STRIKES_EACH_SIDE,
+        include_liquidity=True,
     )
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error"), "expiries_covered": 0, "rows_written": 0}

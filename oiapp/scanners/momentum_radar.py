@@ -12,7 +12,7 @@ def page():
         queries = c.execute("SELECT id,name FROM scanner_definitions ORDER BY name").fetchall()
         lists = c.execute("SELECT id,name FROM watchlists ORDER BY name").fetchall()
         cfg = radar.settings(c)
-    return render_template("momentum_radar.html", queries=queries, lists=lists, cfg=cfg,
+    return render_template("momentum_radar.html", queries=queries, lists=lists, cfg=cfg, fields=radar.liquidity.FIELDS,
                            today=str(datetime.now(radar.ET).date()))
 
 
@@ -41,7 +41,11 @@ def session():
                    for t,body,status in c.execute("""SELECT a.stamp,a.body,o.status FROM radar_alerts a
                    LEFT JOIN alert_outbox o ON a.outbox=o.id WHERE a.day=? AND a.stamp<=? ORDER BY a.stamp DESC""",
                    (day,stamp))]
-    return jsonify(day=json.loads(row[0]) if row else {}, history=history, stamps=stamps, stamp=stamp,
+    result = json.loads(row[0]) if row else {}
+    result.pop("candidates",None)
+    for item in result.get("items",[]):
+        item.get("liquidity",{}).pop("qualified",None)
+    return jsonify(day=result, history=history, stamps=stamps, stamp=stamp,
                    today=str(now.date()),
                    states=json.loads(frame[0]) if frame else {}, running=radar.job_registry.is_enabled(radar.KEY),
                    fresh=bool(frame and (now-datetime.fromisoformat(stamp)).total_seconds()<120))

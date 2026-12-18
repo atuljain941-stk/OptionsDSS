@@ -4,7 +4,7 @@ import time
 from .delta_flow import number, classify, signed_delta
 from .tastytrade_feed import feed
 
-async def collect(session, requests, seconds=12, by_expiry=False):
+async def collect(session, requests, seconds=12, by_expiry=False, liquidity=False):
     from tastytrade import DXLinkStreamer
     from tastytrade.dxfeed import Quote, Greeks, TimeAndSale
     from tastytrade.instruments import get_option_chain
@@ -25,7 +25,7 @@ async def collect(session, requests, seconds=12, by_expiry=False):
                 if number(getattr(o,"shares_per_contract",None))!=100: continue
                 meta[o.streamer_symbol]=(key,k,"call" if kind in ("C","CALL") else "put")
     if not meta or len(meta)>200: return results
-    gs={}; seen=set()
+    gs={}; seen=set(); volumes={}
     def stamp(e):
         t=number(getattr(e,"time",None))
         return t/1000 if t and t>1e12 else t
@@ -33,6 +33,18 @@ async def collect(session, requests, seconds=12, by_expiry=False):
         await stream.subscribe(Quote,list(meta))
         await stream.subscribe(Greeks,list(meta))
         await stream.subscribe(TimeAndSale,list(meta)+list(keys_by_symbol))
+        if liquidity:
+            from tastytrade.dxfeed import Trade
+            from .delta_flow import ET, session_volume
+            from datetime import datetime
+            await stream.subscribe(Trade,list(meta))
+
+        async def trades():
+            while True:
+                event = await stream.get_event(Trade)
+                if event.event_symbol in meta:
+                    volumes[event.event_symbol] = session_volume(event, datetime.now(ET))
+
         async def quotes():
             while True:
                 e=await stream.get_event(Quote)
@@ -42,7 +54,9 @@ async def collect(session, requests, seconds=12, by_expiry=False):
                 bt,at=number(getattr(e,"bid_time",None)),number(getattr(e,"ask_time",None))
                 if bt and bt>1e12: bt/=1000
                 if at and at>1e12: at/=1000
-                if None not in (b,a,bt,at) and 0<b<=a and 0<=time.time()-min(bt,at)<=15:
+                if liquidity:
+                    results[s]["quotes"].pop(f"{kind}:{k}",None)
+                if None not in (b,a,bt,at) and 0<b<=a and max(bt,at)<=time.time() and time.time()-min(bt,at)<=(60 if liquidity else 15):
                     results[s]["quotes"][f"{kind}:{k}"]={"bid":b,"ask":a,"timestamp":min(bt,at)}
         async def greeks():
             while True:
@@ -80,18 +94,26 @@ async def collect(session, requests, seconds=12, by_expiry=False):
                         r["gamma"]=r.get("gamma",0)+gamma
                         r["gamma_count"]=r.get("gamma_count",0)+1
         tasks=[asyncio.create_task(f()) for f in (quotes,greeks,tape)]
+        if liquidity:
+            tasks.append(asyncio.create_task(trades()))
         try:
             done,_=await asyncio.wait(tasks,timeout=seconds,return_when=asyncio.FIRST_EXCEPTION)
             for task in done: task.result()
         finally:
             for task in tasks: task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
+    if liquidity:
+        for name,(s,k,kind) in meta.items():
+            q = results[s]["quotes"].get(f"{kind}:{k}")
+            if q:
+                stamp_g,delta = gs.get(name,(None,None))[:2]
+                q.update(day_volume=volumes.get(name),delta=delta,greek_time=stamp_g)
     for s,r in results.items():
         r["spot"]=underlying.get(s,(None,None))[1]
         r["coverage"]=r["classified"]/max(1,r["tape"])
         r["qualified"]=r["classified"]>=10 and r["coverage"]>=.7 and bool(r["underlying"])
     return results
 
-def validate(requests,by_expiry=False,seconds=12):
+def validate(requests,by_expiry=False,seconds=12,liquidity=False):
     session=feed.get_session()
-    return feed.run_coro(collect(session,requests,seconds=seconds,by_expiry=by_expiry),timeout=60)
+    return feed.run_coro(collect(session,requests,seconds=seconds,by_expiry=by_expiry,liquidity=liquidity),timeout=60)

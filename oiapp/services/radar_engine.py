@@ -2,7 +2,8 @@
 import math
 from statistics import NormalDist
 import pandas as pd
-from .delta_flow import ET
+from .delta_flow import ET, number
+from . import radar_liquidity as liquidity
 from .impulse_cisd import volume_ratio
 
 OHLCV = dict(Open="first", High="max", Low="min", Close="last", Volume="sum")
@@ -109,7 +110,7 @@ def price(x, k, years, vol, s):
     return s*(x*cdf(s*d)-k*cdf(s*(d-sd)))
 
 
-def contract(plan, tape, strikes, expiry, now, minimum):
+def contract(plan, tape, strikes, expiry, now, minimum, cfg=liquidity.DEFAULTS):
     s, x = plan["sign"], tape.get("spot")
     if not tape.get("qualified") or s*tape["delta"] <= 0 or not x or not math.isfinite(x):
         raise ValueError("Live delta unconfirmed")
@@ -122,10 +123,15 @@ def contract(plan, tape, strikes, expiry, now, minimum):
     choices = []
     for k in strikes:
         q = tape["quotes"].get(f"{side}:{float(k)}")
-        if not q or not 0<s*(k/x-1)<=.03 or not 0<=now.timestamp()-q["timestamp"]<=30:
+        if not q or not 0<s*(k/x-1)<=.030000001:
+            continue
+        if any(not 0<=now.timestamp()-(number(q.get(field)) or 0)<=cfg["quote_age"]
+               for field in ("timestamp","greek_time")):
+            continue
+        if (number(q.get("day_volume")) or 0)<cfg["live_volume"] or not liquidity.liquid_delta(q.get("delta"),s,cfg):
             continue
         a,b = q["ask"],q["bid"]
-        if not 0 < b <= a or a-b > .1*a:
+        if liquidity.spread(b,a)>cfg["live_spread"]+1e-8:
             continue
         # Fit IV to the live mid. Stress a 5% relative IV decline and 30 minutes
         # of decay, cross half spread on exit and pay the full ask on entry.
@@ -144,7 +150,8 @@ def contract(plan, tape, strikes, expiry, now, minimum):
         gain, loss = pnl(plan["target"]), -pnl(plan["stop"])
         if gain>0 and loss>0 and gain/loss >= 1:
             choices.append(dict(option=f"{expiry} {k:g} {side}", ask=a, estimate=round(100*gain/a,1),
-                                option_rr=round(gain/loss,2), spread=a-b))
+                                option_rr=round(gain/loss,2), spread=a-b, contract_delta=q["delta"],
+                                day_volume=q["day_volume"], spread_pct=round(liquidity.spread(b,a),2)))
     if not choices:
         raise ValueError("No liquid OTM scenario")
     return dict(plan, **max(choices,key=lambda c:c["option_rr"]), spot=x, rr=round(reward/risk,2),
