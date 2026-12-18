@@ -724,6 +724,14 @@ def create_app():
         from .services.task_executor import pool_health
         return jsonify(active=active,slow_requests=slow,pools=pool_health())
 
+    try:
+        from .scanners.momentum_radar import radar_bp
+        from .services.momentum_radar import install
+        install()
+        app.register_blueprint(radar_bp)
+    except Exception as exc:
+        app.logger.exception("Momentum Radar unavailable: %s", exc)
+
     from .scanners.command_center import bp as command_center_bp
     app.register_blueprint(command_center_bp)
 

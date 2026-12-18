@@ -82,3 +82,28 @@ def momentum_score(e, bias, atr, local, weekly, min_score=65, fresh=False):
         elif not good:adverse=True
     qualified=not adverse and local["confirmation"] and support in ("stable","build") and opposite in ("stable","unwind") and (not fresh or support=="build" or opposite=="unwind") and sum(parts.values())>=min_score
     return dict(score=sum(parts.values()),components=parts,qualified=qualified,adverse=adverse,missing_migrations=missing)
+
+
+def discovery_tags(ctx, compressed):
+    """Classify an evaluated daily Scanner Builder snapshot without re-running indicators."""
+    d = ctx["timeframes"]["1d"]["series"]
+    close, atr = d["close"], d["atr"]
+    x, a = float(close.iloc[-1]), float(atr.iloc[-1])
+    if not 0 < a < x or not atr.iloc[-2] > 0:
+        raise ValueError("Invalid ATR")
+    move = (x-close.iloc[-2])/atr.iloc[-2]
+    trend = (x-close.iloc[-6])/a
+    tags = []
+    if abs(move) >= 1.2:
+        tags.append("Impulse")
+    if abs(trend) >= 2 and trend*(ctx["ema13"]-ctx["ema50"]) > 0:
+        tags.append("Trend")
+    if abs(x-ctx["ema13"]) >= 2*a:
+        tags.append("Extended")
+    if ctx["rsi14"] >= 70:
+        tags.append("Overbought")
+    if ctx["rsi14"] <= 30:
+        tags.append("Oversold")
+    if compressed:
+        tags.append("Compression")
+    return tags, float(len(tags)+abs(move)+abs(trend)/2)

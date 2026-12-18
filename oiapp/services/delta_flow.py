@@ -65,3 +65,14 @@ def ema(values, period):
         last = value if last is None else alpha*value+(1-alpha)*last
         result.append(last)
     return result
+
+
+def session_volume(event, now):
+    """Only a cumulative Trade volume from the requested ET session qualifies."""
+    stamp = number(getattr(event, "time", None))
+    if stamp and stamp > 1e12:
+        stamp /= 1000
+    if not stamp or not 0 < stamp <= now.timestamp() or session_date(stamp) != str(now.date()):
+        return None
+    volume = number(getattr(event, "day_volume", None))
+    return volume if volume is not None and volume >= 0 else None

@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Momentum Radar</title>
+<style>
+body{background:#091322;color:#deebfa;font:14px system-ui;margin:3% auto;width:94%;color-scheme:dark}
+h1{letter-spacing:-1px}h2{font-size:17px;margin-top:24px}a,strong{color:#59e2c4}
+form,section{background:#122036;border:1px solid #263d59;border-radius:12px;padding:16px;overflow:auto}
+form,header{display:flex;flex-wrap:wrap;align-items:center;gap:16px}header{justify-content:space-between}
+input,select,button{background:#091322;border:1px solid #355270;border-radius:6px;padding:8px;max-width:240px}
+button{cursor:pointer;background:#49dec3;color:#08152b;font-weight:bold}p,small,th{color:#a7bdd7}
+table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #243750}
+</style>
+<header><h1>Momentum Radar</h1><a href="/signal-notifier">Signal Notifier ↗</a></header>
+<form id="settings">
+<label>Saved scanner <select name="query">{% for id,name in queries %}<option value="{{id}}" {% if cfg.query==id %}selected{% endif %}>{{name}}</option>{% endfor %}</select></label>
+<label>Watchlist <select name="watchlist">{% for id,name in lists %}<option value="{{id}}" {% if cfg.watchlist==id %}selected{% endif %}>{{name}}</option>{% endfor %}</select></label>
+<label>Check every <input type="number" name="interval" min="15" max="3600" value="{{cfg.interval}}"> s</label>
+<label>Min R/R <input type="number" name="minimum" min="1" max="10" step=".1" value="{{cfg.minimum}}"></label>
+<label><input name="enabled" type="checkbox" {% if cfg.enabled %}checked{% endif %}> Enable daily job</label>
+<label><input name="telegram" type="checkbox" {% if cfg.telegram %}checked{% endif %}> Telegram</label>
+<details style="flex-basis:100%"><summary style="cursor:pointer">Mandatory options liquidity · thresholds</summary>
+<p>Totals use the prior session’s latest saved snapshot per expiry inside the DTE window. Both sides must qualify in the same expiry, within 3% OTM. Spreads use the midpoint. Changes recheck today’s saved scanner matches on the next job tick.</p>
+<div style="display:flex;flex-wrap:wrap;gap:14px">{% for key,label,default,lo,hi,step in fields %}
+<label>{{label}} <input style="width:90px" required name="{{key}}" type="number" min="{{lo}}" max="{{hi}}" step="{{step}}" value="{{cfg[key]}}"></label>
+{% endfor %}</div></details>
+<button>Save</button><strong id="notice"></strong>
+</form>
+<p>08:30 ET discovery · 09:30–09:45 opening range · through NYSE close. New signals require a completed 2m candle, fresh positioning and live flow. Query changes apply at the next discovery.</p>
+<header><h2 id="summary"></h2><div>Replay <input type="date" id="day" value="{{today}}"> <select id="frame"></select> <button id="play">Play</button></div></header>
+<section id="active"></section>
+<h2>Monitoring list</h2><p id="liquidity"></p><section id="list"></section>
+<h2>Alert history</h2><section id="alerts"></section>
+<p>Score is heuristic. Validated POP unavailable. T2 return assumes a 30-minute hold, 5% relative IV decline and crossing the spread. OI decreases may indicate covering or unwinding. Replay shows recorded decisions only.</p>
+<script>
+const el=id=>document.getElementById(id), form=el('settings'), day=el('day'), frame=el('frame')
+let playing=false, seq=0, manualDay=false
+function table(id,headers,rows){
+ const box=el(id);box.replaceChildren()
+ if(!rows.length){box.textContent='No entries';return}
+ const t=document.createElement('table');box.append(t)
+ for(const [i,row] of [headers,...rows].entries()){
+  let tr=t.insertRow()
+  for(const value of row){let cell=document.createElement(i?'td':'th');cell.textContent=value??'—';tr.append(cell)}
+ }
+}
+const fields=['Symbol','Setup','Entry','Invalid','T1','T2','Contract','Ask','Est. T2','R/R','Option R/R','Score']
+const trade=p=>[p.symbol,p.setup,...[p.spot,p.stop,p.first,p.target].map(x=>x.toFixed(2)),p.option,p.ask,p.estimate+'%',p.rr,p.option_rr,p.score]
+async function refresh(){
+ if(!manualDay&&!frame.value){
+  const parts=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts()
+  day.value=['year','month','day'].map(k=>parts.find(p=>p.type===k).value).join('-')
+ }
+ let n=++seq, stamp=frame.value
+ try{
+ const r=await fetch('/momentum-radar/session?'+new URLSearchParams({day:day.value,stamp}))
+ if(!r.ok)throw Error('Session unavailable')
+ const d=await r.json();if(n!==seq)return
+ frame.replaceChildren(new Option('Latest',''),...d.stamps.map(s=>new Option(s.slice(11,19)+' ET',s)))
+ frame.value=stamp
+ const replay=stamp||day.value!==d.today
+ el('summary').textContent=(d.running?'Job enabled':'Job off or paused')+' · '+(d.stamp?d.stamp.slice(11,19)+' ET':'No frame')+' · '+(d.day.scanned??0)+' scanned · '+(d.day.errors??0)+' errors'
+ table('active',fields,Object.values(d.states).filter(p=>p.state==='Active'&&(replay||d.fresh)).map(trade))
+ el('active').prepend(replay?'Recorded opportunities':'Active opportunities')
+ el('liquidity').textContent=[(d.day.matches??0)+' matches → '+(d.day.items?.length??0)+' shortlisted',...Object.entries(d.day.rejected||{}).map(([why,n])=>why+' ('+n+')')].join(' · ')
+ table('list',['Symbol','Sector','Liquidity /100','Prior volume','Total OI','Avg spread','OTM C / P','Best expiry','Discovery','Daily / weekly','State','Score','OI build / unwind','GEX walls','Net delta'],(d.day.items||[]).map(p=>{
+ const s=d.states[p.symbol]||{}
+ const l=p.liquidity||{}
+ return [p.symbol,p.sector,l.score,l.volume?.toLocaleString(),l.oi?.toLocaleString(),l.avg==null?'—':l.avg+'%',l.calls==null?'—':l.calls+' / '+l.puts,l.expiry,p.tags.join(', ')||'Query match',[p.daily,p.weekly].map(v=>v>0?'↑':'↓').join(' / '),s.state==='Active'&&!d.fresh&&!replay?'Expired':s.state||'Watching',s.score,s.build==null?'—':s.build+' / '+s.unwind,s.walls?.join(' / '),s.delta?.toFixed(0)]
+ }))
+ el('list').append((d.day.examples||[]).join(' · '))
+ table('alerts',['ET','Outbox',...fields],d.history.map(h=>[h.time.slice(11,19),h.status,...trade(h.trade)]))
+ }catch(e){el('notice').textContent=e.message;el('active').textContent='Data unavailable'}
+}
+form.onsubmit=async e=>{
+ e.preventDefault()
+ let body=Object.fromEntries(new FormData(form))
+ for(const k of ['enabled','telegram'])body[k]=form.elements[k].checked
+ let r=await fetch('/momentum-radar/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ el('notice').textContent=r.ok?'Saved':(await r.json()).error
+ refresh()
+}
+day.onchange=()=>{manualDay=true;frame.value='';refresh()};frame.onchange=refresh
+el('play').onclick=()=>{playing=!playing;el('play').textContent=playing?'Pause':'Play'}
+setInterval(()=>{if(playing){if(frame.selectedIndex+1>=frame.length)el('play').click();else{frame.selectedIndex++;refresh()}}},2000)
+setInterval(()=>{if(!playing&&!frame.value)refresh()},15000);refresh()
+</script>

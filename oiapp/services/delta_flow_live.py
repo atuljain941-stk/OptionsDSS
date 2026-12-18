@@ -449,3 +449,16 @@ def snapshot(symbol, interval, mode="today", selection="next"):
     from .delta_opportunity import decision
     result["opportunity"] = decision(result)
     return result
+
+
+def recent_net(symbol, now, minutes=5):
+    """Read already-collected completed minutes without starting a feed or overlay."""
+    end = int(now.timestamp() // 60) * 60
+    with LOCK:
+        s = STATE.get((symbol, "today", "today"))
+        if (not s or s["day"] != str(now.date()) or s.get("gap") or s["corrections"]
+                or not s["last"] or not 0 <= now.timestamp()-s["last"] <= 15
+                or s["classified"] < 10 or s["classified"] < .7*s["seen"]):
+            return None
+        values = [c+p for t, (_,c,p) in s["bars"].items() if end-60*minutes <= t < end]
+        return sum(values) if values else None

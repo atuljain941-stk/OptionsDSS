@@ -78,6 +78,16 @@ def _ensure_table():
             con.close()
 
 
+def enqueue_in_transaction(con, message, source, payload):
+    """Atomically persist a Telegram notification alongside its producer state."""
+    now = datetime.now().isoformat(timespec="seconds")
+    return con.execute(
+        "INSERT INTO alert_outbox(created_at,due_at,channel,source,message,payload_json) "
+        "VALUES(?,?,'telegram',?,?,?)",
+        (now, now, source, message, json.dumps(payload)),
+    ).lastrowid
+
+
 def queue_alert(
     message: str,
     channel: str = "telegram",
@@ -140,7 +150,25 @@ def process_due_alerts(limit: int = 50) -> Dict[str, int]:
     sent = 0
     failed = 0
     for row in rows:
-        ok, err = _dispatch(row)
+        if row["source"] == "momentum_radar":
+            # Multiple web workers may have selected the same pending row.
+            con = _conn()
+            try:
+                claimed = con.execute(
+                    "UPDATE alert_outbox SET status='sending' WHERE id=? AND status='pending'",
+                    (row["id"],),
+                ).rowcount
+                con.commit()
+            finally:
+                con.close()
+            if not claimed:
+                continue
+            if datetime.now().timestamp() >= json.loads(row["payload_json"])["expires"]:
+                ok, err = False, "Radar entry expired before delivery"
+            else:
+                ok, err = _dispatch(row)
+        else:
+            ok, err = _dispatch(row)
         con = _conn()
         try:
             if ok:
