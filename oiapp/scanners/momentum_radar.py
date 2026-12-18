@@ -101,3 +101,27 @@ def replay_etf():
         return jsonify(error=str(exc)[:140]),400
     except Exception:
         return jsonify(error="Historical data unavailable. Check the selected session and stored daily history."),503
+
+
+@radar_bp.route("/reversals",methods=["GET","POST"])
+def reversals():
+    from ..services import reversal_monitor as monitor
+    now=datetime.now(radar.ET)
+    if request.method=="GET":
+        return jsonify(monitor.status(now))
+    try:
+        body=request.get_json(silent=True) or {}
+        action=body.get("action")
+        if action=="save":
+            monitor.save(body)
+            return jsonify(monitor.status(now))
+        with monitor.guard(replay=action=="replay"):
+            if action=="preview":
+                return jsonify(monitor.run(now,manual=True))
+            if action=="replay":
+                return jsonify(monitor.replay(body.get("day",""),now))
+        raise ValueError("Unknown action")
+    except (ValueError,TypeError,OverflowError) as exc:
+        return jsonify(error=str(exc)[:160]),400
+    except Exception:
+        return jsonify(error="Reversal data unavailable. Check stored prices and market data access."),503

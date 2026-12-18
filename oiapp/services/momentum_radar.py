@@ -43,6 +43,8 @@ def install():
     register(KEY, tick, 15)
     from . import etf_execution
     etf_execution.install()
+    from . import reversal_monitor
+    reversal_monitor.install()
 
 
 def settings(c):
@@ -199,8 +201,29 @@ def live(symbols,now):
 
 _ETF_WARMUP={}
 
-def _live_batch(symbols,now):
+_MINUTE_LOCK=threading.Lock()
+_MINUTES={}
+
+def minute_batch(symbols,now,period):
+    """Share completed-minute downloads between fixed and watchlist jobs."""
     from .yf_session import yf
+    with _MINUTE_LOCK:
+        slot=int(now.timestamp())//60
+        if slot not in _MINUTES:
+            _MINUTES.clear()
+            _MINUTES[slot]={}
+        cache=_MINUTES[slot]
+        missing=sorted(s for s in symbols if s not in cache or int(cache[s][0][:-1])<int(period[:-1]))
+        if missing:
+            data=yf.download(missing,period=period,interval="1m",group_by="ticker",
+                             threads=4,auto_adjust=False,progress=False,prepost=False,timeout=8)
+            for s in missing:
+                if s in data and not data[s].Close.dropna().empty:
+                    cache[s]=(period,data[s])
+        return {s:cache[s][1] for s in symbols if s in cache}
+
+
+def _live_batch(symbols,now):
     # Prior session supplies early hourly/15m structure and the volume baseline.
     etfs=set(symbols).intersection(("SPY","QQQ","IWM"))
     if now.date() not in _ETF_WARMUP:
@@ -208,8 +231,7 @@ def _live_batch(symbols,now):
         _ETF_WARMUP[now.date()]={}
     warm=_ETF_WARMUP[now.date()]
     period = "5d" if now.hour*60+now.minute < 632 or etfs-warm.keys() else "1d"
-    batch = yf.download(sorted(symbols), period=period, interval="1m", group_by="ticker",
-                        threads=4, auto_adjust=False, progress=False, prepost=False, timeout=8)
+    batch = minute_batch(symbols,now,period)
     result = {}
     for sym in symbols:
         try:
@@ -219,7 +241,7 @@ def _live_batch(symbols,now):
                 if period=="5d":
                     warm[sym]=two.loc[two.index.date<now.date()].tail(250)
                 else:
-                    result[sym]=(pd.concat([warm[sym],two]),*rest)
+                    result[sym]=(pd.concat([warm[sym],two.loc[two.index.date==now.date()]]),*rest)
         except (KeyError,IndexError,ValueError,TypeError):
             continue
     return result

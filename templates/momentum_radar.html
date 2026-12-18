@@ -11,6 +11,39 @@ button{cursor:pointer;background:#49dec3;color:#08152b;font-weight:bold}p,small,
 table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #243750}
 </style>
 <header><h1>Momentum Radar</h1><a href="/signal-notifier">Signal Notifier ↗</a></header>
+<details id="reversals" style="margin:12px 0 20px">
+<summary style="cursor:pointer;padding:14px;background:#19304a;border-radius:9px;font-size:16px">Reversal monitor · Overstretch → EMA13/50 + CHoCH <small id="revBadge"></small></summary>
+<p>Choose one active pair. CHoCH and the EMA cross both use the lower entry timeframe. A completed overstretch candle adds a stock to today's list. The next bullish cross is eligible after downside overstretch, the next bearish cross after upside overstretch. Names stay on the list through the close. Live confirmation requires both a cross and a close through the last lower high or higher low (CHoCH), within three entry candles in either order.</p>
+<form id="revForm">
+<label>Watchlist <select name="watchlist" required>{% for id,name in lists %}<option value="{{id}}">{{name}}</option>{% endfor %}</select></label>
+<label>Pair <select id="revPair"><option value="1w:240">Weekly + H4</option><option value="1d:60">Daily + H1</option><option value="4h:15" selected>H4 + 15M</option><option value="1h:5">H1 + 5M</option><option value="15m:1">15M + 1M</option><option value="">Custom</option></select></label>
+<label>Overstretch <select name="stretch"><option value="1w">Weekly</option><option value="1d">Daily</option><option value="4h">H4</option><option value="2h">H2</option><option value="1h">H1</option><option value="15m">15M</option></select></label>
+<label>Entry <select name="entry">{% for n in [1,2,5,15,60,240] %}<option value="{{n}}">{{n}}m</option>{% endfor %}</select></label>
+<label>Check every <input name="interval" type="number" required min="1" max="60" style="width:55px"> min</label>
+<fieldset style="flex-basis:100%;border:1px solid #355270;border-radius:8px"><legend>Higher timeframe · all checked conditions must agree</legend>
+<label><input type="checkbox" name="use_rsi"> |RSIDiff90| &gt; <input style="width:60px" name="diff" type="number" required min=".1" max="100" step=".1"></label>
+{% for key,field,label in [('use_price','price','Close vs EMA13'),('use_gap','gap','EMA13 vs EMA50')] %}
+<label><input type="checkbox" name="{{key}}"> |{{label}}| &gt; <input style="width:60px" name="{{field}}_min" type="number" required min=".05" step=".05" max="100">
+<select name="{{field}}_unit"><option value="atr">ATR14</option><option value="pct">%</option></select></label>
+{% endfor %}
+<p>Positive extremes watch for puts. Negative extremes watch for calls. RSIDiff90 uses RSI14 minus its 90-bar EMA and requires 501 source bars. Percent distances use the slower average as denominator.</p></fieldset>
+<details style="flex-basis:100%"><summary style="cursor:pointer">Shortlist size and risk limits</summary>
+<p>{% for key,label,lo,hi,step in [('limit','Max stocks',1,25,1),('rr','Min underlying R/R',2,10,0.1),('stop_pct','Max stop %',0.05,3,0.05),('cap','Daily confirmations',1,10,1)] %}
+<label>{{label}} <input style="width:62px" name="{{key}}" type="number" min="{{lo}}" max="{{hi}}" step="{{step}}" required></label>
+{% endfor %}</p>
+<small>Stop is one cent beyond the more distant of the entry swing and four-bar extreme. Requires 1.5× volume, room to the next range level, fresh positioning, liquid OTM contracts, live delta and scenario option R/R ≥ 1.5. Uses the stricter of this and Radar's minimum underlying R/R. One confirmation per stock per day. Stop and target checks use completed minutes after publication during the session. Alerts only, no broker orders.</small></details>
+<label><input type="checkbox" name="enabled"> Enable NYSE session job</label>
+<label><input type="checkbox" name="telegram"> Telegram</label>
+<label><input type="checkbox" name="cross_alert"> Also send unconfirmed crosses</label>
+<button>Save monitor</button><button type="button" id="revCheck">Run silent preview</button>
+</form>
+<p id="revMessage" role="status"></p><small>Runs independently of discovery. Intraday watchlists support up to 250 stocks. Entry candles must be full length from 09:30 ET. Use one-minute checks for timely alerts. Slower checks can miss crosses. Preview and replay use saved settings.</small>
+<h2 id="revTitle">Reversal shortlist</h2><section id="revList"></section>
+<details><summary style="cursor:pointer;margin:15px 0">Reversal signal history</summary><section id="revHistory"></section></details>
+<header><h2>Compare entry timeframes</h2><div><input aria-label="Replay session" type="date" id="revDay"><button id="revReplay">Backtest</button></div></header>
+<p>Closed NYSE sessions within the last seven calendar days. Uses the saved overstretch timeframe, current watchlist membership and first qualifying technical setup per stock. Simulates entry at the next minute open, fixed stop, target or session close. No historical options, positioning, execution costs or delivery delays. Compare coverage before comparing R.</p>
+<div id="revStats"></div><section id="revResults"></section><details><summary>Simulated trades</summary><section id="revTrades"></section></details>
+</details>
 <form id="settings" data-saved="{{ 'yes' if cfg.queries else 'no' }}">
 <details style="flex-basis:100%" id="scanners">
 <summary style="cursor:pointer">Saved scanners · <strong id="checked"></strong></summary>
@@ -118,4 +151,61 @@ day.onchange=()=>{manualDay=true;frame.value='';refresh()};frame.onchange=refres
 el('play').onclick=()=>{playing=!playing;el('play').textContent=playing?'Pause':'Play'}
 setInterval(()=>{if(playing){if(frame.selectedIndex+1>=frame.length)el('play').click();else{frame.selectedIndex++;refresh()}}},2000)
 setInterval(()=>{if(!playing&&!frame.value)refresh()},15000);refresh()
+</script>
+<script>
+;(()=>{
+ const box=el('reversals'),f=el('revForm'),fields=f.elements,msg=el('revMessage'),pair=el('revPair')
+ let busy=false,loaded=false,preview=false
+ const n=x=>x==null?'—':Number(x).toFixed(2)
+ const syncPair=()=>{pair.value=fields.stretch.value+':'+fields.entry.value;if(pair.selectedIndex<0)pair.value=''}
+ fields.stretch.onchange=fields.entry.onchange=syncPair
+ pair.onchange=()=>{if(pair.value)[fields.stretch.value,fields.entry.value]=pair.value.split(':')}
+ function draw(s,manual){
+  const list=s.items||[]
+  el('revTitle').textContent=(manual?'Silent preview':'Reversal shortlist')+' · '+(s.day||'No session yet')+' · '+list.length+' shortlisted · '+(s.covered||0)+' / '+(s.universe||0)+' covered at last screen'+(s.checked?' · checked '+s.checked.slice(11,19)+' ET':'')
+  table('revList',['Symbol','Side','RSIDiff90','C–13 '+fields.price_unit.value,'13–50 '+fields.gap_unit.value,'Source close ET','Entry bar ET','Price','EMA13','EMA50','CHoCH level','Last result','Contract · entry / SL / target'],list.map(i=>{
+   const r=s.rows[i.symbol]||{},t=r.trade
+   return [i.symbol,i.sign>0?'Long':'Short',n(i.diff),n(i.distance),n(i.gap),i.asof.slice(0,16),r.bar?.slice(11,16),n(r.price),n(r.fast),n(r.slow),n(r.level),t&&!r.resolved&&Date.now()/1000>=r.expires?'Recorded · expired':r.state||'Waiting',t?t.option+' · '+n(t.spot)+' / '+n(t.stop)+' / '+n(t.target):'—']
+  }))
+ }
+ async function call(action='',body={}){
+  if(busy)return
+  busy=true
+  const buttons=f.querySelectorAll('button')
+  buttons.forEach(b=>b.disabled=true);el('revReplay').disabled=true
+  if(action)msg.textContent='Working…'
+  try{
+   const response=await fetch('/momentum-radar/reversals',action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,action})}:{cache:'no-store'})
+   const d=await response.json()
+   if(!response.ok)throw Error(d.error||'Reversal monitor unavailable')
+   if(action==='replay'){
+    el('revStats').textContent=d.day+' · '+d.shortlisted+' shortlisted · price only'
+    table('revResults',['Entry','Rule','Covered','Trades','Positive','Unknown','Total R'],d.summary.map(x=>[x.tf+'m',x.rule,x.coverage,x.trades,x.positive,x.unknown,n(x.total)]))
+    table('revTrades',['TF','Rule','ET','Stock','Side','Entry','SL','Target','Result','R'],d.events.map(x=>[x.tf+'m',x.rule,x.time,x.symbol,x.direction,n(x.entry),n(x.stop),n(x.target),x.result,n(x.r)]))
+    msg.textContent='Backtest complete';return
+   }
+   if(action==='preview'){draw(d,true);preview=true;msg.textContent='Preview only · no alerts';el('revCheck').textContent='Return to monitor';return}
+   if(!loaded||action==='save'){
+    for(const [k,v] of Object.entries(d.config)){
+     const field=fields[k];if(!field)continue
+     if(field.type==='checkbox')field.checked=v
+     else if(v||v===0&&k!=='watchlist')field.value=v
+    }
+    syncPair();loaded=true
+   }
+   el('revBadge').textContent=(d.running?' · On':' · Off or paused')+' · '+d.config.stretch+' → '+d.config.entry+'m'
+   if(action==='save'){msg.textContent='Saved';preview=false;el('revCheck').textContent='Run silent preview'}
+   if(!preview)draw(d.session,false)
+   table('revHistory',['ET','Symbol','Signal','Delivery'],d.events.map(e=>[e.bar.slice(0,16),e.symbol,e.message,e.delivery]))
+  }catch(e){msg.textContent=e.message;if(action==='replay')el('revStats').textContent=e.message}
+  finally{busy=false;buttons.forEach(b=>b.disabled=false);el('revReplay').disabled=false}
+ }
+ f.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));for(const k of ['enabled','telegram','cross_alert','use_rsi','use_price','use_gap'])data[k]=fields[k].checked;call('save',data)}
+ el('revCheck').onclick=()=>{if(preview){preview=false;el('revCheck').textContent='Run silent preview';msg.textContent='';call()}else call('preview')}
+ el('revReplay').onclick=()=>{el('revResults').replaceChildren();el('revTrades').replaceChildren();el('revStats').textContent='Replaying…';call('replay',{day:el('revDay').value})}
+ if(location.hash==='#reversals')box.open=true
+ box.ontoggle=()=>{if(box.open)call()}
+ setInterval(()=>{if(box.open&&!document.hidden&&!preview)call()},15000)
+ call()
+})()
 </script>
