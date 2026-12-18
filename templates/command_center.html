@@ -32,8 +32,8 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 #oiDetail th{top:0}#oiDetail td,#oiDetail th{padding:7px;font-size:13px}#oiDetail .scroll{max-height:40vh;overflow:auto}
 #oiDetail .levels{margin:12px 0;gap:10px}#oiDetail .levels div{background:var(--panel);padding:9px;border-radius:6px}
 @media(min-width:1151px){main{grid-template-rows:auto auto auto auto minmax(0,1fr)}}
-@media(max-width:1150px){#oiStrip{grid-template-columns:repeat(3,minmax(0,1fr));margin:10px 0}#oiStrip>div{grid-column:1/-1}}
-@media(max-width:760px){#oiStrip{grid-template-columns:1fr}}
+@media(max-width:1150px){ #oiStrip{grid-template-columns:repeat(3,minmax(0,1fr));margin:10px 0}#oiStrip>div{grid-column:1/-1}}
+@media(max-width:760px){ #oiStrip{grid-template-columns:1fr}}
 </style></head><body{% if request.args.get("embedded") == "1" %} class="embedded"{% endif %}><main><header><div><small>OPTIONSDSS / MARKET INTELLIGENCE</small><h1>Trading Command Center</h1><p class="muted">Market context · Rotation · Catalysts · Focus list</p></div><div class="toolbar"><a href="/" target="_blank" rel="noopener">Main app ↗</a><select id="watchlist" aria-label="Watchlist"></select><button id="macro-refresh">Fetch macro</button><button id="refresh">Refresh saved data</button></div></header>
 <div id="status" role="status" class="muted">Loading saved snapshots…</div><section id="market" class="market"></section>
 <section id="oiStrip" aria-label="Index ETF open interest">
