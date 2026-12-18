@@ -150,7 +150,7 @@ def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
     sent = 0
     failed = 0
     for row in rows:
-        if row["source"] in ("momentum_radar","etf_execution"):
+        if row["source"] in ("momentum_radar","etf_execution","reversal_monitor"):
             # Multiple web workers may have selected the same pending row.
             con = _conn()
             try:
