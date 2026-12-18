@@ -11,21 +11,23 @@ from datetime import datetime,date,timedelta
 from flask import Blueprint,jsonify,request,render_template
 from ..config import DB_PATH
 from ..services.delta_flow import ET,number
+from ..services import level_trades
 from ..services.mrt_engine import technical,positioning,verticals
 from ..services.mrt_quality import earnings_gate,confluence
 
 mrt_bp=Blueprint("mrt",__name__,url_prefix="/mrt-scanner")
 LOCK=threading.Lock()
 
+from ..services import scan_prices
 from ..services.market_data_access import connection, history
 
 @mrt_bp.route("/")
 def page():
-    return render_template("mrt_scanner.html")
+    return render_template("mrt_scanner.html",initial_mode="both")
 
 @mrt_bp.route("/momentum")
 def momentum_page():
-    return render_template("momentum_scanner.html")
+    return render_template("mrt_scanner.html",initial_mode="momentum")
 
 @mrt_bp.route("/api/watchlists")
 def watchlists():
@@ -33,21 +35,34 @@ def watchlists():
         return jsonify([dict(id=r[0],name=r[1]) for r in con.execute("SELECT id,name FROM watchlists ORDER BY name")])
 
 @mrt_bp.route("/api/scan",methods=["POST"])
+@scan_prices.scoped
 def scan():
     if not LOCK.acquire(blocking=False):
         return jsonify(error="MRT scan already running"),409
     try:
         started=time.monotonic()
         timings={}
-        deadline=float("inf")
+        deadline=started+180
         timed_out=False
         body=request.get_json(silent=True) or {}
-        momentum=body.get("mode")=="momentum"
-        tf="1d"
+        level_cfg=level_trades.rules(body)
+        mode=body.get("mode","mrt")
+        if mode not in ("mrt","momentum","both"):
+            raise ValueError("Select MRT, momentum or both")
+        tf=body.get("tf","1d")
+        trend=dict(body)
+        for name,default in (("rsi",10),("gap",.75),("stretch",1.5)):
+            trend[name]=body.get("trend_"+name,body.get(name,default) if mode=="momentum" else default)
+        oi_limits=[float(body.get(k,d)) for k,d in (("oi_build_pct",10),("oi_unwind_pct",10),("oi_stable_pct",5))]
+        if any(not 0<x<=100 for x in oi_limits):
+            raise ValueError("Invalid OI thresholds")
+        if mode!="mrt" and not trend.get("setups",["trend"]):
+            raise ValueError("Select a trend setup")
         entry_tf=body.get("entry_tf","1h")
-        if tf not in ("1h","2h","4h","1d","1w") or entry_tf not in ("1h","2h","4h","1d"):
+        if tf not in ("1h","2h","4h","1d") or entry_tf not in ("1h","2h","4h","1d"):
             raise ValueError("Unsupported cached timeframe")
         today=datetime.now(ET).date()
+        sessions=level_trades.session_days(today)
         target_dte=int(body.get("target_dte",30))
         proximity=float(body.get("sr_proximity",0.5))
         if not 1<=target_dte<=45 or not 0<proximity<=10:
@@ -56,6 +71,7 @@ def scan():
         threshold=float(body.get("rsi",20)); stretch=float(body.get("stretch",1.5)); gap=float(body.get("gap",1.5))
         filters=body.get("stretch_filters",["rsi","close","gap"])
         logic=body.get("stretch_logic","all")
+        if mode=="momentum": filters=["rsi"]
         if not isinstance(filters,list) or not filters or any(k not in ("rsi","close","gap") for k in filters) or logic not in ("all","any"):
             raise ValueError("Select at least one valid stretch filter")
         pop=float(body.get("pop",65))/100; rr=float(body.get("rr",1))
@@ -101,7 +117,9 @@ def scan():
             if exclude_earnings: symbols=[sym for sym in symbols if earnings[sym]["pass"]]
             earnings_eligible=len(symbols)
             timings['earnings_filter']=round(time.monotonic()-started-timings['oi_filter'],3)
-            # Read canonical local history only as each eligible symbol is evaluated.
+            available=set(scan_prices.prepare(symbols))
+            if symbols and not available:
+                return jsonify(error="No fresh hourly prices available. Alerts withheld.",prices=scan_prices.summary()),503
             timings['preload']=round(time.monotonic()-started-timings['oi_filter']-timings['earnings_filter'],3)
             candidates=[]; skipped=[]; processed=0
             for symbol in symbols:
@@ -109,42 +127,54 @@ def scan():
                     timed_out=True;break
                 processed+=1
                 try:
+                    price=scan_prices.quote(symbol)
                     frame=history(symbol,tf)
-                    if momentum:
-                        from ..services.momentum_engine import detect
-                        t=detect(frame,body)
-                        if not t: continue
-                        t["oi_thresholds"]=[float(body.get(k,d)) for k,d in (("oi_build_pct",10),("oi_unwind_pct",10),("oi_stable_pct",5))]
-                        if any(not 0<x<=100 for x in t["oi_thresholds"]): raise ValueError("Invalid OI thresholds")
+                    if frame is None or len(frame)<250:
+                        raise ValueError("Insufficient completed "+tf+" history")
+                    daily=frame if tf=="1d" else None
+                    weekly=None
+                    for kind in (("mrt","momentum") if mode=="both" else (mode,)):
                         try:
-                            from .scanner_builder import _ema
-                            weekly=history(symbol,"1w")
-                            if weekly is not None and len(weekly)>=50:
-                                gap_w=float(_ema(weekly.Close,13).iloc[-1]-_ema(weekly.Close,50).iloc[-1])
-                                t["weekly"]="aligned" if (gap_w>0)==(t["bias"]=="bullish") else "opposed"
-                        except ValueError: pass
-                    else:
-                        t=technical(frame,tf,threshold,stretch,gap,filters,logic)
-                    if not t:
-                        skipped.append(dict(symbol=symbol,reason="Missing or insufficient completed indicator history",bars=0 if frame is None else len(frame),latest=None if frame is None or frame.empty else str(frame.index[-1])))
-                        continue
-                    if not momentum:
-                        from ..services.mrt_engine import recovery_triggers
-                        selected=body.get("recovery_filters",[])
-                        weekly=history(symbol,"1w") if any(k.startswith("weekly_") for k in selected) else None
-                        extra=recovery_triggers(frame,weekly,t,body) if selected else {}
-                        current={k:v for k,v in t["stretch_evidence"].items() if k in filters and v}
-                        directions=set(extra.values())|set(current.values())
-                        if len(directions)>1:t["bias"]=None
-                        elif extra and logic=="any":t["bias"]=next(iter(directions))
-                        t["matched_technical_filters"]={**current,**extra}
-                        t["mrt_setup"]="base/recovery" if "base" in extra or "recovery" in extra else "exhaustion"
-                    if t["bias"]:
-                        zones=[dict(tf="event" if t.get("event_date") else "ema13",lo=t["level"],hi=t["level"],distance_pct=abs(t["spot"]-t["level"])/t["spot"]*100)] if momentum else near_zones(symbol,frame,t,proximity)
-                        if zones: candidates.append(dict(symbol=symbol,total_oi=totals[symbol],expiry=expiries[symbol],earnings=earnings[symbol],zones=zones,**t))
-                except Exception as exc: skipped.append(dict(symbol=symbol,reason=str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
+                            if kind=="momentum":
+                                from ..services.momentum_engine import detect
+                                t=detect(frame,trend)
+                                if not t: continue
+                                if weekly is None: weekly=history(symbol,"1w")
+                                if weekly is not None and len(weekly)>=50:
+                                    from .scanner_builder import _ema
+                                    gap_w=float(_ema(weekly.Close,13).iloc[-1]-_ema(weekly.Close,50).iloc[-1])
+                                    t["weekly"]="aligned" if (gap_w>0)==(t["bias"]=="bullish") else "opposed"
+                                zones=[dict(tf="event" if t.get("event_date") else "ema13",lo=t["level"],hi=t["level"],distance_pct=abs(t["spot"]-t["level"])/t["spot"]*100)]
+                            else:
+                                t=technical(frame,tf,threshold,stretch,gap,filters,logic)
+                                if not t: continue
+                                from ..services.mrt_engine import recovery_triggers
+                                selected=body.get("recovery_filters",[])
+                                if any(k.startswith("weekly_") for k in selected):
+                                    weekly=history(symbol,"1w")
+                                extra=recovery_triggers(frame,weekly,t,body) if selected else {}
+                                current={k:v for k,v in t["stretch_evidence"].items() if k in filters and v}
+                                directions=set(extra.values())|set(current.values())
+                                if len(directions)>1:t["bias"]=None
+                                elif extra and logic=="any":t["bias"]=next(iter(directions))
+                                if not t["bias"]:continue
+                                t["matched_technical_filters"]={**current,**extra}
+                                t["mrt_setup"]="base/recovery" if "base" in extra or "recovery" in extra else "exhaustion"
+                                if daily is None: daily=history(symbol,"1d")
+                                zones=near_zones(symbol,daily,t,proximity)
+                                if not zones:
+                                    zones=[z for z in level_trades.levels(daily,t["atr"],str(daily.index[-1])[:10])
+                                           if max(z["lo"]-t["spot"],t["spot"]-z["hi"],0)<=proximity*t["spot"]/100]
+                                    zones=[dict(z,tf="structure") for z in zones]
+                            if zones:
+                                candidates.append(dict(symbol=symbol,market_price=price,total_oi=totals[symbol],expiry=expiries[symbol],
+                                    earnings=earnings[symbol],zones=zones,setup_tf=tf,entry_tf=entry_tf,trade_class=kind,
+                                    level_cfg=level_cfg,sessions=sessions,oi_thresholds=oi_limits,**t))
+                        except Exception as exc:
+                            skipped.append(dict(symbol=symbol,reason=kind+": "+str(exc)[:150]))
+                except Exception as exc: skipped.append(dict(symbol=symbol,reason=str(exc)[:150]))
             timings['technical']=round(time.monotonic()-started-timings['preload']-timings['oi_filter']-timings['earnings_filter'],3)
-            candidates.sort(key=lambda r:max(abs(r[k])/limit for f,k,limit in (("rsi","rsidiff90",threshold),("close","stretch",stretch),("gap","ema_gap",gap)) if f in filters and r[k] is not None),reverse=True)
+            candidates.sort(key=lambda r:abs(r.get("rsidiff90") or 0),reverse=True)
             results=[]
             spread_candidates=[]
             phase_started=time.monotonic()
@@ -156,15 +186,30 @@ def scan():
                     continue
                 try:
                     analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days,min_score,defer_spreads=True)
-                    if not momentum and t.get("local_positioning",{}).get("contradiction"):
-                        t=continuation_candidate(con,t,entry_tf,pop,rr,today,earnings_days,min_score,body)
                     if t.get("spread_eligible"): spread_candidates.append(t)
                 except Exception as exc:
-                    t.update(status="Analysis unavailable",reason=type(exc).__name__)
+                    t.update(status="Analysis unavailable",trades=[],reason=str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
                 results.append(t)
             timings["positioning"]=round(time.monotonic()-phase_started,3)
             phase_started=time.monotonic()
+            eligible={}
             for t in spread_candidates:
+                eligible.setdefault(t["symbol"],[]).append(t)
+            for group in eligible.values():
+                if len({x["bias"] for x in group})>1:
+                    for t in group:
+                        t.update(spread_eligible=False,reason="Opposing qualified setups")
+                        t["confluence"]["qualified"]=False
+                elif len(group)>1:
+                    best=max(group,key=lambda x:x["confluence"]["score"])
+                    for t in group:
+                        if t is not best:
+                            t.update(spread_eligible=False,reason="Same direction covered by higher scoring setup")
+                            t["confluence"]["qualified"]=False
+            spread_candidates=[t for t in spread_candidates if t["spread_eligible"]]
+            for t in spread_candidates:
+                if time.monotonic()>=deadline:
+                    timed_out=True;break
                 try:
                     qualify_spreads(t,(date.fromisoformat(t["expiry"])-today).days,pop,rr)
                 except Exception as exc:
@@ -188,8 +233,21 @@ def scan():
                         trade["live_credit"]=q["bid"]-w["ask"] if q and w else None
             except Exception as exc:
                 for r in results:r["live_error"]=type(exc).__name__
-        results.sort(key=lambda r:r.get("confluence",{}).get("score",0),reverse=True)
-        return jsonify(stage_counts=stage_counts,partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,earnings_eligible=earnings_eligible,earnings_flagged=rejected,target_dte=target_dte,shortlisted=len(candidates),analyzed=len(results),
+        if body.get("validate_live") is True:
+            for r in results:
+                if not r.get("trades"):continue
+                live=r.get("live_validation",{})
+                sign=1 if r["bias"]=="bullish" else -1
+                if not live.get("qualified") or sign*live.get("delta",0)<=0:
+                    r["trades"]=[]
+                else:
+                    r["trades"]=[v for v in r["trades"] if (v.get("live_credit") or 0)>=v["credit"]]
+                if not r["trades"]:
+                    r.update(status="Watch only",reason="Live delta or spread credit unconfirmed (top five only)")
+                    r["confluence"]["qualified"]=False
+        stage_counts["spreads"]=sum(bool(t.get("trades")) for t in results)
+        results.sort(key=lambda r:(bool(r.get("trades")),r.get("confluence",{}).get("score",0)),reverse=True)
+        return jsonify(prices=scan_prices.summary(),stage_counts=stage_counts,partial=timed_out,timings=timings,elapsed=round(time.monotonic()-started,3),results=results,skipped=skipped,scanned=processed,watchlist_size=watchlist_size,oi_eligible=eligible_count,oi_excluded=watchlist_size-eligible_count,min_total_oi=min_total_oi,earnings_eligible=earnings_eligible,earnings_flagged=rejected,target_dte=target_dte,shortlisted=len(candidates),analyzed=len(results),
                        note="Saved-data beta; no live execution or calibrated MRT probability.")
     except (ValueError,KeyError,TypeError) as exc:
         return jsonify(error=str(exc)),400
@@ -232,20 +290,14 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65,de
     t["local_positioning"]=local_bias
     t["classification"]=local_bias["classification"]
     t["significant_oi"]={kind:sorted([row for row in p["rows"] if row["kind"]==kind],key=lambda row:row["oi"],reverse=True)[:3] for kind in ("c","p")}
-    bullish=bias=="bullish"
-    zone=t["zones"][0]
-    stop=zone["lo"]-.25*atr if bullish else zone["hi"]+.25*atr
-    t.update(stop=stop,tp1=t["ema13"],tp2=t["ema50"],entry_confirmed=False)
-    try:
-        df=history(symbol,entry_tf)
-        if df is not None and len(df)>=12:
-            recent=df.iloc[-5:-1]; last=df.iloc[-1]
-            trigger=float(recent.High.max() if bullish else recent.Low.min())
-            t.update(entry=trigger,entry_confirmed=bool(last.Close>trigger if bullish else last.Close<trigger))
-    except ValueError:
-        pass
+    daily=history(symbol,"1d")
+    df=daily if entry_tf=="1d" else history(symbol,entry_tf)
     from ..services.mrt_positioning import evidence,score
-    ev=evidence(con,symbol,expiry,spot,bias,t["zones"],atr,t.get("event_date"),*t.get("oi_thresholds",[10,10,5]))
+    dates=t.get("sessions") or level_trades.session_days(today)
+    cfg=t.get("level_cfg") or level_trades.rules({})
+    prepared=level_trades.prepare(t,daily,df,dates,cfg,bool(t.get("setup")))
+    anchor=prepared[1].get("zone",t["zones"][0])
+    ev=evidence(con,symbol,expiry,prepared[1]["entry"],bias,[anchor],atr,t.get("event_date"),*t.get("oi_thresholds",[10,10,5]))
     if not ev:
         t["reason"]="Historical positioning unavailable";return
     t["historical_positioning"]=ev
@@ -254,6 +306,18 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65,de
         from ..services.momentum_engine import momentum_score
         t["confluence"]=momentum_score(ev,bias,atr,local_bias,t.get("weekly"),min_score,bool(t.get("event_date")))
         t["classification"]="Momentum positioning aligned" if local_bias["confirmation"] else local_bias["classification"]
+    reason=level_trades.evaluate(t,daily,df,p,ev,dates,cfg,bool(t.get("setup")),prepared)
+    if not reason and t.get("market_price"):
+        current=t["market_price"]["price"]
+        direction=1 if bias=="bullish" else -1
+        risk=direction*(current-t["stop"])
+        room=direction*(t["tp1"]-current)
+        if risk<=0 or room<cfg["level_rr"]*risk or abs(current-t["entry"])>.5*atr:
+            reason="Latest price invalidates entry or reward/risk"
+    if reason:
+        t["confluence"]["qualified"]=False
+        t["reason"]=reason
+        return
     if local_bias["contradiction"]:
         t["confluence"]["qualified"]=False
         t["status"]=local_bias["classification"]
@@ -272,48 +336,13 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,min_score=65,de
     t["spread_eligible"]=True
     if not defer_spreads: qualify_spreads(t,dte,pop,rr)
 
-def continuation_candidate(con, original, entry_tf, pop, rr, today, earnings_days, min_score, config):
-    """Contradicted MRT is a hypothesis, never an automatic opposite trade."""
-    from ..services.momentum_engine import detect
-    bias="bearish" if original["bias"]=="bullish" else "bullish"
-    symbol=original["symbol"]
-    settings=dict(config,rsi=config.get("continuation_rsi",10),gap=config.get("continuation_gap",.75),
-                  stretch=config.get("continuation_stretch",1.5),
-                  setups=["breakout","retest","trend","gap","candle"],
-                  trend_indicators=["rsi","gap","pullback"])
-    try:
-        frame=history(symbol,"1d")
-        candidate=detect(frame,settings)
-        if not candidate or candidate["bias"]!=bias:
-            original["reason"]="Opposing positioning; independent continuation technical setup not confirmed"
-            return original
-        t=dict(candidate,symbol=symbol,expiry=original["expiry"],total_oi=original["total_oi"],
-               original_mrt_bias=original["bias"],original_mrt_evidence=original,
-               trade_class="continuation",oi_thresholds=original.get("oi_thresholds",[10,10,5]))
-        level=t["level"]
-        if (bias=="bullish" and level>=t["spot"]) or (bias=="bearish" and level<=t["spot"]):
-            original["reason"]="Continuation invalidation level is on wrong side of spot"
-            return original
-        t["zones"]=[dict(tf="event" if t.get("event_date") else "ema13",lo=level,hi=level,distance_pct=abs(t["spot"]-level)/t["spot"]*100)]
-        from .scanner_builder import _ema
-        weekly=history(symbol,"1w")
-        if weekly is not None and len(weekly)>=50:
-            w=float(_ema(weekly.Close,13).iloc[-1]-_ema(weekly.Close,50).iloc[-1])
-            t["weekly"]="aligned" if (w>0)==(bias=="bullish") else "opposed"
-        analyze(con,t,t["expiry"],(date.fromisoformat(t["expiry"])-today).days,entry_tf,pop,rr,today,earnings_days,min_score,defer_spreads=True)
-        t["classification"]="Continuation from MRT: "+t.get("classification","unconfirmed")
-        return t
-    except Exception as exc:
-        original["reason"]="Continuation validation unavailable: "+type(exc).__name__
-        return original
-
 def qualify_spreads(t,dte,pop,rr):
     symbol,expiry,bias,spot,stop=(t[k] for k in ("symbol","expiry","bias","spot","stop"))
     from .greeks_strategy_scanner import _strike_universe
     universe=_strike_universe(symbol,expiry)
     if not universe.get("date"):
         t["reason"]="No option quotes";return
-    t["trades"]=verticals(universe,bias,spot,stop,dte/365,min_pop=pop,min_rr=rr)
+    t["trades"]=verticals(universe,bias,t["entry"],stop,dte/365,min_pop=pop,min_rr=rr)
     t["reason"]="Live flow, quote freshness, earnings and completed-bar alignment require confirmation"
     if t["trades"]: t["status"]="Conditional spread candidates"
     else: t["reason"]="No spread meets saved quote, liquidity, POP, strike and reward/risk requirements"
@@ -327,29 +356,90 @@ const form=document.getElementById('scan'),statusEl=document.getElementById('sta
 function node(tag,text,parent){const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;}
 function fmt(v){return v==null?'—':typeof v==='number'?Number(v.toFixed(3)).toLocaleString():String(v);}
 fetch('/mrt-scanner/api/watchlists').then(r=>r.json()).then(rows=>rows.forEach(w=>{const o=node('option',w.name,form.elements.watchlist);o.value=w.id;})).catch(e=>statusEl.textContent=e.message);
-document.getElementById('mrt-save-schedule').onclick=async()=>{
+const el=id=>document.getElementById(id), saved=el('saved')
+const labels={mrt:'MRT',momentum:'Trend',both:'Both'}
+const multi={stretch_filter:'stretch_filters',recovery_filter:'recovery_filters',setup:'setups',trend_indicator:'trend_indicators'}
+function switchMode(){
+ for(const box of form.querySelectorAll('.mrt,.trend')){
+  box.hidden=box.disabled=box.classList.contains('mrt')?el('mode').value==='momentum':el('mode').value==='mrt'
+ }
+}
+el('mode').onchange=switchMode
+switchMode()
+function config(){
+ const fd=new FormData(form), data=Object.fromEntries(fd)
+ for(const [key,target] of Object.entries(multi)){data[target]=fd.getAll(key);delete data[key]}
+ data.validate_live=form.elements.validate_live.checked
+ data.level_schedule=true
+ if(data.mode!=='momentum'&&!data.stretch_filters.length)throw Error('Choose a stretch filter')
+ if(data.mode!=='mrt'&&!data.setups.length)throw Error('Choose a trend setup')
+ return data
+}
+async function schedules(id=''){
+ const [list,global]=await Promise.all(['sources','config'].map(path=>fetch('/signal-notifier/'+path).then(r=>r.json())))
+ if(!list.ok)throw Error(list.error)
+ el('master').textContent=(global.enabled?'Signal Notifier enabled':'Signal Notifier off · enable it to deliver alerts')+' · NYSE sessions, Eastern time · Manual scans never send alerts.'
+ saved.replaceChildren(new Option('New schedule',''))
+ for(const source of list.sources.filter(x=>x.kind==='mrt_scanner')){
+  let cfg
+  try{cfg=JSON.parse(source.query_text)}catch{continue}
+  if(!cfg?.level_schedule)continue
+  const opt=new Option((source.enabled?'On · ':'Off · ')+source.label,source.id)
+  opt.source=source;saved.append(opt)
+ }
+ saved.value=String(id)
+}
+saved.onchange=()=>{
+ const src=saved.selectedOptions[0]?.source
+ if(!src){el('enable').checked=false;return}
+ const cfg=JSON.parse(src.query_text)
+ form.reset()
+ for(const field of form.elements){
+  if(!field.name)continue
+  if(multi[field.name])field.checked=(cfg[multi[field.name]]||[]).includes(field.value)
+  else if(field.type==='checkbox')field.checked=!!cfg[field.name]
+  else if(cfg[field.name]!=null)field.value=cfg[field.name]
+ }
+ el('times').value=src.schedule_times.join(', ')
+ el('enable').checked=!!src.enabled
+ switchMode()
+ statusEl.textContent='Loaded schedule #'+src.id+' · '+(src.last_error||src.last_run_at||'No runs yet')
+}
+schedules().catch(e=>el('master').textContent=e.message)
+el('save').onclick=async()=>{
+ if(!form.reportValidity())return
+ el('save').disabled=true
  try{
-   if(!form.reportValidity())return;
-   const config={...Object.fromEntries(new FormData(form)),recovery_filters:[...form.querySelectorAll('[name=recovery_filter]:checked')].map(e=>e.value),trend_indicators:[...form.querySelectorAll('[name=trend_indicator]:checked')].map(e=>e.value),setups:[...form.querySelectorAll('[name=setup]:checked')].map(e=>e.value),stretch_filters:[...form.querySelectorAll('[name=stretch_filter]:checked')].map(e=>e.value),validate_live:false};
-   const time=document.getElementById('mrt-schedule-time').value;
-   if(!time)throw Error('Select schedule time');
-   const response=await fetch('/signal-notifier/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'mrt_scanner',label:(config.mode==='momentum'?'Momentum ':'MRT ')+config.watchlist,enabled:false,watchlist_id:config.watchlist,query_text:JSON.stringify(config),schedule_kind:'time',schedule_times:[time]})});
-   const data=await response.json();
-   if(!response.ok||!data.ok)throw Error(data.error||'Schedule save failed');
-   statusEl.textContent='Saved disabled schedule #'+data.source.id+'; enable it in Signal Notifier.';
- }catch(e){statusEl.textContent=e.message;}
-};
-form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Scanning cached history…';try{
-const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),stretch_filters:[...form.querySelectorAll("[name=stretch_filter]:checked")].map(e=>e.value),validate_live:form.elements.validate_live.checked})});
+  const cfg=config(),id=saved.value
+  const times=[...new Set(el('times').value.split(',').map(x=>x.trim()))].sort()
+  if(times.some(x=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(x)))throw Error('Enter ET times like 10:35, 14:35')
+  const label=[labels[cfg.mode],form.elements.watchlist.selectedOptions[0].text,cfg.tf+' → '+cfg.entry_tf,times.join(', ')+' ET'].join(' · ')
+  const resp=await fetch('/signal-notifier/sources'+(id?'/'+id:''),{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    kind:'mrt_scanner',label,enabled:el('enable').checked,watchlist_id:cfg.watchlist,query_text:JSON.stringify(cfg),schedule_kind:'time',schedule_times:times
+  })})
+  const data=await resp.json()
+  if(!data.ok)throw Error(data.error)
+  await schedules(data.source.id)
+  statusEl.textContent='Saved schedule #'+data.source.id+' · '+label
+ }catch(e){statusEl.textContent=e.message}finally{el('save').disabled=false}
+}
+form.onsubmit=async e=>{e.preventDefault();const btn=form.querySelector('button');btn.disabled=true;root.replaceChildren();statusEl.textContent='Checking prices and scanning completed candles…';try{
+const r=await fetch('/mrt-scanner/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config())});
 const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
 statusEl.textContent=(d.partial?'Partial results (time budget reached) · ':'')+d.oi_eligible+'/'+d.watchlist_size+' passed OI filter (min '+d.min_total_oi+') · '+d.earnings_eligible+' passed earnings policy · '+d.scanned+'/'+d.earnings_eligible+' scanned · '+d.shortlisted+' shortlisted · '+d.analyzed+' analyzed · '+d.skipped.length+' unavailable · '+d.elapsed+'s · '+Object.entries(d.timings).map(([k,v])=>k.replaceAll('_',' ')+': '+v.toFixed(2)+'s').join(' · ');
+if(d.prices)node('p',d.prices.cached+' prices reused · '+d.prices.refreshed+' refreshed · '+d.prices.unavailable+' unavailable',root);
 if(d.stage_counts)node('p',Object.entries(d.stage_counts).map(([k,v])=>k+': '+v).join(' → '),root);
 const table=node('table','',root);const head=node('tr','',table);
-['Symbol / Bias','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Positioning confirmation','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
+['Symbol / Bias','Level reaction','Fresh OI changes','Total OI','Expiry','Earnings','S/R zone','Close','RSIDiff90','C–13 ATR','13–50 ATR','Significant call OI','Significant put OI','Positioning confirmation','Trade recommendation','Entry / Stop / Targets','Details'].forEach(k=>node('th',k,head));
 for(const x of d.results){
  const tr=node('tr','',table);
  const symbolCell=node('td','',tr);
  const link=node('a',x.symbol,symbolCell);
+ if(x.market_price){
+  const p=x.market_price
+  node('div',fmt(p.price)+' · '+(p.partial?'forming':'closed')+' hourly bar',symbolCell)
+  node('small','Bar '+p.bar_start.slice(0,16)+' ET · checked '+p.observed.slice(11,16)+' ET',symbolCell)
+ }
  link.href='/?'+new URLSearchParams({tab:'dashboard',oi_popup:'1',symbol:x.symbol,expiry:x.expiry||''});
  link.target='_blank';link.rel='noopener noreferrer';
  link.style.cssText='color:#60a5fa;font-weight:700;text-decoration:underline';
@@ -360,6 +450,24 @@ for(const x of d.results){
    window.open(link.href,'_blank','popup,width=1450,height=900,noopener,noreferrer');
  });
  node('small',' / '+x.bias+(x.setup?' / '+x.setup:''),symbolCell);
+ if(x.trades?.length)tr.dataset.ready='1'
+ const plan=x.level_plan||{},zone=plan.zone,oi=x.fresh_oi
+ const level=node('td',plan.state||'Pending',tr)
+ if(zone){
+  node('small',fmt(zone.lo)+'–'+fmt(zone.hi)+' · '+zone.sources.join(' / '),level)
+  node('small','Strength '+fmt(plan.strength)+' · '+zone.reactions+' reactions · RVOL '+fmt(plan.rvol),level)
+  node('small','Next '+fmt(plan.next_level)+' · '+(plan.target_source||'—')+' · R/R '+fmt(x.underlying_rr),level)
+ }
+ const fresh=node('td',oi?.confirmed?'Confirmed':'Watch',tr)
+ if(oi){
+  node('small',oi.dates.join(' → '),fresh)
+  for(const kind of ['put','call']){
+   const v=oi[kind]
+   node('small',kind+' '+(v?.state||'unknown')+' · Δ '+fmt(v?.change)+' ('+fmt(v?.pct)+'%)',fresh)
+  }
+  if(oi.reason)node('small',oi.reason,fresh)
+ }
+ node('small',(labels[x.trade_class]||'')+' · '+x.setup_tf+' → '+x.entry_tf,symbolCell)
  if(x.original_mrt_bias)node('small',' · Original MRT '+x.original_mrt_bias+' → continuation '+x.bias,symbolCell);
  if(x.matched_technical_filters)node('small',' · '+Object.keys(x.matched_technical_filters).join(' OR ')+' · '+x.mrt_setup,symbolCell);
  if(x.setup)node('small',' · '+(x.matched_setups||[]).join(' OR ')+' · '+(x.trend_triggers||[]).join(' OR ')+' · Weekly '+fmt(x.weekly),symbolCell);
@@ -378,7 +486,7 @@ for(const x of d.results){
  node('small','Support OI '+fmt(w.support?.state)+' '+fmt(w.support?.pct)+'% · Opposite OI '+fmt(w.opposite?.state)+' '+fmt(w.opposite?.pct)+'%',pos);
  for(const [k,v] of Object.entries(ev.migration||{}))node('div',k+' wall '+fmt(v.prior?.strike)+' → '+fmt(v.current?.strike),pos);
  const trade=node('td','',tr);
- for(const v of x.trades||[]){node('div',v.strategy+' '+fmt(v.short)+' / '+fmt(v.long),trade);node('small',x.expiry+' · Credit '+fmt(v.credit)+' · POP '+fmt(v.pop*100)+'% · R/R '+fmt(v.rr)+' · Max loss '+fmt(v.max_loss),trade);}
+ for(const v of x.trades||[]){node('div',v.strategy+' '+fmt(v.short)+' / '+fmt(v.long),trade);node('small',x.expiry+' · Credit '+fmt(v.credit)+' · Model POP '+fmt(v.pop*100)+'% · R/R '+fmt(v.rr)+' · Max loss '+fmt(v.max_loss),trade);}
  if(!x.trades?.length)node('div',x.status+' — '+(x.reason||'No qualifying spread'),trade);
  node('td',[x.entry,x.stop,x.tp1,x.tp2].map(fmt).join(' / '),tr);
  const td=node('td','',tr),details=node('details','',td);node('summary','Evidence',details);node('pre',JSON.stringify(x,null,2),details);

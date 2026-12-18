@@ -7,6 +7,7 @@ from datetime import datetime,date
 from flask import Blueprint,jsonify,request,render_template
 from ..config import DB_PATH
 from ..services.delta_flow import ET,number
+from ..services import level_trades
 from ..services.mrt_engine import positioning,verticals
 from ..services.tct_engine import technical,targets
 from ..services.mrt_quality import earnings_gate
@@ -48,6 +49,7 @@ def scan():
         dte=(expiry-today).days
         if not 1<=dte<=45: raise ValueError("Select exact expiration 1–45 calendar days ahead")
         cfg={k:float(body.get(k,v)) for k,v in dict(gap_min=.75,gap_max=3,stretch_max=1,rsi_min=5,rsi_max=20,tolerance=.3,bounce=.5,respect=75,room=1.5).items()}
+        cfg.update(level_trades.rules(body),sessions=level_trades.session_days(today))
         cfg["respect"]/=100
         cfg.update(lookback=int(body.get("lookback",20)),touches=int(body.get("touches",3)),use_rsi=body.get("use_rsi") is True)
         pop=float(body.get("pop",65))/100;rr=float(body.get("rr",1))
@@ -127,30 +129,29 @@ def analyze(con,t,expiry,dte,entry_tf,pop,rr,today,earnings_days,cfg):
     t["positioning"]={k:v for k,v in p.items() if k!="rows"}
     t["significant_oi"]={kind:sorted([row for row in p["rows"] if row["kind"]==kind],key=lambda row:row["oi"],reverse=True)[:3] for kind in ("c","p")}
     wall=p["put_wall" if bias=="bullish" else "call_wall"]
-    df=history(symbol,entry_tf)
-    if df is None or len(df)<12 or wall is None:
-        t["reason"]="Entry history or wall unavailable";return
-    recent=df.iloc[-5:-1]; last=df.iloc[-1]
-    bullish=bias=="bullish"
-    trigger=float(recent.High.max() if bullish else recent.Low.min())
-    stop=min(float(recent.Low.min()),wall)-.25*atr if bullish else max(float(recent.High.max()),wall)+.25*atr
-    goal=targets(p["rows"],spot,atr,bias,cfg["room"])
-    if not goal or not goal["passes"]:
-        t["reason"]="No sufficiently distant next concentration";return
-    t["target_wall"]=goal
-    direction=1 if bullish else -1
-    target=goal["wall"]-direction*.1*atr
-    risk=direction*(trigger-stop)
-    reward=(target-trigger)*(1 if bullish else -1)
-    confirmed=bool(last.Close>trigger if bullish else last.Close<trigger)
-    t.update(entry=trigger,stop=stop,tp1=target,tp2=goal["next_wall"],entry_confirmed=confirmed,
-             underlying_rr=reward/risk if risk else None,wall_distance_atr=abs(spot-wall)/atr)
-    parts={"trend":15,"respect":20*t["respect"],"momentum":10 if cfg["use_rsi"] else 0,"target":15,"oi_development":5 if any(r["strike"]==goal["wall"] and (r.get("oi_change") or 0)>0 for r in p["rows"]) else 0,"entry":10 if confirmed else 0}
-    t["confluence"]={"score":sum(parts.values()),"components":parts,"note":"Heuristic; unvalidated flow and regime receive no points"}
-    if reward<=0 or risk<=0 or reward/risk<rr:
-        t["reason"]="Insufficient underlying reward/risk";return
-    if abs(spot-wall)>2*atr:
-        t["reason"]="OI wall distant from technical setup";return
+    from ..services.mrt_positioning import evidence, classify_local
+    daily=history(symbol,"1d")
+    df=daily if entry_tf=="1d" else history(symbol,entry_tf)
+    local=classify_local(p["rows"],spot,bias)
+    t["local_positioning"]=local
+    prepared=level_trades.prepare(t,daily,df,cfg["sessions"],cfg,True)
+    zone=prepared[1].get("zone",dict(lo=t["ema13"],hi=t["ema13"]))
+    ev=evidence(con,symbol,expiry,prepared[1]["entry"],bias,[zone],atr)
+    t["historical_positioning"]=ev
+    reason=level_trades.evaluate(t,daily,df,p,ev,cfg["sessions"],cfg,True,prepared)
+    if reason:
+        t["reason"]=reason;return
+    if not local["confirmation"] or local["contradiction"]:
+        t["reason"]="Local OI, gamma and delta walls do not support continuation";return
+    if t["level_plan"]["room_atr"]<cfg["room"]:
+        t["reason"]="Insufficient room in ATR to next level";return
+    if wall is None or abs(spot-wall)>2*atr:
+        t["reason"]="OI wall missing or distant";return
+    t["wall_distance_atr"]=abs(spot-wall)/atr
+    stop=t["stop"]
+    parts={"trend":15,"respect":20*t["respect"],"momentum":10 if cfg["use_rsi"] else 0,
+           "target":15,"positioning":15,"entry":10,"level":.15*t["level_plan"]["strength"]}
+    t["confluence"]={"score":sum(parts.values()),"components":parts,"qualified":True,"note":"Heuristic, not POP"}
     from .greeks_strategy_scanner import _strike_universe
     universe=_strike_universe(symbol,expiry)
     if not universe.get("date"):

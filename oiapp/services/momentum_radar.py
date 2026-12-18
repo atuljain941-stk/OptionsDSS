@@ -41,6 +41,8 @@ def install():
                               "interval", {"interval_min": .25}, group="Scanners", run_now_fn=tick, editable=False)
     from .unified_scheduler import register
     register(KEY, tick, 15)
+    from . import etf_execution
+    etf_execution.install()
 
 
 def settings(c):
@@ -178,16 +180,46 @@ def discover(cfg, previous, day, manual=False):
                 scanner_counts=counts, watchlist=cfg["watchlist"])
 
 
+_BAR_LOCK=threading.Lock()
+_BAR_CACHE={}
+
 def live(symbols,now):
+    # Both scheduled jobs consume the same completed bars. Keep just one slot.
+    with _BAR_LOCK:
+        slot=int(now.timestamp())//120
+        if slot not in _BAR_CACHE:
+            _BAR_CACHE.clear()
+            _BAR_CACHE[slot]={}
+        cached=_BAR_CACHE[slot]
+        missing=set(symbols)-cached.keys()
+        if missing:
+            cached.update(_live_batch(missing,now))
+        return {s:cached[s] for s in symbols if s in cached}
+
+
+_ETF_WARMUP={}
+
+def _live_batch(symbols,now):
     from .yf_session import yf
     # Prior session supplies early hourly/15m structure and the volume baseline.
-    period = "5d" if now.hour*60+now.minute < 632 else "1d"
+    etfs=set(symbols).intersection(("SPY","QQQ","IWM"))
+    if now.date() not in _ETF_WARMUP:
+        _ETF_WARMUP.clear()
+        _ETF_WARMUP[now.date()]={}
+    warm=_ETF_WARMUP[now.date()]
+    period = "5d" if now.hour*60+now.minute < 632 or etfs-warm.keys() else "1d"
     batch = yf.download(sorted(symbols), period=period, interval="1m", group_by="ticker",
                         threads=4, auto_adjust=False, progress=False, prepost=False, timeout=8)
     result = {}
     for sym in symbols:
         try:
             result[sym] = engine.bars(batch[sym],now)
+            if sym in etfs:
+                two,*rest=result[sym]
+                if period=="5d":
+                    warm[sym]=two.loc[two.index.date<now.date()].tail(250)
+                else:
+                    result[sym]=(pd.concat([warm[sym],two]),*rest)
         except (KeyError,IndexError,ValueError,TypeError):
             continue
     return result
@@ -225,8 +257,13 @@ def evaluate(items,now,sessions,cfg,close):
     symbols = {r[k] for r in items for k in ("symbol","sector") if r[k]} | {"SPY"}
     data = live(symbols,now)
     states, pending = {}, []
+    from .etf_execution import SYMBOLS,KEY as etf_key
+    dedicated = job_registry.is_enabled(etf_key) if any(i["symbol"] in SYMBOLS for i in items) else False
     for item in items:
         sym = item["symbol"]
+        if dedicated and sym in SYMBOLS:
+            states[sym] = {"state":"See ETF execution in Command Center"}
+            continue
         try:
             plan = engine.signal(item,data[sym],data["SPY"][3],data[item["sector"]][3],cfg["minimum"])
             if market_delta is not None and plan["sign"]*market_delta < 0:

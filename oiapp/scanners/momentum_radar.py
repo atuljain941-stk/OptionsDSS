@@ -77,3 +77,27 @@ def session():
                    today=str(now.date()),
                    manual=manual,preview=manual["day"] if showing_preview else None,
                    states=states,running=radar.job_registry.is_enabled(radar.KEY),fresh=fresh)
+
+
+@radar_bp.route("/etfs",methods=["GET","POST"])
+def etf_panel():
+    from ..services import etf_execution as etfs
+    if request.method=="POST":
+        try:
+            etfs.configure(request.get_json())
+        except ValueError as exc:
+            return jsonify(error=str(exc)),400
+    return jsonify(etfs.view(datetime.now(radar.ET)))
+
+
+@radar_bp.post("/etfs/replay")
+def replay_etf():
+    from ..services.etf_pullback import replay
+    body=request.get_json(silent=True)
+    try:
+        day=datetime.strptime(body["day"],"%Y-%m-%d").date().isoformat()
+        return jsonify(replay(body["symbol"],day,datetime.now(radar.ET)))
+    except (ValueError,TypeError) as exc:
+        return jsonify(error=str(exc)[:140]),400
+    except Exception:
+        return jsonify(error="Historical data unavailable. Check the selected session and stored daily history."),503

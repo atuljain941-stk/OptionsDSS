@@ -16,6 +16,8 @@ def history(symbol,tf):
             import pandas as pd
             raw=longer if raw is None or raw.empty else pd.concat([longer,raw]).sort_index(kind="stable")
             raw=raw.loc[~raw.index.duplicated(keep="last")]
+    from . import scan_prices
+    raw = scan_prices.merge(symbol,raw,tf not in ("1d","1w"))
     if raw is not None and not raw.empty:
         # Do not silently score likely split discontinuities without verified adjustment.
         ratios=raw["Open"]/raw["Close"].shift(1)

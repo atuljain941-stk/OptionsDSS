@@ -131,7 +131,7 @@ def _dispatch(row: sqlite3.Row) -> Tuple[bool, Optional[str]]:
         return False, str(e)
 
 
-def process_due_alerts(limit: int = 50) -> Dict[str, int]:
+def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
     """CONSUMER/SUBSCRIBER API. Sends every pending, due alert and marks
     each sent or failed so it is never resent. Call this on a schedule --
     Signal Notifier's loop calls it every tick alongside the other alert
@@ -141,8 +141,8 @@ def process_due_alerts(limit: int = 50) -> Dict[str, int]:
     try:
         now = datetime.now().isoformat(timespec="seconds")
         rows = con.execute(
-            "SELECT * FROM alert_outbox WHERE status='pending' AND due_at<=? ORDER BY due_at LIMIT ?",
-            (now, limit),
+            "SELECT * FROM alert_outbox WHERE status='pending' AND due_at<=? AND (? IS NULL OR source=?) ORDER BY due_at LIMIT ?",
+            (now, source, source, limit),
         ).fetchall()
     finally:
         con.close()
@@ -150,7 +150,7 @@ def process_due_alerts(limit: int = 50) -> Dict[str, int]:
     sent = 0
     failed = 0
     for row in rows:
-        if row["source"] == "momentum_radar":
+        if row["source"] in ("momentum_radar","etf_execution"):
             # Multiple web workers may have selected the same pending row.
             con = _conn()
             try:

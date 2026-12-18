@@ -1,4 +1,4 @@
-"""Read-only dashboard: no scans, provider calls, or scheduler jobs."""
+"""Saved dashboard plus on-demand market quotes. No background scans."""
 import json
 import math
 import threading
@@ -7,10 +7,16 @@ from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, render_template, request
 from ..services.market_data_access import connection
 from ..services.delta_flow import ET
+from ..services.command_quotes import MARKETS, cache
 
 bp=Blueprint("command_center",__name__,url_prefix="/command-center")
 SECTORS={"XLK":"Technology","XLF":"Financials","XLV":"Health care","XLY":"Discretionary","XLP":"Staples","XLE":"Energy","XLI":"Industrials","XLB":"Materials","XLRE":"Real estate","XLU":"Utilities","XLC":"Communication"}
-MARKETS=["SPY","QQQ","IWM","^VIX","^TNX","DX-Y.NYB","CL=F"]
+
+
+@bp.get("/api/quotes")
+def market_quotes():
+    return jsonify(cache.read()), 200, {"Cache-Control":"no-store"}
+
 
 @bp.route("/")
 def page():
