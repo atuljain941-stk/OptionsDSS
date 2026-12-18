@@ -101,13 +101,14 @@ class Reversal(unittest.TestCase):
         row=dict(state='cross',bar=NOW.isoformat(),crossed=True,price=100)
         with patch.object(m,'calendar',return_value=cal),patch.object(m,'screening',return_value=stats) as screen,patch.object(m,'decision',side_effect=lambda *a:{'ABC':row.copy()}):
             self.assertEqual(len(m.run(NOW,True)['items']),1)
-            m.save(dict(cfg,enabled=True))
+            m.save(dict(cfg,enabled=True,telegram=True,cross_alert=True))
             m.run(NOW)
             m.run(NOW)
             m.run(NOW+pd.Timedelta(minutes=15))
             self.assertEqual(screen.call_count,2)
         with r.db() as c:
             self.assertEqual(c.execute('SELECT count(*) FROM reversal_events').fetchone()[0],1)
+            self.assertEqual(c.execute('SELECT count(*) FROM alert_outbox').fetchone()[0],0)
 
     def test_option_and_stop(self):
         import sys

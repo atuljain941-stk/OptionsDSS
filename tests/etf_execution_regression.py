@@ -37,8 +37,8 @@ class Execution(unittest.TestCase):
     def test_preparation_and_cancel(self):
         for state in ("Watch","Armed"):
             example=dict(symbol="SPY",state=state,anchor=99,sign=-1,setup="Rejection",trigger=98,invalid=101,reason="Near high")
-            self.assertIn("no entry",etf.notice(example,{})[1])
-        self.assertEqual(etf.notice(dict(symbol="SPY",state="Wait",reason="Failed"),example)[0],"Cancel")
+            self.assertEqual(etf.notice(example,{}),(None,None))
+        self.assertEqual(etf.notice(dict(symbol="SPY",state="Wait",reason="Failed"),example)[0],None)
 
     def test_tracking(self):
         track=etf.tracking(dict(spot=100,stop=99,first=101,target=102,sign=1,option="Call"),NOW)
@@ -92,14 +92,19 @@ class Execution(unittest.TestCase):
 
     def test_storage_expiry_and_dedup(self):
         etf.configure(dict(enabled=True,telegram=True))
-        row=dict(state="Watch",reason="Approach",anchor=100,expires=NOW.timestamp()+90)
+        trade=dict(symbol="SPY",setup="Break",option="Call",ask=1,spot=100,stop=99,first=101,target=102,estimate=50,rr=2,option_rr=2,sign=1)
+        row=dict(state="Entry",trade=trade,tracking=etf.tracking(trade,NOW),expires=NOW.timestamp()+90)
         with r.db() as c:
             cfg=etf.preferences(c)
             with patch.object(etf.alert_outbox,"datetime",wraps=type(NOW)) as clock:
                 clock.now.return_value=NOW
                 for n in (0,0,2):
                     etf.record(c,NOW+timedelta(minutes=n),{"SPY":row},cfg)
-        self.assertEqual(len(etf.view(NOW)["alerts"]),1)
+                for n,state,done in [(4,"Tracking",False),(6,"Review",True),(8,"Review",True)]:
+                    tr=dict(row["tracking"],done=done,status="T2 touched" if done else "T1 touched")
+                    etf.record(c,NOW+timedelta(minutes=n),{"SPY":dict(state=state,tracking=tr,expires=row["expires"])},cfg)
+        alerts=etf.view(NOW)["alerts"]
+        self.assertEqual([a["message"].split()[0] for a in alerts],["EXIT","ENTRY"])
         self.assertEqual(etf.view(NOW+timedelta(minutes=3))["rows"][0]["state"],"Waiting")
         with patch.object(etf.alert_outbox,"datetime",wraps=type(NOW)) as dt,patch.object(etf.alert_outbox,"_dispatch") as send:
             dt.now.return_value=NOW+timedelta(minutes=3)
@@ -124,3 +129,15 @@ class Execution(unittest.TestCase):
             etf.tick()
             check.assert_called_once()
         etf.configure(dict(enabled=False,telegram=False))
+
+    def test_trade_only_delivery(self):
+        with patch.object(etf.alert_outbox,"datetime",wraps=type(NOW)) as clock, patch.object(etf.alert_outbox,"_dispatch",return_value=(True,"")) as send:
+            clock.now.return_value=NOW
+            with r.db() as c:
+                for label in ("Entry","Exit","Watch",None):
+                    payload=dict(expires=NOW.timestamp()+120)
+                    if label:
+                        payload["event"]=label
+                    etf.alert_outbox.enqueue_in_transaction(c,label or "old armed",etf.KEY,payload)
+            self.assertEqual(etf.alert_outbox.process_due_alerts(source=etf.KEY)["sent"],2)
+            self.assertEqual([call.args[0]["message"] for call in send.call_args_list],["Entry","Exit"])

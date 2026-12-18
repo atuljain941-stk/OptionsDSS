@@ -508,7 +508,7 @@ def record(c,cfg,day,state,now,close):
             continue
         bar=datetime.fromisoformat(row["bar"])
         if trade:
-            message="REVERSAL · "+radar.engine.message(trade)+" | fixed underlying stop · valid to "+datetime.fromtimestamp(row["expires"],ET).strftime("%H:%M:%S ET")
+            message="ENTRY · REVERSAL · "+radar.engine.message(trade)+" | fixed underlying stop · valid to "+datetime.fromtimestamp(row["expires"],ET).strftime("%H:%M:%S ET")
         else:
             message=f'{sym} {cfg["entry"]}m {row["state"]} at {row["price"]:.2f} · no entry'
         payload=dict(symbol=sym,tf=cfg["entry"],bar=row["bar"],message=message,confirmed=bool(trade))
@@ -517,8 +517,8 @@ def record(c,cfg,day,state,now,close):
         key=(day,sym,cfg["entry"],row["bar"])
         saved=c.execute("INSERT OR IGNORE INTO reversal_events VALUES(?,?,?,?,?,NULL)",(*key,json.dumps(payload)))
         expires=min(close.timestamp(),row.get("expires",bar.timestamp()+120))
-        if saved.rowcount and cfg["telegram"] and (trade or cfg["cross_alert"]) and now.timestamp()<expires:
-            oid=alert_outbox.enqueue_in_transaction(c,message,KEY,dict(expires=expires))
+        if saved.rowcount and cfg["telegram"] and trade and now.timestamp()<expires:
+            oid=alert_outbox.enqueue_in_transaction(c,message,KEY,dict(expires=expires,event="Entry"))
             c.execute("UPDATE reversal_events SET outbox=? WHERE day=? AND symbol=? AND tf=? AND bar=?",(oid,*key))
     c.execute("INSERT OR REPLACE INTO reversal_sessions VALUES(?,?)",(day,json.dumps(state,allow_nan=False)))
 
@@ -557,10 +557,10 @@ def record_stops(c,day,cfg,state,hits,now,close):
             state["rows"][sym].update(state=action,resolved=True)
         c.execute("UPDATE reversal_events SET body=? WHERE day=? AND symbol=? AND tf=? AND bar=?",
                   (json.dumps(event),day,sym,event["tf"],event["bar"]))
-        notice=f'{sym} · {action} · fixed SL {p["stop"]:.2f} · target {p["target"]:.2f} · {event["hit"][11:16]} ET'
+        notice=f'EXIT · {sym} · {action} · fixed SL {p["stop"]:.2f} · target {p["target"]:.2f} · {event["hit"][11:16]} ET'
         oid=None
         if cfg["telegram"]:
-            oid=alert_outbox.enqueue_in_transaction(c,notice,KEY,dict(expires=min(now.timestamp()+120,close.timestamp())))
+            oid=alert_outbox.enqueue_in_transaction(c,notice,KEY,dict(expires=min(now.timestamp()+120,close.timestamp()),event="Exit"))
         payload=dict(symbol=sym,tf=0,bar=event["hit"],message=notice,confirmed=False)
         c.execute("INSERT OR IGNORE INTO reversal_events VALUES(?,?,?,?,?,?)",
                   (day,sym,0,event["hit"],json.dumps(payload),oid))

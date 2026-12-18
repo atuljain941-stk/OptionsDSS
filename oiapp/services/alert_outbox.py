@@ -163,7 +163,10 @@ def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
                 con.close()
             if not claimed:
                 continue
-            if datetime.now().timestamp() >= json.loads(row["payload_json"])["expires"]:
+            payload = json.loads(row["payload_json"])
+            if row["source"] in ("etf_execution","reversal_monitor") and payload.get("event") not in ("Entry","Exit"):
+                ok, err = False, "Suppressed unclassified or non-trade alert"
+            elif datetime.now().timestamp() >= payload["expires"]:
                 ok, err = False, "Radar entry expired before delivery"
             else:
                 ok, err = _dispatch(row)
