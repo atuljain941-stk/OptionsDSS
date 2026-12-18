@@ -143,3 +143,36 @@ class Futures(unittest.TestCase):
             self.assertFalse(feed._candle_routes)
         with patch.dict(sys.modules,{"tastytrade.dxfeed":MagicMock()}):
             asyncio.run(asyncio.wait_for(run(),1))
+
+    def test_gold_bitcoin_slots(self):
+        for pair in (["mgc!","mbt!"],["MGC1!","MBT1!"],["/MGC","/MBT"]):
+            self.assertEqual(etf.selections(pair),["/MGC","/MBT"])
+        with self.assertRaises(ValueError):
+            etf.selections(["MGC!","/MGC"])
+        self.assertEqual(etf.universe(["/MGC","/MBT"]),{"GLD","IBIT"})
+        self.assertEqual(etf.universe(["/MGC","/MBT","/MES"]),{"GLD","IBIT","SPY"})
+        self.addCleanup(etf.configure,dict(enabled=False,telegram=False,symbols=list(etf.SYMBOLS)))
+        etf.configure(dict(enabled=True,telegram=False,symbols=["mgc!","MBT1!"]))
+        self.assertEqual([(x["symbol"],x["proxy"]) for x in etf.view(NOW)["rows"]],[("/MGC","GLD"),("/MBT","IBIT")])
+
+    def test_alternative_ticks(self):
+        for sym,proxy,price,step in [("/MGC","GLD",3000,.1),("/MBT","IBIT",90000,5)]:
+            self.assertEqual(futures.benchmark(sym),proxy)
+            for sign in (-1,1):
+                plan=dict(symbol=sym,sign=sign,entry=price,stop=price-sign*step*1.5)
+                gate=dict(target=price+sign*step*6.2,build=100,unwind=0,walls=[1,2],delta=sign)
+                trade=etf.future_trade(plan,gate,1,2)
+                self.assertAlmostEqual(trade["stop"],price-sign*step*2)
+                self.assertAlmostEqual(trade["target"],price+sign*step*6)
+                self.assertEqual(trade["proxy"],proxy)
+
+    def test_alternative_live_references(self):
+        idx=pd.date_range(NOW.replace(hour=9,minute=30,second=0),periods=30,freq="min")
+        f=pd.DataFrame(dict(Open=5000.,High=5001.,Low=4999.,Close=5000.,Volume=10.),index=idx)
+        symbols=["/MGC","/MBT"]
+        snapshots={s:{"contract":s+"H7","1m":f} for s in symbols}
+        data={k:(*candles()[:3],v) for k,v in [("GLD",.02),("IBIT",-.03)]}
+        with patch.dict(sys.modules,{"oiapp.services.delta_flow_live":MagicMock(),"oiapp.services.mrt_live":MagicMock()}),patch.object(etf,"assess",side_effect=lambda *args:(dict(state="Wait"),None)) as assess,patch.object(etf,"context",return_value={}),patch.object(r,"live",return_value=data),patch.object(futures,"load",return_value=snapshots):
+            rows=etf.evaluate(NOW,SESSION,NOW+timedelta(hours=4),dict(r.DEFAULT,symbols=symbols),{})
+            self.assertEqual([x.args[2] for x in assess.call_args_list],[.02,-.03])
+            self.assertEqual([rows[s]["benchmark"] for s in symbols],["GLD","IBIT"])

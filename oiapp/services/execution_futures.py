@@ -1,4 +1,4 @@
-"""Session-scoped index futures snapshots on the app's existing DXLink connection."""
+"""Session-scoped futures snapshots on the app's existing DXLink connection."""
 import asyncio
 from datetime import timedelta
 from threading import Lock
@@ -10,9 +10,17 @@ from .delta_flow import ET
 from .radar_engine import OHLCV
 from .tastytrade_feed import feed
 
-# ETF used for options positioning and tick size in index points.
+# ETF options proxy and minimum outright price increment.
 ROOTS={"/ES":("SPY",.25),"/NQ":("QQQ",.25),"/RTY":("IWM",.1),"/YM":("DIA",1.)}
 ROOTS.update({"/MES":ROOTS["/ES"],"/MNQ":ROOTS["/NQ"],"/M2K":ROOTS["/RTY"],"/MYM":ROOTS["/YM"]})
+ALTERNATIVES={"/MGC":("GLD",.10),"/MBT":("IBIT",5.)}
+ROOTS.update(ALTERNATIVES)
+
+
+def benchmark(symbol):
+    return ALTERNATIVES[symbol][0] if symbol in ALTERNATIVES else "SPY"
+
+
 _cache={}
 _lock=Lock()
 
@@ -37,7 +45,7 @@ async def snapshot(streamer,names,interval,start):
     async with feed.candle_reader(streamer,reverse,interval) as receive:
         try:
             await streamer.subscribe_candle(list(reverse),interval,start,extended_trading_hours=True)
-            for _ in range(40000):
+            for _ in range(65000 if interval=="30m" else 40000):
                 try:
                     event=await asyncio.wait_for(receive(),timeout=.85 if any(data.values()) else 2.5)
                 except asyncio.TimeoutError:
@@ -124,3 +132,15 @@ def load(roots,now,replay=False):
         if not result:
             cache["retry"]=monotonic()+120
         return result
+
+
+def card_history(names,now):
+    """A session warm-up only. Half-hour bars align with the NYSE open."""
+    async def read(session):
+        async with feed._ensure_streamer_creation_lock():
+            streamer=await feed._ensure_streamer_async(session)
+        return await snapshot(streamer,names,"30m",now-timedelta(days=405))
+    try:
+        return feed.run_coro(asyncio.wait_for(read(feed.get_session()),timeout=15),timeout=18)
+    except Exception:
+        return {}

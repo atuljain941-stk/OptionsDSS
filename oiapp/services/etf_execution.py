@@ -31,10 +31,13 @@ def selections(raw):
         if not isinstance(value,str):
             raise ValueError("Enter a ticker")
         symbol=value.strip().upper()
+        alias=re.fullmatch(r"/?([A-Z0-9]+?)1?!",symbol)
+        if alias:
+            symbol="/"+alias[1]
         if symbol.endswith("=F"):
             symbol="/"+symbol[:-2]
         if symbol not in FUTURES and not re.fullmatch(r"[A-Z]{1,6}(?:-[A-Z])?",symbol):
-            raise ValueError("Use a US stock or ETF ticker, /ES, /NQ, /RTY or /YM")
+            raise ValueError("Use a US ticker or a supported futures root such as /ES, /MGC or /MBT")
         if symbol in result:
             raise ValueError("Choose different symbols")
         result.append(symbol)
@@ -47,7 +50,7 @@ def selected(c):
 
 
 def universe(symbols):
-    return (set(symbols)-FUTURES.keys())|{"SPY"}|{FUTURES[s][0] for s in symbols if s in FUTURES}
+    return (set(symbols)-FUTURES.keys())|{futures.benchmark(s) for s in symbols}|{FUTURES[s][0] for s in symbols if s in FUTURES}
 
 
 def proxy_plan(plan,frames):
@@ -157,6 +160,7 @@ def view(now):
     rows = []
     for sym in cfg["symbols"]:
         r = data.get("rows",{}).get(sym,{})
+        metrics=r.get("rsidiff90",{}) if current else {}
         if current and r.get("state")=="Entry" and r["expires"]<=now.timestamp()<r["expires"]+130:
             r=dict(state="Tracking",reason="Entry expired · no chase",tracking=r["tracking"],expires=r["expires"]+130)
         if not current or now.timestamp()>=r.get("expires",0):
@@ -164,7 +168,7 @@ def view(now):
                      reason="Awaiting fresh completed bars" if cfg["enabled"] else "Monitoring disabled")
         if sym in FUTURES:
             r=dict(r,proxy=FUTURES[sym][0])
-        rows.append(dict(r,symbol=sym))
+        rows.append(dict(r,symbol=sym,rsidiff90=metrics))
     return dict(**cfg,rows=rows,alerts=alerts,stamp=row[0] if row else None,now=now.timestamp())
 
 
@@ -191,15 +195,6 @@ def context(sym,previous,replay=False,daily=None):
     item = dict(symbol=sym,close=x,levels=list(levels.values()),sources=levels,atr=a,
                 daily=1 if x>series["ema13"].iloc[-1] else -1,
                 weekly=1 if weekly.iloc[-1]>weekly.iloc[-3] else -1,sector=sym,rank=0)
-    if replay or sym in FUTURES:
-        return item
-    try:
-        four = history(sym,"4h")
-    except ValueError:
-        four = None
-    if four is not None and len(four)>=515 and str(four.index[-1].tz_convert(ET).date())>=previous:
-        item.update(rsi=number(technical_series(four,"4h")[0]["rsi_diff_90"].iloc[-1]),
-                    rsi_bar=four.index[-1].tz_convert(ET).isoformat())
     return item
 
 
@@ -333,6 +328,8 @@ def evaluate(now,sessions,close,cfg,prior):
                 raise ValueError("Missing current bars")
             before=prior.get(sym,{})
             two,q,_,_=data[sym]
+            if "card_inputs" in cfg:
+                cfg["card_inputs"][sym]=(data[sym],snapshots.get(sym,{}))
             if strategy:
                 if sym not in bases:
                     raise ValueError("Missing premarket range or prior 15m history")
@@ -345,13 +342,15 @@ def evaluate(now,sessions,close,cfg,prior):
                 rows[sym]=dict(symbol=sym,state="Review" if track.get("done") else "Tracking",tracking=track,
                                reason=track["status"],price=float(data[sym][0].Close.iloc[-1]))
                 continue
-            if "SPY" not in data:
-                raise ValueError("Missing market reference")
+            reference=futures.benchmark(sym)
+            if reference not in data:
+                raise ValueError("Missing "+reference+" market reference")
             item = context(sym,sessions[1],daily=snapshot.get("1d")) if sym in FUTURES else context(sym,sessions[1])
             if strategy:
-                row,plan=pullback.assess(item,frames,data["SPY"][3],cfg["minimum"])
+                row,plan=pullback.assess(item,frames,data[reference][3],cfg["minimum"])
             else:
-                row,plan=assess(item,data[sym],data["SPY"][3],cfg["minimum"])
+                row,plan=assess(item,data[sym],data[reference][3],cfg["minimum"])
+            row["benchmark"]=reference
             rows[sym]=row
             if not plan:
                 continue
@@ -491,7 +490,17 @@ def tick():
                     return
             except Exception:
                 return
+        policy["card_inputs"]={}
         rows=evaluate(now,sessions,cal.market_close.iloc[-1],policy,prior.get("rows",{}) if prior.get("revision")==cfg["revision"] else {})
+        from . import execution_rsi
+        inputs=policy["card_inputs"]
+        if inputs and execution_rsi.warm(inputs,day):
+            try:
+                for sym,values in execution_rsi.build(inputs,day,sessions[1],now).items():
+                    rows[sym]["rsidiff90"]=values
+            except Exception as exc:
+                print("[execution] RSIDiff90 unavailable",type(exc).__name__)
+            inputs={}
         with radar.db() as c:
             if cfg!=preferences(c) or not cfg["enabled"]:
                 return
@@ -499,3 +508,17 @@ def tick():
         _completed_bucket=int(now.timestamp())//120
         if cfg["telegram"]:
             alert_outbox.process_due_alerts(limit=6,source=KEY)
+
+        # Deliver trading alerts before any display-only history warm-up.
+        if inputs:
+            try:
+                metrics=execution_rsi.build(inputs,day,sessions[1],now)
+                for sym,values in metrics.items():
+                    rows[sym]["rsidiff90"]=values
+                if metrics:
+                    body=json.dumps(dict(revision=cfg["revision"],rows=rows),allow_nan=False)
+                    with radar.db() as c:
+                        c.execute("UPDATE etf_decisions SET body=? WHERE day=? AND bucket=? AND stamp=?",
+                                  (body,day,_completed_bucket,now.isoformat()))
+            except Exception as exc:
+                print("[execution] RSIDiff90 unavailable",type(exc).__name__)

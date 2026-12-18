@@ -6,12 +6,21 @@ import math
 
 import pandas as pd
 from .delta_flow import ET
+from .execution_futures import benchmark as market_reference
 from .radar_engine import OHLCV, bars as engine_bars
 from .mrt_bars import schedule_for
 from .yf_session import yf
 
 _seed_lock = Lock()
 _seed = {}
+_quarters = {}
+
+
+def prior_quarters(day,symbol):
+    with _seed_lock:
+        return _quarters.get((day,symbol))
+
+
 _retry = 0
 
 
@@ -55,6 +64,7 @@ def seeds(symbols,day,previous):
     with _seed_lock:
         if day not in _seed:
             _seed.clear()
+            _quarters.clear()
             _seed[day]={}
             _retry=0
         cache=_seed[day]
@@ -63,10 +73,11 @@ def seeds(symbols,day,previous):
             _retry=monotonic()+300
             try:
                 cal=schedule_for(int(day[:4])-1,day)
-                batch=yf.download(missing,interval="15m",period="1mo",group_by="ticker",threads=3,
+                batch=yf.download(missing,interval="15m",period="60d",group_by="ticker",threads=3,
                                   prepost=True,auto_adjust=False,progress=False,ignore_tz=False,timeout=7)
                 for sym in missing:
                     try:
+                        _quarters[day,sym]=batch[sym].dropna(subset=["Close"])
                         cache[sym]=seed(batch[sym],day,previous,cal)
                     except (KeyError,ValueError,TypeError,IndexError,AttributeError):
                         continue
@@ -150,7 +161,7 @@ def assess(item,frames,market,minimum):
         row["reason"]="15m EMA13 not aligned"
         return row,None
     if s*market<0:
-        row["reason"]="Opposing SPY regime"
+        row["reason"]=f'Opposing {market_reference(item["symbol"])} regime'
         return row,None
     row.update(state="Watch",reason="15m accepted · wait for pullback")
     after=today.loc[today.index>=accepted]
@@ -298,18 +309,19 @@ def replay(sym,day,now):
             item=execution.context(sym,previous,replay=True)
         with execution.radar.db() as c:
             minimum=max(2,execution.radar.settings(c)["minimum"])
-        names=sorted({sym,"SPY"})
+        reference=market_reference(sym)
+        names=sorted({sym,reference})
         def fetch(names,period,tf,extended):
             return yf.download(names,period=period,interval=tf,group_by="ticker",threads=2,
                                prepost=extended,auto_adjust=False,progress=False,ignore_tz=False,timeout=8)
-        batch=fetch(["SPY"] if future else names,"7d","1m",False)
+        batch=fetch([reference] if future else names,"7d","1m",False)
         base=seed(snap["15m"] if future else fetch([sym],"1mo","15m",True)[sym],day,previous,cal)
         end=cal.loc[day].market_close
         data={}
         for name in names:
             minutes=regular(snap["1m"] if future and name==sym else batch[name],cal)
             data[name]=engine_bars(minutes,end.to_pydatetime().astimezone(ET))
-        result=compare(item,data[sym],data["SPY"][0],base,minimum,day,cal.loc[day])
+        result=compare(item,data[sym],data[reference][0],base,minimum,day,cal.loc[day])
         if future:
             result["contract"]=snap["contract"]
         return result
@@ -322,7 +334,7 @@ def compare(item,data,market,base,minimum,day,session):
     b,q,h,_=data
     expected=pd.date_range(session.market_open,session.market_close,freq="2min",inclusive="left")
     if not expected.isin(b.index).all() or not expected.isin(market.index).all():
-        raise ValueError("Incomplete ETF or SPY session")
+        raise ValueError("Incomplete instrument or benchmark session")
     if len(b.loc[b.index<expected[0]])<50 or not len(h.loc[h.index<expected[0]]):
         raise ValueError("Insufficient minute history before session")
     b,quarters,zones=features(b,q,base)
