@@ -90,7 +90,7 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 <small>Pullback mode waits for a 15m close through the premarket high or low, a retest or flag and a volume-confirmed 2m break. EMA13 guides management. EMA50 and EMA200 provide context. Saving changes resets current monitoring plans.</small><label><input type="checkbox" id="etfOn"> Monitor SPY, QQQ and IWM during NYSE hours</label>
 <label id="etfOnlyLabel" hidden><input type="checkbox" id="etfOnly"> Allow ETF execution while background processes are paused</label>
 <small id="etfOnlyHelp" hidden>Leaves other scanners paused. The premarket plan keeps its existing exception. Changing the global pause clears this choice. Resuming globally can start other saved jobs.</small>
-<label><input type="checkbox" id="etfSend"> Send Telegram alerts for setup changes and plan milestones</label>
+<label><input type="checkbox" id="etfSend"> Telegram · confirmed entries and exits only</label>
 <button id="etfSave">Save settings</button> <small id="etfFeedback" role="status"></small>
 <p>Watch and Armed are preparation only. Entry requires a completed 2m bar, positioning, volume, live flow and a liquid contract. Entry expires after 30 seconds. Target and stop touches use completed bars after the alert, assume no fills and do not manage orders.</p>
 <p>Uses <a href="/momentum-radar/" target="_blank" rel="noopener">Radar liquidity settings</a> and at least 2:1 underlying reward/risk. Yahoo bars can be delayed. Estimated returns are scenarios.</p>

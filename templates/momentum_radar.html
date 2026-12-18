@@ -33,8 +33,7 @@ table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;bord
 {% endfor %}</p>
 <small>Stop is one cent beyond the more distant of the entry swing and four-bar extreme. Requires 1.5× volume, room to the next range level, fresh positioning, liquid OTM contracts, live delta and scenario option R/R ≥ 1.5. Uses the stricter of this and Radar's minimum underlying R/R. One confirmation per stock per day. Stop and target checks use completed minutes after publication during the session. Alerts only, no broker orders.</small></details>
 <label><input type="checkbox" name="enabled"> Enable NYSE session job</label>
-<label><input type="checkbox" name="telegram"> Telegram</label>
-<label><input type="checkbox" name="cross_alert"> Also send unconfirmed crosses</label>
+<label><input type="checkbox" name="telegram"> Telegram · confirmed entries and exits only</label>
 <button>Save monitor</button><button type="button" id="revCheck">Run silent preview</button>
 </form>
 <p id="revMessage" role="status"></p><small>Runs independently of discovery. Intraday watchlists support up to 250 stocks. Entry candles must be full length from 09:30 ET. Use one-minute checks for timely alerts. Slower checks can miss crosses. Preview and replay use saved settings.</small>
@@ -200,7 +199,7 @@ setInterval(()=>{if(!playing&&!frame.value)refresh()},15000);refresh()
   }catch(e){msg.textContent=e.message;if(action==='replay')el('revStats').textContent=e.message}
   finally{busy=false;buttons.forEach(b=>b.disabled=false);el('revReplay').disabled=false}
  }
- f.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));for(const k of ['enabled','telegram','cross_alert','use_rsi','use_price','use_gap'])data[k]=fields[k].checked;call('save',data)}
+ f.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));for(const k of ['enabled','telegram','use_rsi','use_price','use_gap'])data[k]=fields[k].checked;call('save',data)}
  el('revCheck').onclick=()=>{if(preview){preview=false;el('revCheck').textContent='Run silent preview';msg.textContent='';call()}else call('preview')}
  el('revReplay').onclick=()=>{el('revResults').replaceChildren();el('revTrades').replaceChildren();el('revStats').textContent='Replaying…';call('replay',{day:el('revDay').value})}
  if(location.hash==='#reversals')box.open=true

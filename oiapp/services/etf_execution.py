@@ -303,20 +303,14 @@ def evaluate(now,sessions,close,cfg,prior):
 
 def notice(row,prior):
     sym,state=row["symbol"],row["state"]
-    if state in ("Tracking","Review"):
+    if state=="Review" and row["tracking"].get("done"):
         tr=row["tracking"]
-        old=prior.get("tracking",{})
-        if tr["status"]!=old.get("status") or tr["target"]!=old.get("target"):
-            return "Review-"+tr["status"]+str(tr["target"]),f'{sym} PLAN · {tr["status"]} · invalid {tr.get("trail",tr["stop"]):.2f} · T1 {tr["first"]:.2f} · T2 {tr["target"]:.2f}'
-        return None,None
+        if prior.get("tracking",{}).get("done"):
+            return None,None
+        reason=tr["status"].removeprefix("Exit · ")
+        return "Exit",f'EXIT · {sym} {tr["option"]} · {reason} · stop {tr.get("trail",tr["stop"]):.2f} · target {tr["target"]:.2f}'
     if state=="Entry":
         return "Entry","ENTRY · "+engine.message(row["trade"])+" | expires "+datetime.fromtimestamp(row["expires"],ET).strftime("%H:%M:%S ET")
-    if prior.get("state")=="Armed" and (state!="Armed" or row.get("sign")!=prior.get("sign")):
-        return "Cancel",sym+" · previous setup cancelled · "+row["reason"]
-    if state=="Armed":
-        return state,f'{sym} ARMED · {row["setup"]} · watch {"above" if row["sign"]>0 else "below"} {row["trigger"]:.2f} · invalid {row["invalid"]:.2f} · no entry'
-    if state=="Watch":
-        return state,f'{sym} WATCH · {row["anchor"]:.2f} · {row["reason"]} · no entry'
     return None,None
 
 
@@ -336,12 +330,9 @@ def record(c,now,rows,cfg):
         stage,msg=notice(dict(row,symbol=sym),old)
         if not msg:
             continue
-        key=old if stage=="Cancel" else row
-        if stage.startswith("Review-") or stage=="Entry":
-            stage+=row["tracking"]["published"]
-        token=f'{stage}:{key.get("sign",0)}:{key.get("anchor",0):.2f}'
+        token=f'{stage}:{row["tracking"]["published"]}'
         if c.execute("INSERT OR IGNORE INTO etf_notifications VALUES(?,?,?,?,NULL)",(day,sym,token,stamp)).rowcount:
-            oid=alert_outbox.enqueue_in_transaction(c,msg,KEY,{"expires":row["expires"]})
+            oid=alert_outbox.enqueue_in_transaction(c,msg,KEY,{"expires":row["expires"],"event":stage})
             c.execute("UPDATE etf_notifications SET outbox=? WHERE day=? AND symbol=? AND token=?",(oid,day,sym,token))
 
 

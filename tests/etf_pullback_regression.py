@@ -190,10 +190,10 @@ class Pullbacks(unittest.TestCase):
                 rows=etf.evaluate(now,SESSION,cal.iloc[-1].market_close,dict(r.DEFAULT,mode="pullback"),prior)
                 self.assertEqual(rows["SPY"]["state"],stage,str(rows)[:400])
                 token,message=etf.notice(rows["SPY"],prior.get("SPY",{}))
-                self.assertEqual(token,stage)
+                self.assertEqual(token,stage if n==12 else None)
                 if n<12:
                     live.validate.assert_not_called()
-                    self.assertIn("no entry",message)
+                    self.assertIsNone(message)
                 prior=rows
             json.dumps(rows,allow_nan=False)
             self.assertEqual(live.validate.call_count,1)
@@ -202,7 +202,7 @@ class Pullbacks(unittest.TestCase):
             data["SPY"]=(pd.concat([bars,extra]),q,None,0)
             rows=etf.evaluate(stamp+timedelta(minutes=4),SESSION,cal.iloc[-1].market_close,dict(r.DEFAULT,mode="pullback"),prior)
             self.assertEqual(rows["SPY"]["tracking"]["target"],102)
-            self.assertIn("Continuation",etf.notice(rows["SPY"],prior["SPY"])[1])
+            self.assertEqual(etf.notice(rows["SPY"],prior["SPY"]),(None,None))
             self.assertEqual(live.validate.call_count,1)
 
     def test_replay_download_path(self):
