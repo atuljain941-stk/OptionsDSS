@@ -19,7 +19,7 @@ external test alert is part of this change.
 | Price references | Pre-release close, reaction OHLC and gap, developing/completed earnings-week ranges, pre-event swing obstacles, explicitly estimated regular-session daily-volume event VWAP. In-session release day is excluded from VWAP estimate. |
 | Sessions | Existing NYSE calendar dependency, UTC persistence/New York display semantics, holidays/DST/early closes. H4 anchor 09:30 ET; 13:30–16:00 final shortened bar retained only when complete. |
 | Context | Since-pre-release-close/20/60-session stock-versus-sector/index and sector-versus-index relative returns, absolute return/volatility, weak/strong market-session behavior, daily RVOL and same-completed-bucket H4 RVOL when supported. Current sector mapping is explicitly not a historical mapping. |
-| Options | Existing Schwab OAuth GET helper reused with its existing timeout and one auth-refresh retry, at most five live chain attempts per scan by default, only after price confirmation. Provider quote timestamps, undelayed response, standard deliverables and 100 multiplier required. Fresh normalized chain imports also supported. |
+| Options | Existing Schwab OAuth GET helper reused with its existing timeout and one auth-refresh retry, at most five live chain attempts per scan by default, only after price confirmation; least-recently-attempted candidates rotate first. Provider quote timestamps, undelayed response, standard deliverables and 100 multiplier required. Fresh normalized chain imports also supported. |
 | Economics | Shares reference benchmark, ATM/moderately ITM call/put, debit vertical. Observed ask buys/bid sells plus configured slippage/fees. Contractual risk versus planned exit/gap-scenario loss; fast/slow target, sideways, failure, adverse gap and IV expansion scenarios. Pre-expiration values are explicitly approximate and distinct from expiration maximum payoff. |
 | Flow/IV | Ordinary OI stays daily context, never evidence of buying/writing/covering. Licensed observed open/close imports retain coverage/methodology/facts. Observed-flow-required variant fails closed without fresh entitled observations. Comparable-delta IV skew and term context shown where supported. |
 | Persistence | Every scanned symbol/direction, including failed-data decisions, retained on recorded runs. Original confirmation snapshot/entry/stop/target/horizon stay fixed. Source revisions cannot silently create a fresh lifecycle for the same event/rules/source. |
@@ -48,6 +48,7 @@ external test alert is part of this change.
    Greeks or standard-contract metadata leave the confirmed signal visible and
    option execution eligibility unavailable. `live_quotes:false` disables these
    requests. `max_live_chains` bounds requests per run (default 5, maximum 10).
+Quote freshness defaults to 180 seconds; flow freshness has a separate `max_flow_age_sec` default of 900 seconds, without relaxing quote freshness.
 6. Set strategy JSON and click **Run dry-run preview**. This queues a bounded
    background preview and never sends an alert or records a hypothetical fill.
    Dry-run broker collection does not persist a new chain snapshot.
@@ -60,7 +61,7 @@ external test alert is part of this change.
    created for a disabled source. Manual **Update outcomes** and **Evaluate
    ranking challenger** buttons run on the same bounded maintenance worker.
 9. Record any real fills explicitly, or continue hypothetical observation.
-   Reconcile externally held positions before using portfolio limits. Exports
+   Reconcile externally held positions before using portfolio limits. Position `max_loss` is the entire position dollar risk, including quantity and fees, rather than per-contract risk. Exports
    include all recorded decisions, evidence, outcomes and learning trials.
 
 Minimal verified-event JSON (values below are **fictional fixture inputs**, not
@@ -108,7 +109,7 @@ A flow import uses `kind:"flow"`, the same provenance/knowledge times,
 provider contract IDs plus nonnegative `buy_open`, `sell_open`, `buy_close`,
 `sell_close`. The engine records these observations without asserting that
 customer flow reveals unhedged directional intent. Daily OI gate inputs need
-explicit `daily_oi_observations` with distinct `session` values and verified
+explicit `daily_oi_observations` with distinct `session` values, nonnegative `call_oi`/`put_oi` contract counts and verified
 `available_at` times; repeated same-day chain snapshots do not qualify.
 
 ## Learning semantics and limits
@@ -123,7 +124,7 @@ and 20-session market-relative returns. At least 100 training date clusters,
 50 later validation dates and 50 further sealed final-test dates are required,
 plus purged gaps longer than overlapping holding periods. Validation compares
 the candidate chosen on training data with the incumbent using a paired
-bootstrap over dates. Promotion requires the lower 95% improvement bound to be
+moving-block bootstrap over dates, with blocks spanning the holding horizon to retain serial dependence. Promotion requires the lower 95% improvement bound to be
 positive. Repeated sources for the same symbol/event/direction are deduplicated.
 The cohort is consumed once; subsequent trials require new chronological data.
 Every trial and active model version is persisted. The final block stays
@@ -180,7 +181,7 @@ limits shared with unrelated pages still apply.
 
 The version-1 additive migration creates `es_migrations`, `es_events`,
 `es_market_snapshots`, `es_runs`, `es_leases`, `es_evaluations`, `es_lifecycle`,
-`es_notifications`, `es_positions`, `es_position_events`, `es_outcomes`,
+`es_notifications`, `es_positions`, `es_position_events`, `es_provider_attempts`, `es_outcomes`,
 `es_rejected_outcomes`, `es_learning_runs`, `es_models` and their indexes. It does not drop, reset,
 rebuild or backfill existing application tables. JSON1-capable SQLite is needed
 for outcome/research queries.

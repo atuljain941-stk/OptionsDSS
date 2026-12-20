@@ -8,7 +8,7 @@ from .calendar import instant, iso, reaction, around, expected_end, horizon_end,
 DEFAULT = dict(confirmation_tf='4h', holding_sessions=10, max_event_sessions=40,
                boundary='reaction', acceptance_bars=2, buffer_atr=0.05,
                max_pullback_atr=2.0, retest_atr=0.35, require_retest=False,
-               advisory_rr=1.5, min_dte=30, max_dte=90, max_quote_age_sec=180,
+               advisory_rr=1.5, min_dte=30, max_dte=90, max_quote_age_sec=180, max_flow_age_sec=900,
                min_oi=100, max_spread_pct=0.15, fee_per_contract=0.65,
                option_slippage=0.02, variant='baseline', max_symbols=100,
                benchmark='SPY', sector_overrides={}, sessions='regular',
@@ -25,7 +25,7 @@ def policy(body):
     cfg = dict(DEFAULT, **body)
     for key, low, high in [('holding_sessions',5,20),('max_event_sessions',5,120),
                            ('acceptance_bars',2,5),('min_dte',7,365),('max_dte',7,365),
-                           ('max_quote_age_sec',10,1800),('min_oi',1,1000000),('max_symbols',1,300),
+                           ('max_quote_age_sec',10,1800),('max_flow_age_sec',10,3600),('min_oi',1,1000000),('max_symbols',1,300),
                            ('max_sector_positions',1,100),('max_symbol_positions',1,10),('max_catalyst_positions',1,100),('max_live_chains',0,10)]:
         value = float(cfg[key])
         if not math.isfinite(value) or value != int(value) or not low <= value <= high:

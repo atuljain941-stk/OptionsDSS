@@ -68,7 +68,7 @@ def build(row, contracts, cfg, now):
                 continue
             legs = 2 if short else 1
             fee = cfg['fee_per_contract']*legs
-            max_loss = debit*100+fee
+            max_loss = debit*100+fee*2
             max_gain = (width-debit)*100-fee*2 if width else (None if sign==1 else (long['strike']-debit)*100-fee*2)
             quote_width = long['ask']-long['bid']+((short['ask']-short['bid']) if short else 0)
             exit_friction = quote_width/2+cfg['option_slippage']*legs
@@ -84,17 +84,18 @@ def build(row, contracts, cfg, now):
                 estimate = european_estimate(spot,long['strike'],days,long['iv']*iv_factor,sign==1)
                 if short:
                     estimate -= european_estimate(spot,short['strike'],days,short['iv']*iv_factor,sign==1)
-                exit_value = max(0,estimate-exit_friction)
+                bounded_estimate = min(width,max(0,estimate)) if width is not None else max(0,estimate)
+                exit_value = max(0,bounded_estimate-exit_friction)
                 pnl = (exit_value-debit)*100-fee*2
                 scenarios.append(dict(name=label,stock=spot,elapsed_days=elapsed,iv_multiplier=iv_factor,
-                                      estimated_pnl=round(pnl,2),probability=None))
+                                      estimated_pnl=round(pnl,2),probability=None,model_bound_applied=bounded_estimate!=estimate))
             loss = max(0,-next(x['estimated_pnl'] for x in scenarios if x['name']=='failure'))
             gain = next(x['estimated_pnl'] for x in scenarios if x['name']=='slow_target')
             planned = gain/loss if loss>0 else None
             units = int(cfg['risk_budget']//max_loss)
             result.append(dict(structure='Debit vertical' if short else 'Long call' if sign==1 else 'Long put',
                                expiration=long['expiration'], long_strike=long['strike'], short_strike=short['strike'] if short else None,
-                               entry_debit=round(debit,4), max_loss=round(max_loss,2), max_expiration_gain=max_gain,
+                               entry_debit=round(debit,4), contractual_max_loss=round(debit*100,2), max_loss=round(max_loss,2), max_expiration_gain=max_gain,
                                expiration_rr=max_gain/max_loss if max_gain is not None else None,
                                planned_exit_loss=loss, gap_stress_loss=max(0,-next(x['estimated_pnl'] for x in scenarios if x['name']=='adverse_gap')),
                                planned_rr=planned, round_trip_fees=fee*2, exit_friction_per_share=exit_friction,
@@ -112,7 +113,7 @@ def surface(contracts,now,max_age):
     for c in contracts:
         try:
             age = (instant(now)-instant(c['quote_time'])).total_seconds()
-            if not 0<=age<=max_age or not 0<float(c['iv'])<=5:
+            if not 0<=age<=max_age or not 0<float(c['iv'])<=5 or not math.isfinite(float(c['delta'])) or abs(float(c['delta']))>1:
                 continue
             groups.setdefault(c['expiration'],[]).append(c)
         except (KeyError,ValueError,TypeError):

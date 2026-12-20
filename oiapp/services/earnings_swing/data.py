@@ -11,6 +11,7 @@ def migrate(path=None):
         c.execute('''CREATE TABLE IF NOT EXISTS es_market_snapshots(id TEXT PRIMARY KEY, symbol TEXT NOT NULL,
         kind TEXT NOT NULL, event_time TEXT NOT NULL, available_at TEXT NOT NULL, received_at TEXT NOT NULL,
         source TEXT NOT NULL, body TEXT NOT NULL)''')
+        c.execute('CREATE TABLE IF NOT EXISTS es_provider_attempts(symbol TEXT,kind TEXT,attempted TEXT NOT NULL,PRIMARY KEY(symbol,kind))')
         c.execute('CREATE TABLE IF NOT EXISTS es_position_events(id TEXT PRIMARY KEY,position_id TEXT NOT NULL,captured TEXT NOT NULL,body TEXT NOT NULL)')
         c.execute('CREATE INDEX IF NOT EXISTS es_snapshots_symbol ON es_market_snapshots(symbol,kind,received_at)')
 
@@ -39,6 +40,17 @@ def ingest_snapshot(body, now, path=None):
             raise ValueError('Underlying quote from future')
         if not isinstance(data.get('contracts'),list) or len(data['contracts'])>10000:
             raise ValueError('contracts must be a bounded list')
+        observations = data.get('daily_oi_observations',[])
+        if not isinstance(observations,list):
+            raise ValueError('daily_oi_observations must be a list')
+        for observation in observations:
+            datetime.fromisoformat(observation['session'])
+            if calendar.instant(observation['available_at'])>calendar.instant(data['available_at']):
+                raise ValueError('OI observation was not available at snapshot time')
+            for key in ('call_oi','put_oi'):
+                count = float(observation[key])
+                if not math.isfinite(count) or count<0 or count!=int(count):
+                    raise ValueError('OI observations require nonnegative contract counts')
         for c in data['contracts']:
             for key in ('type','expiration','strike','bid','ask','iv','delta','oi','quote_time','standard','multiplier'):
                 if key not in c:
@@ -116,28 +128,9 @@ def option_context(symbol,cfg,now,path=None):
     with store.connect(path) as c:
         chain = snapshot(c,symbol,'chain',now)
         flow = snapshot(c,symbol,'flow',now)
-        legacy = []
-        try:
-            # Latest chain only; never combine prices from different captures.
-            stamp = c.execute('SELECT max(fetch_ts) FROM options WHERE symbol=?',(symbol,)).fetchone()[0]
-            if stamp:
-                legacy = [dict(r) for r in c.execute('SELECT * FROM options WHERE symbol=? AND fetch_ts=? LIMIT 3000',(symbol,stamp))]
-        except Exception as exc:
-            import sqlite3
-            if not isinstance(exc,sqlite3.OperationalError):
-                raise
-        oi_dates = {}
-        try:
-            for r in c.execute('''SELECT date,type,SUM(oi) total FROM options WHERE symbol=? AND date<=?
-                AND fetch_ts=(SELECT max(o.fetch_ts) FROM options o WHERE o.symbol=options.symbol AND o.date=options.date)
-                GROUP BY date,type ORDER BY date DESC LIMIT 4''',(symbol,str(calendar.instant(now).astimezone(calendar.ET).date()))):
-                oi_dates.setdefault(r['date'],{})[r['type']] = r['total']
-        except Exception:
-            pass
-    details = dict(status='UNAVAILABLE',daily_oi_available=len(oi_dates)>=2, daily_oi=oi_dates,
+    details = dict(status='UNAVAILABLE',daily_oi_available=False, daily_oi={},
                    note='OI is daily context, not evidence of buying/writing/covering; legacy publication times unavailable')
-    # Old saved OI dates alone do not establish when those observations were available.
-    details['daily_oi_available'] = bool(chain and chain.get('daily_oi_observations'))
+    # Ambiguous legacy receipt timestamps cannot justify an OI history scan.
     if chain and chain.get('daily_oi_observations'):
         observed = chain['daily_oi_observations']
         valid = [x for x in observed if calendar.instant(x['available_at']) <= calendar.instant(now)]
@@ -145,12 +138,11 @@ def option_context(symbol,cfg,now,path=None):
         details['daily_oi_available'] = len({x['session'] for x in valid})>=2
     if flow:
         details.update(flow)
-        details['fresh'] = 0 <= (calendar.instant(now)-calendar.instant(flow['event_time'])).total_seconds() <= cfg['max_quote_age_sec']
+        details['fresh'] = 0 <= (calendar.instant(now)-calendar.instant(flow['event_time'])).total_seconds() <= cfg['max_flow_age_sec']
     return (chain or {}).get('contracts',[]), details, dict(
-        imported_chain_source=(chain or {}).get('source'), legacy_chain_rows=len(legacy),
+        imported_chain_source=(chain or {}).get('source'),
         underlying_price=(chain or {}).get('underlying_price'),
         underlying_quote_time=(chain or {}).get('underlying_quote_time'),
-        legacy_capture=(legacy[0].get('fetch_ts') if legacy else None),
         limitation='Legacy options.fetch_ts is receipt time without timezone/provider quote time; never accepted as executable pricing')
 
 
@@ -193,6 +185,10 @@ def collect_chain(symbol,cfg,path=None,save=True):
     from ..futures_oi_schwab import _schwab_get
     from datetime import timedelta
     now = datetime.now(timezone.utc)
+    if save:
+        with store.connect(path) as c:
+            c.execute('INSERT INTO es_provider_attempts VALUES(?,?,?) ON CONFLICT(symbol,kind) DO UPDATE SET attempted=excluded.attempted',
+                      (symbol,'chain',calendar.iso(now)))
     raw,error = _schwab_get('https://api.schwabapi.com/marketdata/v1/chains',params=dict(
         symbol=symbol,contractType='ALL',strikeCount=30,includeUnderlyingQuote='true',
         fromDate=str((now+timedelta(days=cfg['min_dte'])).date()),
@@ -230,3 +226,11 @@ def collect_chain(symbol,cfg,path=None,save=True):
     if save:
         ingest_snapshot(payload,received,path)
     return payload
+
+
+def quote_refresh_order(names,path=None):
+    if not names:
+        return []
+    with store.connect(path) as c:
+        attempts = dict(c.execute("SELECT symbol,attempted FROM es_provider_attempts WHERE kind='chain'"))
+    return sorted(names,key=lambda symbol:(attempts.get(symbol,''),symbol))

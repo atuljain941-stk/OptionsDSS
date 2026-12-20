@@ -121,17 +121,21 @@ def update_outcomes(now,path=None,loader=None):
 def summary(path=None):
     with store.connect(path) as c:
         counts = dict(c.execute('SELECT state,count(*) FROM es_lifecycle GROUP BY state'))
-        outcomes = [json.loads(x[0]) for x in c.execute('SELECT body FROM es_outcomes')]
+        stats = c.execute("""SELECT
+            SUM(json_extract(body,'$.status')='resolved' AND COALESCE(json_array_length(body,'$.ambiguous'),0)=0) resolved,
+            SUM(json_extract(body,'$.status')='pending') pending,
+            SUM(COALESCE(json_array_length(body,'$.ambiguous'),0)>0) ambiguous,
+            AVG(CASE WHEN json_extract(body,'$.status')='resolved' AND COALESCE(json_array_length(body,'$.ambiguous'),0)=0
+                THEN json_extract(body,'$.gross_r') END) mean_r FROM es_outcomes""").fetchone()
         models = [dict(x) for x in c.execute('SELECT id,created,active,body FROM es_models ORDER BY created DESC LIMIT 10')]
         rejected_count = c.execute('SELECT count(*) FROM es_rejected_outcomes').fetchone()[0]
         trials = [dict(x) for x in c.execute('SELECT * FROM es_learning_runs ORDER BY created DESC LIMIT 10')]
-    resolved = [x for x in outcomes if x['status']=='resolved' and not x['ambiguous']]
-    values = [x['gross_r'] for x in resolved]
-    return dict(lifecycle_counts=counts,unconfirmed_counterfactuals=rejected_count,resolved=len(resolved),pending=sum(x['status']=='pending' for x in outcomes),
-                ambiguous=sum(bool(x['ambiguous']) for x in outcomes),
-                hypothetical_underlying_mean_gross_r=float(np.mean(values)) if values else None,
+    resolved = int(stats['resolved'] or 0)
+    return dict(lifecycle_counts=counts,unconfirmed_counterfactuals=rejected_count,resolved=resolved,pending=int(stats['pending'] or 0),
+                ambiguous=int(stats['ambiguous'] or 0),
+                hypothetical_underlying_mean_gross_r=stats['mean_r'],
                 realized_net_expectancy=None, options_expectancy=None, probability='Unvalidated',
-                evidence='Insufficient evidence' if len(resolved)<200 else 'Unvalidated',
+                evidence='Insufficient evidence' if resolved<200 else 'Unvalidated',
                 models=models,learning_runs=trials,
                 limitation='Gross underlying outcomes only; no actual trade/option profitability, survivorship-controlled backtest or portfolio drawdown claim')
 
@@ -207,13 +211,19 @@ def learn(now,path=None,min_train=100,min_test=50):
             candidate = max(trials,key=lambda x:x['train_mean_gross_r'])['policy']
             deltas = np.array([score(candidate,d)-score(champion,d) for d in validation_days])
             rng = np.random.default_rng(1729)
-            # Paired date-cluster bootstrap preserves symbols sharing a date.
-            means = deltas[rng.integers(0,len(deltas),size=(2000,len(deltas)))].mean(axis=1)
+            # Paired moving blocks preserve same-date symbols and serial
+            # dependence from overlapping holding horizons within validation.
+            block = min(len(deltas), max(int(x[0].get('holding_sessions',10)) for d in validation_days for x in groups[d]))
+            blocks_needed = math.ceil(len(deltas)/block)
+            starts = rng.integers(0,len(deltas),size=(2000,blocks_needed))
+            indices = (starts[:,:,None]+np.arange(block)[None,None,:]) % len(deltas)
+            draws = indices.reshape(2000,-1)[:,:len(deltas)]
+            means = deltas[draws].mean(axis=1)
             lower,upper = map(float,np.quantile(means,[.025,.975]))
             promote = lower>0
             report.update(status='Promoted ranking challenger' if promote else 'Champion retained',
                           champion=champion_id,candidate=candidate,parameter_trials=trials,
-                          validation_date_clusters=len(validation_days),validation_improvement_ci95=[lower,upper],
+                          validation_date_clusters=len(validation_days),validation_bootstrap_block_sessions=block,validation_improvement_ci95=[lower,upper],
                           final_test_status='Sealed; not evaluated or used for selection/promotion',final_test_dates=final_days,
                           consumed_through=max(x[0]['confirmed_at'] for d in days for x in groups[d]))
             if promote:

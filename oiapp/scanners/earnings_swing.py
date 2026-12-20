@@ -18,8 +18,12 @@ def page():
 def status():
     with store.connect() as c:
         lists = [dict(x) for x in c.execute('SELECT id,name FROM watchlists ORDER BY name')]
-        rows = [json.loads(x[0]) for x in c.execute('SELECT body FROM es_lifecycle ORDER BY updated DESC LIMIT 500')]
-        runs = [dict(x) for x in c.execute('SELECT * FROM es_runs ORDER BY started DESC LIMIT 20')]
+        fields = ('symbol','direction','state','earnings_age','information','rs','levels','trigger','entry','invalidation',
+                  'target','instrument_summary','underlying_rr','planned_rr','evidence','freshness','execution_status',
+                  'lifecycle_id','evaluated_at','entry_eligible','current_entry','current_underlying_rr')
+        rows = [{k:v for k,v in json.loads(x[0]).items() if k in fields}
+                for x in c.execute('SELECT body FROM es_lifecycle ORDER BY updated DESC LIMIT 200')]
+        runs = [dict(x) for x in c.execute('SELECT id,source_id,started,finished,status FROM es_runs ORDER BY started DESC LIMIT 20')]
         events = [dict(x) for x in c.execute('SELECT id,symbol,event_time,available_at,received_at,source FROM es_events ORDER BY received_at DESC LIMIT 100')]
     from .signal_notifier import list_sources,get_config
     return jsonify(watchlists=lists,rows=rows,runs=runs,events=events,defaults=engine.DEFAULT,
@@ -73,10 +77,10 @@ def job(ident):
 @bp.get('/history/<ident>')
 def history(ident):
     with store.connect() as c:
-        records = [dict(x) for x in c.execute('SELECT * FROM es_evaluations WHERE lifecycle_id=? ORDER BY captured',(ident,))]
+        records = [dict(x) for x in c.execute('SELECT * FROM es_evaluations WHERE lifecycle_id=? ORDER BY captured DESC LIMIT 50',(ident,))]
         alerts = [dict(x) for x in c.execute('SELECT * FROM es_notifications WHERE lifecycle_id=? ORDER BY created',(ident,))]
         positions = [dict(x) for x in c.execute('SELECT * FROM es_positions WHERE lifecycle_id=? ORDER BY captured',(ident,))]
-    return jsonify(evaluations=records,notifications=alerts,positions=positions)
+    return jsonify(evaluations=records,notifications=alerts,positions=positions,note='Latest 50 decisions; export includes complete history')
 
 
 @bp.get('/export.jsonl')
@@ -84,7 +88,7 @@ def export():
     def generate():
         # A streaming read snapshot preserves point-in-time audit data without a huge response allocation.
         with store.connect() as c:
-            for table in ('es_events','es_market_snapshots','es_evaluations','es_lifecycle','es_notifications','es_positions','es_position_events','es_outcomes','es_rejected_outcomes','es_learning_runs','es_models'):
+            for table in ('es_events','es_market_snapshots','es_evaluations','es_lifecycle','es_notifications','es_positions','es_position_events','es_provider_attempts','es_outcomes','es_rejected_outcomes','es_learning_runs','es_models'):
                 for row in c.execute('SELECT * FROM '+table):
                     yield store.dumps(dict(table=table,record=dict(row)))+'\n'
     return Response(generate(),mimetype='application/x-ndjson',headers={'Content-Disposition':'attachment; filename=earnings_swing_history.jsonl'})

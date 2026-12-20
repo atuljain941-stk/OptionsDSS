@@ -272,6 +272,15 @@ class InstrumentTests(unittest.TestCase):
             rows=instruments.build(self.row(),contracts,engine.policy({}),NOW)
             self.assertEqual(len(rows),1)
 
+    @patch.object(calendar,'sessions',schedule_fixture)
+    def test_spread_scenario_is_bounded_by_width_and_all_in_loss(self):
+        contracts=self.contracts();contracts[0]['iv']=3.;contracts[1]['iv']=.01
+        result=instruments.build(self.row(),contracts,engine.policy({}),NOW)
+        vertical=next(x for x in result if x['structure']=='Debit vertical')
+        for scenario in vertical['scenarios']:
+            self.assertLessEqual(scenario['estimated_pnl'],vertical['max_expiration_gain']+.01)
+            self.assertGreaterEqual(scenario['estimated_pnl'],-vertical['max_loss']-.01)
+
     def test_terminal_expiration_intrinsic(self):
         self.assertEqual(instruments.european_estimate(110,100,0,.3,True),10.)
         self.assertEqual(instruments.european_estimate(90,100,0,.3,False),10.)
@@ -562,6 +571,15 @@ class BrokerNormalizationTests(unittest.TestCase):
         result=data.collect_chain('ABC',engine.policy({}),save=False)
         self.assertEqual(result['contracts'][0]['iv'],.3)
         self.assertEqual(result['contracts'][0]['quote_time'],result['underlying_quote_time'])
+
+    def test_quote_budget_rotates_even_after_provider_failures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=str(Path(folder)/'quotes.db');data.migrate(path)
+            self.module._schwab_get=lambda *a,**k:(None,'fixture outage')
+            self.assertIsNone(data.collect_chain('AAA',engine.policy({}),path,save=True))
+            self.assertIsNone(data.collect_chain('BBB',engine.policy({}),path,save=True))
+            self.assertEqual(data.quote_refresh_order(['BBB','AAA','CCC'],path),['CCC','AAA','BBB'])
+            with store.connect(path) as c:self.assertEqual(c.execute('SELECT count(*) FROM es_market_snapshots').fetchone()[0],0)
 
     def test_delayed_or_timestamp_missing_feed_is_not_executable(self):
         for raw in (dict(self.raw(),isDelayed=True),dict(self.raw(),underlying={})):

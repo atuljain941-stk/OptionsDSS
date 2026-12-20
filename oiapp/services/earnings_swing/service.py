@@ -31,6 +31,8 @@ def run(source, dry_run=True, scheduled=False, path=None, now=None, adapter=None
         if not dry_run:
             with store.connect(path) as c:
                 c.execute('INSERT INTO es_runs VALUES(?,?,?,NULL,?,NULL)',(run_id,sid,calendar.iso(now),'running'))
+        if adapter is None and cfg['live_quotes']:
+            names = data.quote_refresh_order(names,path)
         loader = adapter or data
         cache,rows,errors = {},[],[]
         live_calls = 0
@@ -54,7 +56,9 @@ def run(source, dry_run=True, scheduled=False, path=None, now=None, adapter=None
                 contracts,flow,quote_provenance = loader.option_context(symbol,cfg,now,path)
                 decision_rows = [engine.evaluate(symbol,direction,event,daily,confirmation,sector,market,cfg,now,flow)
                                  for direction in ('Bullish','Bearish')]
-                if adapter is None and cfg['live_quotes'] and live_calls<cfg['max_live_chains'] and calendar.is_open(now) and any(x['state']=='CONFIRMED' for x in decision_rows):
+                saved_quote_time = quote_provenance.get('underlying_quote_time')
+                quote_is_fresh = bool(contracts and saved_quote_time and 0 <= (calendar.instant(now)-calendar.instant(saved_quote_time)).total_seconds() <= cfg['max_quote_age_sec'])
+                if not quote_is_fresh and adapter is None and cfg['live_quotes'] and live_calls<cfg['max_live_chains'] and calendar.is_open(now) and any(x['state']=='CONFIRMED' for x in decision_rows):
                     live_calls += 1
                     try:
                         batch = data.collect_chain(symbol,cfg,path,save=not dry_run)
@@ -160,6 +164,8 @@ def run(source, dry_run=True, scheduled=False, path=None, now=None, adapter=None
                       candidates=sum(x['state']=='CONFIRMED' for x in rows),sent=0,
                       queued=sum(bool(x.get('notification_queued')) for x in rows),dry_run=dry_run,
                       note='Confirmation is a setup state, never an actual order/fill; R/R is advisory')
+        if errors:
+            result['error'] = f'{len(errors)} symbol(s) could not be fully evaluated; see saved errors'
         if not dry_run:
             with store.connect(path) as c:
                 c.execute('UPDATE es_runs SET finished=?,status=?,body=? WHERE id=?',
