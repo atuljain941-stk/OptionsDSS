@@ -34,7 +34,7 @@ def get_strike_oi_days_ago(symbol, expiry, strike, opt_type, days_back=7, con=No
         local = False
     try:
         target_date = (date.today() - timedelta(days=days_back)).isoformat()
-        q = "SELECT oi FROM options WHERE symbol=? AND strike=? AND type=? AND date<=?"
+        q = "SELECT oi FROM options_daily_latest WHERE symbol=? AND strike=? AND type=? AND date<=?"
         params = [symbol, strike, opt_type, target_date]
         if expiry:
             q += " AND expiration=?"
@@ -68,17 +68,17 @@ def get_oi_walls(symbol, expiry=None, con=None):
     try:
         # Latest snapshot
         dates = [r["date"] for r in con.execute(
-            "SELECT DISTINCT date FROM options WHERE symbol=? ORDER BY date DESC LIMIT 2",
+            "SELECT DISTINCT date FROM options_daily_latest WHERE symbol=? ORDER BY date DESC LIMIT 2",
             (symbol,)).fetchall()]
         if not dates: return None
         d1 = dates[0]; d2 = dates[1] if len(dates)>1 else d1
 
-        q = "SELECT type,strike,SUM(oi) as oi FROM options WHERE symbol=? AND date=?"
-        if expiry: q += f" AND expiration='{expiry}'"
+        q = "SELECT type,strike,SUM(oi) as oi FROM options_daily_latest WHERE symbol=? AND date=?"
+        if expiry: q += " AND expiration=?"
         q += " GROUP BY type,strike ORDER BY strike"
-        rows1 = con.execute(q, (symbol, d1)).fetchall()
+        rows1 = con.execute(q, (symbol,d1,expiry) if expiry else (symbol,d1)).fetchall()
         rows2 = {(r["type"],float(r["strike"])): r["oi"]
-                 for r in con.execute(q, (symbol, d2)).fetchall()} if d2!=d1 else {}
+                 for r in con.execute(q,(symbol,d2,expiry) if expiry else (symbol,d2)).fetchall()} if d2!=d1 else {}
 
         put_walls=[]; call_walls=[]
         total_put_oi=0; total_call_oi=0
@@ -216,3 +216,4 @@ def oi_wall_context(symbol, spot, expiry=None, con=None):
     result["bias"] = bias
     result["breach_context"] = context
     return result
+

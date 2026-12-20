@@ -690,7 +690,7 @@ def get_expirationOI_date(symbol, expiration, dt):
     cur = con.cursor()
     rows = cur.execute("""
         SELECT symbol, expiration, type, strike, price, oi, volume, date
-        FROM options
+        FROM options_daily_latest
         WHERE symbol = ? AND expiration = ? AND date = ?
     """, (symbol, expiration, dt)).fetchall()
     con.close()
@@ -698,13 +698,13 @@ def get_expirationOI_date(symbol, expiration, dt):
 
 def get_oi_fromdb(symbol, expiration):
     con = _connect(); cur = con.cursor()
-    row = cur.execute("SELECT MAX(date) AS d FROM options WHERE symbol=? AND expiration=?",
+    row = cur.execute("SELECT MAX(date) AS d FROM options_daily_latest WHERE symbol=? AND expiration=?",
                       (symbol, expiration)).fetchone()
     if not row or not row["d"]:
         con.close(); return []
     d = row["d"]
     rows = cur.execute("""SELECT type, strike, price, oi, volume, date
-                          FROM options WHERE symbol=? AND expiration=? AND date=?""",                       (symbol, expiration, d)).fetchall()
+                          FROM options_daily_latest WHERE symbol=? AND expiration=? AND date=?""",                       (symbol, expiration, d)).fetchall()
     con.close()
     return [dict(r) for r in rows]
 
@@ -962,31 +962,11 @@ def get_expirations_for_symbol(symbol):
 
 
 def run_select_query(query: str):
-    """Execute any SQL — SELECT returns rows/cols, DML returns rowcount."""
-    print("Inside run_select_query:", query[:60])
-    try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute(query)
-        q = query.strip().upper()
-        # For SELECT / PRAGMA — return columns + rows
-        if cursor.description is not None:
-            cols = [desc[0] for desc in cursor.description]
-            rows = cursor.fetchall()
-            conn.close()
-            return {"columns": cols, "rows": rows}
-        # For DELETE / INSERT / UPDATE / DROP / CREATE — commit and return affected rows
-        conn.commit()
-        rowcount = cursor.rowcount
-        conn.close()
-        verb = q.split()[0] if q else "SQL"
-        return {
-            "columns": ["result"],
-            "rows":    [[f"{verb} OK — {rowcount} row(s) affected"]]
-        }
-    except Exception as e:
-        return {"error": str(e)}
-    
+    """Read-only, bounded market-data inspection; DELETE uses the MFA endpoint."""
+    from .services.safe_sql import query as inspect_query
+    return inspect_query(query,DB_PATH)
+
+
 def log_scheduler_run(symbols, status="success", message=""):
     """Insert a log entry for each scheduler run."""
     if READ_ONLY_MODE:
@@ -1096,3 +1076,4 @@ def get_smart_money_scan_history(symbol=None, mode=None, date_from=None, date_to
 # Future schema changes should avoid DROP TABLE / destructive DELETEs.
 # If a table restructure is required, copy data into a backup table first,
 # verify it, then swap references only after the backup is confirmed.
+

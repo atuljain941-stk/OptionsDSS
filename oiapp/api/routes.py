@@ -3569,11 +3569,9 @@ def icici_get_config():
     cfg = get_config()
     if not cfg:
         return jsonify({"configured": False})
-    safe = {
-        k: (v[:8] + "..." if k in ("api_secret", "session_token") and v and len(v) > 8 else v)
-        for k, v in cfg.items() if k != "id"
-    }
-    safe["configured"] = bool(cfg.get("api_key") and cfg.get("api_secret"))
+    safe = {"configured":bool(cfg.get("api_key") and cfg.get("api_secret")),
+            "has_api_key":bool(cfg.get("api_key")),"has_api_secret":bool(cfg.get("api_secret")),
+            "has_session_token":bool(cfg.get("session_token"))}
     return jsonify(safe)
 
 
@@ -3713,7 +3711,7 @@ def icici_live_trading_toggle():
     something already running)."""
     from ..services.icici_breeze import set_live_trading_enabled, is_live_trading_enabled
     payload = request.get_json(force=True) or {}
-    set_live_trading_enabled(bool(payload.get("enabled")))
+    set_live_trading_enabled(payload.get("enabled") is True,password=payload.get("password"),challenge_id=payload.get("challenge_id"),code=payload.get("code"))
     return jsonify({"ok": True, "enabled": is_live_trading_enabled()})
 
 
@@ -3763,7 +3761,7 @@ def schwab_auto_live_status():
 def schwab_auto_live_toggle():
     from ..services.schwab_trading import set_live_trading_enabled, is_live_trading_enabled
     payload = request.get_json(force=True) or {}
-    set_live_trading_enabled(bool(payload.get("enabled")))
+    set_live_trading_enabled(payload.get("enabled") is True,password=payload.get("password"),challenge_id=payload.get("challenge_id"),code=payload.get("code"))
     return jsonify({"ok": True, "enabled": is_live_trading_enabled()})
 
 
@@ -4305,3 +4303,4 @@ def api_positioning_workspace():
         return jsonify(workspace(symbol,expiries,strikes,days,request.args.get("latest") or None,request.args.get("prior") or None))
     except ValueError as exc:
         return jsonify({"error":str(exc)}),422
+

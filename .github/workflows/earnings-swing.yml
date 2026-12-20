@@ -1,10 +1,10 @@
-name: Earnings continuation regression
+name: OptionsDSS safety and earnings regressions
 on:
   push:
     branches: [fix/tastytrade-summary-collection]
-    paths: ['oiapp/services/earnings_swing/**', 'oiapp/scanners/earnings_swing.py', 'oiapp/scanners/signal_notifier.py', 'oiapp/services/alert_outbox.py', 'tests/earnings_swing_regression.py', '.github/workflows/earnings-swing.yml']
+    paths: ['oiapp/**', 'templates/**', 'scripts/configure_broker_access.py', 'tests/**', '.github/workflows/earnings-swing.yml']
   pull_request:
-    paths: ['oiapp/services/earnings_swing/**', 'oiapp/scanners/earnings_swing.py', 'tests/earnings_swing_regression.py', '.github/workflows/earnings-swing.yml']
+    paths: ['oiapp/**', 'templates/**', 'scripts/configure_broker_access.py', 'tests/**', '.github/workflows/earnings-swing.yml']
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install flask numpy pandas pandas_market_calendars
+      - run: python -m pip install flask numpy pandas pandas_market_calendars requests httpx yfinance
       - run: python tests/earnings_swing_regression.py
+      - run: python tests/security_hardening_regression.py
       - run: python -m compileall -q oiapp/services/earnings_swing oiapp/scanners/earnings_swing.py oiapp/scanners/signal_notifier.py oiapp/services/alert_outbox.py oiapp/app_factory.py
-      - run: node --check oiapp/static/earnings_swing.js && node --check oiapp/static/signal_notifier.js
+      - run: node --check oiapp/static/earnings_swing.js && node --check oiapp/static/signal_notifier.js && node --check oiapp/static/broker_security.js && node --check oiapp/static/sql_inspection.js

@@ -95,6 +95,10 @@ def _log_leg_results(position_id: int, phase: str, leg_results: List[Dict[str, A
         con.close()
 
 
+from .execution_journal import scope, reserve_position
+
+
+@scope("icici")
 def open_position(
     strategy_name: str,
     stock_code: str,
@@ -130,6 +134,8 @@ def open_position(
         if leg.get("right") not in ("call", "put"):
             return {"ok": False, "error": f"leg {leg.get('leg_index')}: right must be call or put"}
 
+    position_id = reserve_position("icici",locals())
+
     result = executor.execute_open(
         stock_code=stock_code, expiry_date=expiry_date, legs=legs,
         order_type=order_type, execution_mode=execution_mode,
@@ -164,18 +170,7 @@ def open_position(
 
     con = sqlite3.connect(DB_PATH)
     try:
-        cur = con.execute("""
-            INSERT INTO icici_auto_positions
-                (strategy_name, stock_code, expiry_date, lot_size, legs_json, entry_net_price,
-                 target_pnl_rupees, stop_loss_pnl_rupees, current_pnl_rupees, status, execution_mode, dry_run,
-                 created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, (
-            strategy_name, stock_code, expiry_date, lot_size, json.dumps(legs), None,
-            abs(target_pnl_rupees), abs(stop_loss_pnl_rupees), 0.0,
-            "OPEN", execution_mode, int(dry_run), _now(), _now(),
-        ))
-        position_id = cur.lastrowid
+        con.execute("UPDATE icici_auto_positions SET legs_json=?,status='OPEN',updated_at=? WHERE id=?",(json.dumps(legs),_now(),position_id))
         con.commit()
     finally:
         con.close()
@@ -184,6 +179,7 @@ def open_position(
     return {"ok": True, "position_id": position_id, "leg_results": result["leg_results"]}
 
 
+@scope("icici",closing=True)
 def close_position(position_id: int, reason: str = "MANUAL", order_type: Optional[str] = None,
                     execution_mode_override: Optional[str] = None) -> Dict[str, Any]:
     _ensure_tables()
@@ -388,6 +384,9 @@ def adopt_broker_positions(
 
 
 def monitor_tick() -> Dict[str, Any]:
+    from .broker_policy import enabled
+    if not enabled("icici"):
+        return {"ok":True,"skipped":"broker disabled"}
     """One pass over every OPEN position: refresh combined P&L, and
     auto-close if target or stop-loss has been hit. Registered as a
     periodic job -- also callable directly for a manual 'check now'
@@ -462,3 +461,4 @@ def register_icici_monitor_job() -> bool:
         run_now_fn=monitor_tick,
     )
     return True
+

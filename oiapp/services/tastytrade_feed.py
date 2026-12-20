@@ -1172,6 +1172,11 @@ class TastytradeFeed:
                     "oi": oi_final,
                     "volume": volume_map.get(o.streamer_symbol, 0.0),
                     "day_volume": day_volumes.get(o.streamer_symbol),
+                    "bid_time": getattr(quotes.get(o.streamer_symbol), "bid_time", None),
+                    "ask_time": getattr(quotes.get(o.streamer_symbol), "ask_time", None),
+                    "contract_multiplier": getattr(o, "shares_per_contract", None),
+                    "root_symbol": getattr(o, "root_symbol", None),
+                    "underlying_symbol": getattr(o, "underlying_symbol", None),
                     "bid": number(getattr(quotes.get(o.streamer_symbol), "bid_price", None)),
                     "ask": number(getattr(quotes.get(o.streamer_symbol), "ask_price", None)),
                     "max_print_size": max_print_map.get(o.streamer_symbol, 0.0),
@@ -1491,3 +1496,4 @@ class TastytradeFeed:
 
 # Module-level singleton used by the Flask blueprint (realtime_dashboard.py)
 feed = TastytradeFeed()
+

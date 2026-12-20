@@ -368,6 +368,9 @@ def _due_for_eval(strategy: Dict[str, Any]) -> bool:
 
 
 def evaluate_strategies_tick() -> Dict[str, Any]:
+    from .broker_policy import enabled
+    if not enabled("icici"):
+        return {"ok":True,"skipped":"broker disabled"}
     """One pass over every ENABLED strategy:
       - has an active position -> check strategy's own close condition
         (independent of target/stop, which the existing P&L monitor
@@ -525,3 +528,4 @@ def register_strategy_evaluator_job() -> bool:
         run_now_fn=evaluate_strategies_tick,
     )
     return True
+

@@ -556,34 +556,39 @@ class FlaskTests(unittest.TestCase):
 
 class BrokerNormalizationTests(unittest.TestCase):
     def setUp(self):
-        self.module=types.ModuleType(PKG+'.services.futures_oi_schwab')
+        self.module=types.ModuleType(PKG+'.services.tastytrade_feed')
+        self.module.feed=types.SimpleNamespace()
         m=patch.dict(sys.modules,{self.module.__name__:self.module});m.start();self.addCleanup(m.stop)
 
     def raw(self):
         now=datetime.now(timezone.utc)
         stamp=int(now.timestamp()*1000)
-        return dict(isDelayed=False,underlyingPrice=100.,underlying={'quoteTime':stamp},
-            callExpDateMap={'2027-02-19:60':{'100.0':[dict(nonStandard=False,multiplier=100,
-                quoteTimeInLong=stamp,bid=5.,ask=5.1,volatility=30.,delta=.6,openInterest=1000,symbol='fixture')]}},putExpDateMap={})
+        return dict(ok=True,by_expiry={'2027-02-19':[dict(type='call',strike=100.,bid=5.,ask=5.1,
+            iv=.3,delta=.6,oi=1000,bid_time=stamp,ask_time=stamp,contract_multiplier=100,root_symbol='ABC',underlying_symbol='ABC')]})
 
     def test_preserves_provider_quote_time_and_iv_units(self):
-        raw=self.raw();self.module._schwab_get=lambda *a,**k:(raw,None)
+        raw=self.raw();stamp=raw['by_expiry']['2027-02-19'][0]['bid_time']
+        self.module.feed.get_multi_expiry_chain_snapshot=lambda *a,**k:raw
+        self.module.feed.get_snapshot=lambda *a,**k:dict(status='live',last=100.,updated_at=datetime.fromtimestamp(stamp/1000,timezone.utc).isoformat())
         result=data.collect_chain('ABC',engine.policy({}),save=False)
         self.assertEqual(result['contracts'][0]['iv'],.3)
         self.assertEqual(result['contracts'][0]['quote_time'],result['underlying_quote_time'])
+        self.assertEqual(result['source'],'tastytrade')
 
     def test_quote_budget_rotates_even_after_provider_failures(self):
+        self.module.feed.get_multi_expiry_chain_snapshot=lambda *a,**k:dict(ok=False)
+        self.module.feed.get_snapshot=lambda *a,**k:dict(status='error')
         with tempfile.TemporaryDirectory() as folder:
             path=str(Path(folder)/'quotes.db');data.migrate(path)
-            self.module._schwab_get=lambda *a,**k:(None,'fixture outage')
             self.assertIsNone(data.collect_chain('AAA',engine.policy({}),path,save=True))
             self.assertIsNone(data.collect_chain('BBB',engine.policy({}),path,save=True))
             self.assertEqual(data.quote_refresh_order(['BBB','AAA','CCC'],path),['CCC','AAA','BBB'])
             with store.connect(path) as c:self.assertEqual(c.execute('SELECT count(*) FROM es_market_snapshots').fetchone()[0],0)
 
     def test_delayed_or_timestamp_missing_feed_is_not_executable(self):
-        for raw in (dict(self.raw(),isDelayed=True),dict(self.raw(),underlying={})):
-            self.module._schwab_get=lambda *a,**k:(raw,None)
+        self.module.feed.get_multi_expiry_chain_snapshot=lambda *a,**k:self.raw()
+        for spot in (dict(status='error'),dict(status='live',last=100.)):
+            self.module.feed.get_snapshot=lambda *a,**k:spot
             self.assertIsNone(data.collect_chain('ABC',engine.policy({}),save=False))
 
 @unittest.skipUnless(importlib.util.find_spec('pandas_market_calendars'),'pandas_market_calendars not installed')

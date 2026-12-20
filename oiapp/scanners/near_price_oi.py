@@ -65,7 +65,7 @@ def _near_buildup_batch(con, symbols, min_pct, min_oi, max_distance_pct, lookbac
     # and the closest saved snapshot at or before the requested lookback.
     stamps = con.execute(
         f"""SELECT UPPER(symbol) AS symbol, date, MAX(fetch_ts) AS stamp
-            FROM options WHERE UPPER(symbol) IN ({placeholders})
+            FROM options_daily_latest WHERE UPPER(symbol) IN ({placeholders})
             GROUP BY UPPER(symbol), date""",
         symbols,
     ).fetchall()
@@ -94,7 +94,7 @@ def _near_buildup_batch(con, symbols, min_pct, min_oi, max_distance_pct, lookbac
     rows = con.execute(
         f"""SELECT UPPER(symbol) AS symbol, expiration, LOWER(type) AS side, strike,
                    COALESCE(oi,0) AS oi, COALESCE(underlying,0) AS underlying, fetch_ts
-            FROM options
+            FROM options_daily_latest
             WHERE UPPER(symbol) IN ({placeholders}) AND fetch_ts IN ({stamp_placeholders})""",
         [*symbols, *all_stamps],
     ).fetchall()
@@ -221,3 +221,4 @@ async function loadWatchlists(){const d=await fetch('/near-price-oi/api/watchlis
 $('run').onclick=async()=>{const q=new URLSearchParams({watchlist_id:$('watchlist').value,min_pct:$('minPct').value,min_oi:$('minOi').value,distance_pct:$('distancePct').value,lookback_days:$('lookbackDays').value});$('status').textContent='Scanning saved OI…';const d=await fetch('/near-price-oi/api/run?'+q).then(r=>r.json());if(!d.ok){$('status').textContent=d.error||'Scanner failed.';return}scanRows=d.results||[];$('status').textContent=d.count+' candidates from '+d.symbols_scanned+' symbols. Minimum +'+d.settings.min_pct+'% OI build, current OI ≥ '+n(d.settings.min_oi)+', within '+d.settings.distance_pct+'% of saved spot.';renderRows()};
 $('sideFilter').onchange=renderRows;document.querySelectorAll('th[data-sort]').forEach(th=>th.onclick=()=>{const key=th.dataset.sort;sortAsc=key===sortKey?!sortAsc:true;sortKey=key;renderRows()});loadWatchlists();
 </script></body></html>"""
+

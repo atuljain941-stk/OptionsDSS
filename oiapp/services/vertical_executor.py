@@ -101,6 +101,9 @@ def _execute_sequence(
     out. Only sensible for market orders on genuinely liquid
     instruments where near-simultaneous fill is a safe assumption.
     """
+    from .execution_journal import record_fill
+    if not dry_run and execution_mode == "simultaneous_market":
+        raise ValueError("Unconfirmed simultaneous live execution is disabled")
     leg_results: List[Dict[str, Any]] = []
 
     if execution_mode == "simultaneous_market":
@@ -153,6 +156,7 @@ def _execute_sequence(
 
         order_id = result.get("order_id")
         fill = breeze.poll_order_fill(order_id, timeout_sec=fill_timeout_sec, poll_interval_sec=fill_poll_interval_sec)
+        record_fill("icici",order_id,fill)
         leg_results.append({
             "leg_index": leg["leg_index"], "side": leg["side"], "action": action,
             "ok": bool(fill.get("filled")), "order_id": order_id, "error": fill.get("error"),
@@ -261,3 +265,4 @@ def compute_combined_pnl_rupees(stock_code: str, expiry_date: str, legs: List[Di
         "leg_pnls": leg_pnls,
         "partial": any_quote_failed,
     }
+

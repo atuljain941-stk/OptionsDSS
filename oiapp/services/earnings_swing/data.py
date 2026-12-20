@@ -154,8 +154,8 @@ CAPABILITIES = [
  dict(field='Daily / hourly prices',existing='market_data_access / Scanner Builder / scan_prices',status='Observed saved bars; freshness checked by exchange session',
       docs='https://developer.schwab.com/products/trader-api--individual',coverage='Local coverage varies per symbol; regular sessions',latency='Measured by latest completed bar',
       entitlement='Existing provider authorization',fallback='Missing bars block confirmation; current sector mapping is not point-in-time'),
- dict(field='Options executable quotes / IV / delta',existing='options latest fetch_ts only',status='Existing Schwab OAuth collector or verified import; missing provider timestamps fail closed',
-      docs='https://developer.schwab.com/products/trader-api--individual/details/specifications/Market%20Data%20Production',
+ dict(field='Options executable quotes / IV / delta',existing='options latest fetch_ts only',status='Existing Tastytrade collector or verified import; missing provider timestamps fail closed',
+      docs='https://developer.tastytrade.com/docs/concepts/market-data/',
       coverage='Saved snapshots only; standard US equity contracts only',latency='Provider quote timestamp required; default <=180s',entitlement='Broker entitlements must be verified in account',
       fallback='Legacy timestamps remain ineligible; keep price signal and shares benchmark visible'),
  dict(field='Observed opening / closing flow',existing='No inspected entitled adapter with opening/closing provenance',status='Unavailable until verified licensed import',
@@ -177,52 +177,41 @@ CAPABILITIES = [
 
 
 def collect_chain(symbol,cfg,path=None,save=True):
-    """Reuse existing OAuth/20s-timeout adapter; preserve provider timestamps.
-
-    Unsupported/missing metadata fails closed, rather than substituting receipt
-    times for quotes. Only called for price-confirmed candidates, with a scan cap.
-    """
-    from ..futures_oi_schwab import _schwab_get
-    from datetime import timedelta
-    now = datetime.now(timezone.utc)
+    """Tastytrade-only collector. Missing provider quote times remain ineligible."""
+    from ..tastytrade_feed import feed
     if save:
         with store.connect(path) as c:
             c.execute('INSERT INTO es_provider_attempts VALUES(?,?,?) ON CONFLICT(symbol,kind) DO UPDATE SET attempted=excluded.attempted',
-                      (symbol,'chain',calendar.iso(now)))
-    raw,error = _schwab_get('https://api.schwabapi.com/marketdata/v1/chains',params=dict(
-        symbol=symbol,contractType='ALL',strikeCount=30,includeUnderlyingQuote='true',
-        fromDate=str((now+timedelta(days=cfg['min_dte'])).date()),
-        toDate=str((now+timedelta(days=cfg['max_dte'])).date())))
-    received = datetime.now(timezone.utc)
-    if error or not isinstance(raw,dict) or raw.get('isDelayed') is not False:
-        return None
-    underlying = raw.get('underlying') or {}
-    quote = underlying.get('quoteTime')
-    if not quote:
+                      (symbol,'chain',calendar.iso(datetime.now(timezone.utc))))
+    raw=feed.get_multi_expiry_chain_snapshot(symbol,max_dte=cfg['max_dte'],weekly_expiry_limit=16,
+        strikes_each_side=15,include_liquidity=True)
+    spot=feed.get_snapshot(symbol)
+    if not raw.get('ok') or spot.get('status')!='live' or not spot.get('updated_at'):
         return None
     def stamp(value):
-        return calendar.iso(datetime.fromtimestamp(float(value)/1000,timezone.utc))
-    contracts = []
-    for field,kind in [('callExpDateMap','CALL'),('putExpDateMap','PUT')]:
-        for expiration,strikes in (raw.get(field) or {}).items():
-            for strike,items in strikes.items():
-                for item in items:
-                    try:
-                        if item.get('nonStandard') is not False or float(item.get('multiplier',0))!=100 or not item.get('quoteTimeInLong'):
-                            continue
-                        contracts.append(dict(type=kind,expiration=expiration.split(':')[0],strike=float(strike),
-                            bid=float(item['bid']),ask=float(item['ask']),iv=float(item['volatility'])/100,
-                            delta=float(item['delta']),oi=int(item['openInterest']),
-                            quote_time=stamp(item['quoteTimeInLong']),standard=True,multiplier=100,
-                            contract_symbol=item.get('symbol'),source='Schwab',session='regular'))
-                    except (ValueError,TypeError,KeyError,OverflowError):
-                        continue
+        if isinstance(value,(int,float)):
+            return calendar.iso(datetime.fromtimestamp(value/1000,timezone.utc))
+        return calendar.iso(value)
+    contracts=[]
+    for expiration,rows in raw.get('by_expiry',{}).items():
+        for item in rows:
+            try:
+                times=[stamp(item[k]) for k in ('bid_time','ask_time') if item.get(k)]
+                if len(times)!=2 or item.get('contract_multiplier')!=100 or item.get('root_symbol')!=item.get('underlying_symbol'):
+                    continue
+                contracts.append(dict(type=item['type'].upper(),expiration=expiration,strike=float(item['strike']),
+                    bid=float(item['bid']),ask=float(item['ask']),iv=float(item['iv']),delta=float(item['delta']),oi=int(item['oi']),
+                    quote_time=min(times),standard=True,multiplier=100,source='tastytrade',session='regular'))
+            except (ValueError,TypeError,KeyError,OverflowError):
+                continue
     if not contracts:
         return None
-    payload=dict(symbol=symbol,kind='chain',source='Schwab existing OAuth market data',
-        source_url='https://developer.schwab.com/products/trader-api--individual/details/specifications/Market%20Data%20Production',
-        verified=True,event_time=stamp(quote),available_at=calendar.iso(received),received_at=calendar.iso(received),
-        underlying_price=raw.get('underlyingPrice'),underlying_quote_time=stamp(quote),contracts=contracts)
+    received=datetime.now(timezone.utc)
+    underlying_time=stamp(spot['updated_at'])
+    payload=dict(symbol=symbol,kind='chain',source='tastytrade',source_url='https://developer.tastytrade.com/docs/concepts/market-data/',
+        verified=True,event_time=underlying_time,available_at=calendar.iso(received),received_at=calendar.iso(received),
+        underlying_price=next((spot.get(k) for k in ('last','mid','mark') if spot.get(k) is not None),None),
+        underlying_quote_time=underlying_time,contracts=contracts)
     if save:
         ingest_snapshot(payload,received,path)
     return payload

@@ -269,6 +269,8 @@ def schwab_auth_status():
 
 
 def refresh_schwab_access_token():
+    from .broker_policy import require
+    require('schwab')
     """Refresh Schwab access token and store it back in SQLite.
 
     Returns a structured result instead of raising so API routes can show a
@@ -364,6 +366,9 @@ def _schwab_headers(auto_refresh=True):
 
 
 def _schwab_get(url, params=None):
+    from .broker_policy import enabled
+    if not enabled('schwab'):
+        return None, 'Schwab disabled; Tastytrade-only data mode'
     """Make authenticated GET to Schwab API with one automatic refresh retry."""
     import requests
     headers = _schwab_headers(auto_refresh=True)
@@ -1101,38 +1106,7 @@ def fetch_futures_oi_three_layer(symbol="SPY", *, use_cme_fallback=True, include
     layers = [{"name": "tastytrade", "ok": bool(result.get("ok")),
                "message": result.get("error", "ok") if not result.get("ok") else "stored tastytrade OI rows"}]
 
-    if not result.get("ok"):
-        schwab_result = fetch_futures_oi_schwab(key)
-        layers.append({"name": "schwab", "ok": bool(schwab_result.get("ok")),
-                        "message": schwab_result.get("error", "ok") if not schwab_result.get("ok") else "stored Schwab OI rows"})
-        if schwab_result.get("ok"):
-            result = schwab_result
-
-    if (not result.get("ok")) and use_cme_fallback:
-        try:
-            from . import futures_oi as _cme
-            cme = _cme.fetch_cme_oi(key)
-            rows = cme.get("rows") or []
-            legacy_stored = _cme.store_cme_oi(key, rows)
-            daily_stored = _store_cme_rows_into_daily(key, rows)
-            stored = daily_stored or legacy_stored
-            layers.append({"name": "cme", "ok": stored > 0, "stored": stored, "daily_stored": daily_stored, "message": cme.get("error", "ok")})
-            if stored > 0:
-                result = {"ok": True, "source": "cme", "symbol": key, "contracts": rows, "stored": stored}
-        except Exception as e:
-            layers.append({"name": "cme", "ok": False, "message": str(e)})
-
-    cot = None
-    if include_cot:
-        try:
-            from .cftc_cot import get_cot_summary
-            cot = get_cot_summary(root)
-            layers.append({"name": "cftc_cot", "ok": bool(cot.get("found")), "message": "weekly COT overlay available" if cot.get("found") else "no cached COT rows"})
-        except Exception as e:
-            layers.append({"name": "cftc_cot", "ok": False, "message": str(e)})
-
-    result["layers"] = layers
-    result["cot"] = cot
-    result["canonical_symbol"] = key
-    result["root"] = root
+    # No automatic fallback to another broker or exchange data feed.
+    result.update(layers=layers,cot=None,canonical_symbol=key,root=root)
     return result
+

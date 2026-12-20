@@ -55,6 +55,10 @@ def _close_action(leg: Dict[str, Any]) -> str:
     return "SELL_TO_CLOSE" if leg["side"] == "LONG" else "BUY_TO_CLOSE"
 
 
+from .execution_journal import submission,record_fill
+
+
+@submission("schwab")
 def _place_leg_order(stock_code: str, leg: Dict[str, Any], action: str, order_type: str, price: Optional[float]) -> Dict[str, Any]:
     if leg["instrument_type"] == "stock":
         return trading.place_equity_order(stock_code, action, leg["quantity"], order_type, price)
@@ -69,6 +73,9 @@ def _execute_sequence(
     dry_run: bool,
 ) -> Dict[str, Any]:
     leg_results: List[Dict[str, Any]] = []
+
+    if not dry_run and execution_mode == "simultaneous_market":
+        raise ValueError("Unconfirmed simultaneous live execution is disabled")
 
     if execution_mode == "simultaneous_market":
         for leg in ordered:
@@ -99,6 +106,7 @@ def _execute_sequence(
 
         order_id = result.get("order_id")
         fill = trading.poll_order_fill(order_id, timeout_sec=fill_timeout_sec, poll_interval_sec=fill_poll_interval_sec)
+        record_fill("schwab",order_id,fill)
         leg_results.append({
             "leg_index": leg["leg_index"], "side": leg["side"], "action": action,
             "ok": bool(fill.get("filled")), "order_id": order_id, "error": fill.get("error"),
@@ -155,3 +163,4 @@ def compute_combined_pnl(stock_code: str, legs: List[Dict[str, Any]]) -> Dict[st
         total += pnl
         leg_pnls.append({"leg_index": leg["leg_index"], "pnl": round(pnl, 2), "ltp": ltp})
     return {"ok": not any_failed, "combined_pnl": round(total, 2), "leg_pnls": leg_pnls, "partial": any_failed}
+

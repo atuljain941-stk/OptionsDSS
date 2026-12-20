@@ -68,7 +68,7 @@ def future_expirations(symbol: str, today: Optional[str] = None) -> List[str]:
     con = _conn()
     try:
         rows = con.execute(
-            "SELECT DISTINCT expiration FROM options WHERE symbol=? AND expiration>=? ORDER BY expiration",
+            "SELECT DISTINCT expiration FROM options_daily_latest WHERE symbol=? AND expiration>=? ORDER BY expiration",
             (sym, today),
         ).fetchall()
         return [str(r["expiration"]) for r in rows]
@@ -137,7 +137,7 @@ def latest_option_rows(symbol: str, expiration: str) -> Tuple[List[Dict[str, Any
     try:
         cols = _table_columns(con, "options")
         date_rows = con.execute(
-            "SELECT DISTINCT date FROM options WHERE symbol=? AND expiration=? ORDER BY date DESC LIMIT 2",
+            "SELECT DISTINCT date FROM options_daily_latest WHERE symbol=? AND expiration=? ORDER BY date DESC LIMIT 2",
             (sym, exp),
         ).fetchall()
         if not date_rows:
@@ -163,7 +163,7 @@ def latest_option_rows(symbol: str, expiration: str) -> Tuple[List[Dict[str, Any
         latest_rows = con.execute(
             f"""
             SELECT {', '.join(select_cols)}
-            FROM options
+            FROM options_daily_latest
             WHERE symbol=? AND expiration=? AND date=?
             GROUP BY type, strike
             HAVING SUM(oi)>0
@@ -177,7 +177,7 @@ def latest_option_rows(symbol: str, expiration: str) -> Tuple[List[Dict[str, Any
             prev_rows = con.execute(
                 """
                 SELECT type, strike, SUM(oi) AS oi
-                FROM options
+                FROM options_daily_latest
                 WHERE symbol=? AND expiration=? AND date=?
                 GROUP BY type, strike
                 """,
@@ -569,3 +569,4 @@ def build_weekly_oi_context(
         "source": "weekly_oi_context",
         "method": "aggregate listed expiries through target; actionable walls use strikes around spot matching Aggregate screen",
     }
+

@@ -1,5 +1,7 @@
 # Earnings continuation: implementation and operating guide
 
+Current policy: Tastytrade-only data, with Schwab and ICICI disabled until owner password plus Telegram approval. See [security and data-mode setup](SECURITY_AND_DATA_MODE.md).
+
 Confirmed setups are never removed because reward:risk is low. `advisory_rr`
 produces a warning only. Stops remain tied to observed earnings structure.
 Confirmation, current executable entry eligibility, notification delivery,
@@ -19,7 +21,7 @@ external test alert is part of this change.
 | Price references | Pre-release close, reaction OHLC and gap, developing/completed earnings-week ranges, pre-event swing obstacles, explicitly estimated regular-session daily-volume event VWAP. In-session release day is excluded from VWAP estimate. |
 | Sessions | Existing NYSE calendar dependency, UTC persistence/New York display semantics, holidays/DST/early closes. H4 anchor 09:30 ET; 13:30–16:00 final shortened bar retained only when complete. |
 | Context | Since-pre-release-close/20/60-session stock-versus-sector/index and sector-versus-index relative returns, absolute return/volatility, weak/strong market-session behavior, daily RVOL and same-completed-bucket H4 RVOL when supported. Current sector mapping is explicitly not a historical mapping. |
-| Options | Existing Schwab OAuth GET helper reused with its existing timeout and one auth-refresh retry, at most five live chain attempts per scan by default, only after price confirmation; least-recently-attempted candidates rotate first. Provider quote timestamps, undelayed response, standard deliverables and 100 multiplier required. Fresh normalized chain imports also supported. |
+| Options | Existing Tastytrade feed reused with provider quote timestamps, at most five live chain attempts per scan by default, only after price confirmation; least-recently-attempted candidates rotate first. Provider quote timestamps, undelayed response, standard deliverables and 100 multiplier required. Fresh normalized chain imports also supported. |
 | Economics | Shares reference benchmark, ATM/moderately ITM call/put, debit vertical. Observed ask buys/bid sells plus configured slippage/fees. Contractual risk versus planned exit/gap-scenario loss; fast/slow target, sideways, failure, adverse gap and IV expansion scenarios. Pre-expiration values are explicitly approximate and distinct from expiration maximum payoff. |
 | Flow/IV | Ordinary OI stays daily context, never evidence of buying/writing/covering. Licensed observed open/close imports retain coverage/methodology/facts. Observed-flow-required variant fails closed without fresh entitled observations. Comparable-delta IV skew and term context shown where supported. |
 | Persistence | Every scanned symbol/direction, including failed-data decisions, retained on recorded runs. Original confirmation snapshot/entry/stop/target/horizon stay fixed. Source revisions cannot silently create a fresh lifecycle for the same event/rules/source. |
@@ -43,8 +45,7 @@ external test alert is part of this change.
 4. Import an actual, sourced event. Use issuer investor-relations material or a
    licensed provider. Verify the release time, original passage and information
    direction; a static analyst Buy/Hold/Sell label is insufficient.
-5. For automatic options pricing, use the existing Connections page to authorize
-   Schwab. No new credential store is added. Missing/delayed data, quote times,
+5. For automatic options pricing, configure the existing Tastytrade connection. No new credential store is added. Missing/delayed data, quote times,
    Greeks or standard-contract metadata leave the confirmed signal visible and
    option execution eligibility unavailable. `live_quotes:false` disables these
    requests. `max_live_chains` bounds requests per run (default 5, maximum 10).

@@ -56,16 +56,10 @@ def install() -> bool:
     with _install_lock:
         if _installed:
             return False
-        try:
-            _patch_crumb_retry()
-        except Exception as e:  # noqa: BLE001
-            print(f"[yfinance_hardening] crumb-retry patch failed (non-fatal): {e}")
-        try:
-            _patch_global_throttle()
-        except Exception as e:  # noqa: BLE001
-            print(f"[yfinance_hardening] throttle patch failed (non-fatal): {e}")
-        _installed = True
-        print("[yfinance_hardening] installed: crumb-fetch retry + global request throttle")
+        from .tasty_market import install as install_tasty_adapter
+        install_tasty_adapter()
+        _installed=True
+        print('[market_data] Tastytrade adapter installed; alternate provider requests disabled')
         return True
 
 
@@ -120,3 +114,4 @@ def _patch_global_throttle() -> None:
 
     patched._oiapp_patched = True
     YfData._make_request = patched
+

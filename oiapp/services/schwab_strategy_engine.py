@@ -301,6 +301,9 @@ def _due_for_eval(strategy: Dict[str, Any]) -> bool:
 
 
 def evaluate_strategies_tick() -> Dict[str, Any]:
+    from .broker_policy import enabled
+    if not enabled("schwab"):
+        return {"ok":True,"skipped":"broker disabled"}
     _ensure_tables()
     if not trading.is_market_hours():
         return {"ok": True, "checked": 0, "results": [], "checked_at": _now(), "note": "outside US market hours -- skipped"}
@@ -409,3 +412,4 @@ def register_strategy_evaluator_job() -> bool:
         group="Manual / One-Time", run_now_fn=evaluate_strategies_tick,
     )
     return True
+
