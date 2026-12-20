@@ -732,6 +732,11 @@ def create_app():
     except Exception as exc:
         app.logger.exception("Momentum Radar unavailable: %s", exc)
 
+    from .services.earnings_swing.data import migrate as migrate_earnings_swing
+    from .scanners.earnings_swing import bp as earnings_swing_bp
+    migrate_earnings_swing()  # additive schema only; registers no scanner jobs
+    app.register_blueprint(earnings_swing_bp)
+
     from .scanners.command_center import bp as command_center_bp
     app.register_blueprint(command_center_bp)
 
@@ -775,3 +780,4 @@ def create_app():
         return resp
 
     return app
+

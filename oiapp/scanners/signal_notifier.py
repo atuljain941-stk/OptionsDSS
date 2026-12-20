@@ -49,7 +49,7 @@ _WATCHER_STARTED = False
 _WATCHER_LOCK = threading.Lock()
 _WATCHER_TICK_SEC = 30  # how often the background loop wakes up to check sources
 
-SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns", "impulse_cisd")
+SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns", "impulse_cisd", "earnings_swing")
 
 
 # ── DB helpers ──────────────────────────────────────────────────────────
@@ -1093,6 +1093,12 @@ def create_source(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"kind must be one of {SOURCE_KINDS}")
     label = str(payload.get("label") or "").strip() or kind.replace("_", " ").title()
     enabled = 1 if payload.get("enabled", True) in (True, 1, "1") else 0
+    if kind == "earnings_swing":
+        from ..services.earnings_swing.engine import policy
+        payload = dict(payload, query_text=json.dumps(policy(json.loads(payload.get("query_text") or "{}"))))
+        if not payload.get("watchlist_id"):
+            raise ValueError("Select a watchlist")
+        enabled = 0  # explicit later enablement; never start on creation
     interval_sec = max(60, int(payload.get("interval_sec") or 900))
     schedule_kind = str(payload.get("schedule_kind") or "interval")
     if schedule_kind not in ("interval", "time"):
@@ -1147,6 +1153,12 @@ def update_source(source_id: int, payload: Dict[str, Any]) -> Optional[Dict[str,
     existing = get_source(source_id)
     if not existing:
         return None
+    if existing["kind"] == "earnings_swing":
+        from ..services.earnings_swing.engine import policy
+        if "query_text" in payload:
+            payload = dict(payload, query_text=json.dumps(policy(json.loads(payload["query_text"] or "{}"))))
+        if "watchlist_id" in payload and not payload["watchlist_id"]:
+            raise ValueError("Select a watchlist")
     fields = {
         "label": str,
         "enabled": lambda v: 1 if v in (True, 1, "1") else 0,
@@ -1235,6 +1247,9 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
                 source_id=sid,
                 source_label=label,
             )
+        elif kind == "earnings_swing":
+            from ..services.earnings_swing.service import run
+            result = run(source, dry_run=dry_run or not scheduled, scheduled=scheduled)
         elif kind == "impulse_cisd":
             from .impulse_cisd import run, publish
             cfg=json.loads(source.get("query_text") or "{}")
@@ -1301,7 +1316,7 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
-    if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd') or scheduled):
+    if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd','earnings_swing') or scheduled):
         _mark_source_run(sid, int(result.get("sent") or 0), None if result.get("ok") else result.get("error"))
     return result
 
@@ -1322,6 +1337,28 @@ def _source_due(source: Dict[str, Any], now: datetime) -> bool:
         legacy_last_run = datetime.fromisoformat(last_run_at) if last_run_at else None
     except Exception:
         legacy_last_run = None
+
+    if source.get("kind") == "earnings_swing":
+        from datetime import timezone
+        from ..services.earnings_swing.calendar import is_open, ET
+        current = now.astimezone(timezone.utc)
+        if not is_open(current):
+            return False
+        local = current.astimezone(ET)
+        last = legacy_last_run
+        if last is not None:
+            last = (last.replace(tzinfo=timezone.utc) if last.tzinfo is None else last).astimezone(ET)
+        if source.get("schedule_kind") == "time":
+            for value in source.get("schedule_times") or []:
+                try:
+                    hh, mm = map(int, str(value).split(":"))
+                    target = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                    if 0 <= (local-target).total_seconds() <= 900 and (last is None or last < target):
+                        return True
+                except (ValueError, TypeError):
+                    continue
+            return False
+        return last is None or (local-last).total_seconds() >= max(60,int(source.get("interval_sec") or 900))
 
     if source.get("kind")=="mrt_scanner":
         try:
@@ -1578,6 +1615,13 @@ def _watcher_loop(app):
                 if not cfg["enabled"]:
                     time.sleep(_WATCHER_TICK_SEC)
                     continue
+
+                # Opt-in post-close maintenance uses its own bounded worker.
+                try:
+                    from ..services.earnings_swing.service import maybe_maintenance
+                    maybe_maintenance(list_sources())
+                except Exception as exc:
+                    app.logger.warning("Earnings maintenance unavailable: %s", exc)
 
                 # per-source sweep -- this is the part most likely to run
                 # long (N configured sources, each doing a full scan), so
@@ -2094,3 +2138,4 @@ def _run_pattern_source(source, dry_run):
                 c.executemany("UPDATE pattern_alert_trials SET delivery=? WHERE id=?", [("sent" if ok else "failed",item[0]) for item in batch]);c.commit()
         for _,_,entry in batch:entry["telegram_ok"]=ok
     return {"ok":True,"sent":sum(a["telegram_ok"] for a in alerts),"candidates":len(alerts),"alerts":alerts,"preview":dry_run}
+
