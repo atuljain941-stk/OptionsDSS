@@ -16,7 +16,7 @@ def _future_exps(symbol):
 
 def _latest_day_for(sym, exp):
     con = sqlite3.connect(DB_PATH); cur = con.cursor()
-    cur.execute("SELECT MAX(date) FROM options WHERE symbol=? AND expiration=?", (sym, exp))
+    cur.execute("SELECT MAX(date) FROM options_daily_latest WHERE symbol=? AND expiration=?", (sym, exp))
     row = cur.fetchone()
     con.close()
     return row[0] if row and row[0] else None
@@ -36,7 +36,7 @@ def _legacy_get_aggregate_strike(symbol: str, from_expiration: str | None, count
 
     spot = get_spot(symbol)
     con = sqlite3.connect(DB_PATH); cur = con.cursor()
-    cur.execute("SELECT DISTINCT strike FROM options WHERE symbol=? AND expiration=? ORDER BY strike",
+    cur.execute("SELECT DISTINCT strike FROM options_daily_latest WHERE symbol=? AND expiration=? ORDER BY strike",
                 (symbol, exps[0]))
     all_strikes = [float(r[0]) for r in cur.fetchall()]
     con.close()
@@ -52,7 +52,7 @@ def _legacy_get_aggregate_strike(symbol: str, from_expiration: str | None, count
         if not day: continue
         cur.execute("""
             SELECT type, strike, SUM(oi), SUM(volume)
-            FROM options
+            FROM options_daily_latest
             WHERE symbol=? AND expiration=? AND date=?
             GROUP BY type, strike
             """, (symbol, exp, day))
@@ -102,11 +102,11 @@ def get_pcr_snapshot(symbol: str):
     out = []
     con = sqlite3.connect(DB_PATH); cur = con.cursor()
     for exp in exps:
-        cur.execute("SELECT MAX(date) FROM options WHERE symbol=? AND expiration=?", (symbol, exp))
+        cur.execute("SELECT MAX(date) FROM options_daily_latest WHERE symbol=? AND expiration=?", (symbol, exp))
         day = cur.fetchone()[0]
         if not day: continue
         cur.execute("""
-            SELECT type, SUM(oi) FROM options
+            SELECT type, SUM(oi) FROM options_daily_latest
             WHERE symbol=? AND expiration=? AND date=?
             GROUP BY type
             """, (symbol, exp, day))
@@ -116,3 +116,4 @@ def get_pcr_snapshot(symbol: str):
         out.append({"expiration": exp, "puts": puts, "calls": calls, "pcr": pcr})
     con.close()
     return out
+

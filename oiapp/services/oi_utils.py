@@ -89,7 +89,7 @@ def compute_oi_weight(symbol: str, days: int = 45, threshold: float = 200_000.0)
             SELECT
                 SUM(CASE WHEN type='call' THEN oi ELSE 0 END) AS call_oi,
                 SUM(CASE WHEN type='put'  THEN oi ELSE 0 END) AS put_oi
-            FROM options
+            FROM options_daily_latest
             WHERE symbol = ?
               AND date >= ?
               AND expiration >= date

@@ -8,7 +8,7 @@ from flask import Blueprint, jsonify, render_template, request
 
 from ..config import DB_PATH
 from ._spot_cache import _fetch as fetch_live_spot
-from .spy_strategies import _bs_gamma
+from ..services.option_models import gex_gamma as _bs_gamma, equity_days_remaining
 
 gex_analysis_bp = Blueprint("gex_analysis", __name__, url_prefix="/gex-analysis")
 
@@ -80,7 +80,7 @@ def _dte(expiration):
 
 def _saved_rows(symbol, stamp, expiration):
     sql = """SELECT expiration,type,strike,oi,volume,gamma,iv,underlying
-             FROM options WHERE symbol=? AND fetch_ts=? AND oi>0"""
+             FROM options_capture_latest WHERE symbol=? AND fetch_ts=? AND oi>0"""
     args = [symbol, stamp]
     if expiration != "all":
         sql += " AND expiration=?"
@@ -93,7 +93,7 @@ def _saved_rows(symbol, stamp, expiration):
 def _oi_by_stamp(symbol, snapshot_stamp, expiration):
     if not snapshot_stamp:
         return {}
-    sql = "SELECT type,strike,SUM(oi) AS oi FROM options WHERE symbol=? AND fetch_ts=?"
+    sql = "SELECT type,strike,SUM(oi) AS oi FROM options_capture_latest WHERE symbol=? AND fetch_ts=?"
     args = [symbol, snapshot_stamp]
     if expiration != "all":
         sql += " AND expiration=?"
@@ -154,7 +154,7 @@ def expirations_api():
         return jsonify({"symbol": symbol, "fetch_ts": None, "expirations": []})
     with sqlite3.connect(DB_PATH, timeout=10) as con:
         rows = con.execute(
-            "SELECT DISTINCT expiration FROM options WHERE symbol=? AND fetch_ts=? AND expiration IS NOT NULL ORDER BY expiration",
+            "SELECT DISTINCT expiration FROM options_capture_latest WHERE symbol=? AND fetch_ts=? AND expiration IS NOT NULL ORDER BY expiration",
             (symbol, stamp),
         ).fetchall()
     return jsonify({
@@ -223,8 +223,10 @@ def data_api():
         # Intraday recomputes gamma from the current spot and the live IV.
         gamma = None if mode == "intraday" else saved_gamma
         if gamma is None or gamma <= 0:
-            iv_pct = (iv or 0.30) * 100.0 if (iv or 0.30) <= 1 else (iv or 30.0)
-            gamma = _bs_gamma(spot, strike, max(1, _dte(row["expiration"]) or 1), iv_pct)
+            if iv is None or iv<=0:
+                continue
+            iv_pct = iv*100.0  # Stored Tastytrade/Yahoo IV is decimal, including values above 100%.
+            gamma = _bs_gamma(spot, strike, equity_days_remaining(row["expiration"]), iv_pct)
         if gamma is None or gamma <= 0:
             continue
 
@@ -375,3 +377,4 @@ def delta_opportunity_history():
 def forward_positioning_history():
     from ..services.forward_positioning_schedule import history
     return jsonify({"rows":history()})
+

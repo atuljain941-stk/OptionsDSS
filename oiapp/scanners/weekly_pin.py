@@ -19,7 +19,7 @@ from datetime import datetime, date, timedelta
 
 from ..config import DB_PATH as _OIAPP_DB_PATH  # centralized DB location
 DB_PATH = _OIAPP_DB_PATH
-TABLE   = "options"
+TABLE   = "options_daily_latest"
 
 
 from ._spot_cache import get_spot as _get_spot
@@ -193,3 +193,4 @@ def run_weekly_pin_scanner(window_pct=5.0, include_monthly=True, symbols=None):
 if __name__ == "__main__":
     import json
     print(json.dumps(run_weekly_pin_scanner(), indent=2))
+

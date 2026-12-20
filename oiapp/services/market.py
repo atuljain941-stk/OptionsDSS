@@ -190,89 +190,15 @@ def _last_valid_close_with_ts(df):
 
 
 def get_spot_snapshot(symbol: str):
-    """
-    Return a dict with the best available spot price and metadata.
-
-    yfinance daily bars usually show the prior regular close before the market opens.
-    For GEX and morning planning, use pre/post-market bars when they are available,
-    then fall back to fast_info/daily close.
-    """
-    symbol = sanitize_symbol(symbol)
-    if not symbol or yf is None:
+    from .tastytrade_feed import feed
+    snap=feed.get_snapshot(sanitize_symbol(symbol))
+    if snap.get('status')!='live':
         return None
-    key = f"spot_snapshot:{symbol}"
-    cached = _get(key)
-    if cached is not None:
-        return cached
-    if is_recently_failed(symbol):
-        return None  # this symbol failed recently -- don't repeat the full fallback chain yet
-
-    tk = yf.Ticker(symbol)
-    prev_close = None
-    try:
-        hist_d = tk.history(period="7d", interval="1d", prepost=False, auto_adjust=False)
-        if hist_d is not None and not hist_d.empty:
-            daily_closes = [_finite_float(v) for v in hist_d.get("Close", []).tolist()]
-            daily_closes = [v for v in daily_closes if v is not None and v > 0]
-            if daily_closes:
-                prev_close = daily_closes[-1]
-    except Exception:
-        pass
-
-    # Prefer latest pre/post/regular intraday bar.  The 1m request is first because it
-    # captures premarket values before the regular session opens.  Wider intervals are
-    # fallbacks for yfinance throttling or delayed symbols.
-    for period, interval in (("1d", "1m"), ("2d", "1m"), ("5d", "5m"), ("1mo", "15m")):
-        try:
-            df = tk.history(period=period, interval=interval, prepost=True, auto_adjust=False)
-        except Exception:
-            df = None
-        price, ts = _last_valid_close_with_ts(df)
-        if price is not None:
-            source = _spot_source_from_timestamp(ts)
-            snap = {
-                "price": round(price, 4),
-                "source": source,
-                "timestamp": _timestamp_to_iso(ts),
-                "prev_close": round(prev_close, 4) if prev_close else None,
-                "change_pct": round((price - prev_close) / prev_close * 100, 3) if prev_close else None,
-                "period": period,
-                "interval": interval,
-            }
-            return _set(key, snap, _SPOT_TTL)
-
-    try:
-        fi = tk.fast_info
-        price = _finite_float(getattr(fi, "last_price", None))
-        if price is None:
-            price = _finite_float(getattr(fi, "lastPrice", None))
-        if price is not None and price > 0:
-            pc = prev_close or _finite_float(getattr(fi, "previous_close", None))
-            snap = {
-                "price": round(price, 4),
-                "source": "fast_info",
-                "timestamp": None,
-                "prev_close": round(pc, 4) if pc else None,
-                "change_pct": round((price - pc) / pc * 100, 3) if pc else None,
-                "period": None,
-                "interval": None,
-            }
-            return _set(key, snap, _SPOT_TTL)
-    except Exception as e:
-        print("[spot] fast_info error:", e)
-
-    if prev_close is not None:
-        return _set(key, {
-            "price": round(prev_close, 4),
-            "source": "previous_close",
-            "timestamp": None,
-            "prev_close": round(prev_close, 4),
-            "change_pct": 0.0,
-            "period": "7d",
-            "interval": "1d",
-        }, _SPOT_TTL)
-    mark_fetch_failed(symbol)
-    return None
+    price=next((snap.get(k) for k in ('last','mid','mark') if snap.get(k) is not None),None)
+    price=_finite_float(price)
+    if price is None or price<=0:
+        return None
+    return dict(symbol=symbol,price=float(price),source='tastytrade',timestamp=snap.get('updated_at'),prev_close=None,change_pct=None)
 
 
 def get_spot(symbol: str):
@@ -370,79 +296,13 @@ def get_live_strikes_and_volume(symbol: str, expiration: str):
 
 
 def fetch_store_for(symbol: str, expirations=None, per_side: int = 12):
-    from concurrent.futures import ThreadPoolExecutor, TimeoutError as _TE
-    symbol = sanitize_symbol(symbol)
-    if not symbol or yf is None:
-        return
-    tk = yf.Ticker(symbol)
-    underlying = None
-    try:
-        fi = getattr(tk, "fast_info", {}) or {}
-        underlying = fi.get("last_price") or fi.get("lastPrice") or fi.get("regular_market_price")
-    except Exception:
-        underlying = None
-    if underlying is None:
-        try:
-            if not is_recently_failed(symbol):
-                hist = tk.history(period="2d", interval="1d")
-                if hist is not None and not hist.empty:
-                    underlying = float(hist["Close"].iloc[-1])
-                else:
-                    mark_fetch_failed(symbol)
-        except Exception:
-            underlying = None
-            mark_fetch_failed(symbol)
-    if expirations is None:
-        try:
-            expirations = list(tk.options or [])
-        except Exception:
-            expirations = []
-
-    # Limit to a small set of expirations to reduce lock pressure and avoid
-    # needlessly re-fetching deep chains during routine scans.
-    expirations = [e for e in (expirations or [])[:5] if e]
-
-    for exp in expirations:
-        try:
-            if has_option_chain_for_date(symbol, exp):
-                continue  # only skip if already SUCCESSFULLY fetched today
-        except Exception:
-            pass
-
-        def _fetch_exp(e=exp):
-            oc = tk.option_chain(e)
-            store_option_chain(symbol, e, oc, underlying=underlying)
-
-        # Run the fetch off-thread and stop waiting once the timeout is hit.
-        # Timeout raised from 10s -> 25s: failures are retried (not skipped)
-        # on the next attempt, so the better fix for "wasting time on
-        # failures" is giving genuinely slow-but-working fetches more room
-        # to actually succeed, rather than giving up on them.
-        ex = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"fetch-{symbol}")
-        fut = ex.submit(_fetch_exp)
-        try:
-            fut.result(timeout=25)
-            try:
-                record_fetch_attempt(symbol, exp, "success")
-            except Exception:
-                pass
-        except _TE:
-            print(f"[fetch_store] {symbol}/{exp}: timeout after 25s — will retry next run")
-            try:
-                record_fetch_attempt(symbol, exp, "timeout")  # logged for diagnostics only, not used to skip
-            except Exception:
-                pass
-        except Exception as e:
-            print(f"[fetch_store] {symbol}/{exp}: {e}")
-            try:
-                record_fetch_attempt(symbol, exp, "error")
-            except Exception:
-                pass
-        finally:
-            try:
-                ex.shutdown(wait=False, cancel_futures=True)
-            except Exception:
-                pass
+    from .tastytrade_options_backfill import fetch_and_store_symbol
+    # Preserve the original once-per-day ingest gate; live quote collection is separate.
+    symbol=sanitize_symbol(symbol)
+    selected=list(expirations or get_expirations(symbol))[:5]
+    if selected and all(has_option_chain_for_date(symbol,exp) for exp in selected):
+        return {"ok":True,"skipped":"daily chains already collected"}
+    return fetch_and_store_symbol(symbol,max_dte=90)
 
 
 def get_oi_map_fromDB(symbol: str, expiration: str):
@@ -468,3 +328,4 @@ def select_strikes_around_atm(strikes: list, spot: float, per_side: int = 12):
     below = [s for s in strikes if s <= spot]
     above = [s for s in strikes if s > spot]
     return below[-per_side:] + above[:per_side]
+

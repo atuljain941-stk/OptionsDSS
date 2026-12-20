@@ -50,29 +50,27 @@ def _ensure_config_table() -> None:
             CREATE TABLE IF NOT EXISTS icici_config (
                 id INTEGER PRIMARY KEY, api_key TEXT, api_secret TEXT,
                 session_token TEXT, session_token_updated TEXT,
-                live_trading_enabled INTEGER, updated TEXT
+                live_trading_enabled INTEGER NOT NULL DEFAULT 0, updated TEXT
             )
         """)
         cols = {r[1] for r in con.execute("PRAGMA table_info(icici_config)").fetchall()}
         if "live_trading_enabled" not in cols:
-            # Default 1 (live) -- matches the app's existing "live-capable
-            # by default, no dry-run gate" behavior, so this toggle only
-            # changes anything once someone deliberately flips it off.
-            con.execute("ALTER TABLE icici_config ADD COLUMN live_trading_enabled INTEGER NOT NULL DEFAULT 1")
+            # New and missing legacy settings fail closed; owner policy is authoritative.
+            con.execute("ALTER TABLE icici_config ADD COLUMN live_trading_enabled INTEGER NOT NULL DEFAULT 0")
         con.commit()
     finally:
         con.close()
 
 
 def is_live_trading_enabled() -> bool:
-    _ensure_config_table()
-    cfg = get_config() or {}
-    val = cfg.get("live_trading_enabled")
-    return True if val is None else bool(val)
+    from .broker_policy import enabled
+    return enabled('icici',live=True)
 
 
-def set_live_trading_enabled(enabled: bool) -> None:
-    save_config(live_trading_enabled=int(bool(enabled)))
+def set_live_trading_enabled(enabled: bool,password=None,challenge_id=None,code=None) -> None:
+    from .broker_policy import change,state
+    access=state()['brokers'].get('icici',{}).get('enabled',False)
+    change('icici',access if not enabled else True,live=bool(enabled),password=password,challenge_id=challenge_id,code=code)
 
 
 def is_nse_market_hours() -> bool:
@@ -186,6 +184,8 @@ def set_session_token(token: str) -> Dict[str, Any]:
     substitute for a fresh token once the old one has actually
     expired, just a way to survive a plain app restart on the same
     trading day."""
+    from .broker_policy import require
+    require('icici')
     global _session_token, _breeze_client
     token = (token or "").strip()
     if not token:
@@ -231,6 +231,9 @@ def try_reconnect() -> Dict[str, Any]:
 
 
 def is_session_active() -> bool:
+    from .broker_policy import enabled
+    if not enabled('icici'):
+        return False
     if _breeze_client is not None:
         return True
     # Lazy auto-restore: an app restart clears the in-memory client but
@@ -257,6 +260,8 @@ def session_status() -> Dict[str, Any]:
 
 
 def _client():
+    from .broker_policy import require
+    require('icici')
     if _breeze_client is None:
         try_reconnect()
     if _breeze_client is None:
@@ -309,6 +314,10 @@ def get_quote(stock_code: str, expiry_date: str, right: str, strike_price: float
     return {"ok": False, "ltp": None, "error": last_error}
 
 
+from .execution_journal import submission
+
+
+@submission("icici")
 def place_order(
     stock_code: str,
     expiry_date: str,
@@ -326,6 +335,8 @@ def place_order(
     strategy; go through vertical_executor so legs are sequenced
     correctly."""
     try:
+        from .broker_policy import require
+        require('icici',live=True)
         c = _client()
         resp = c.place_order(
             stock_code=stock_code,
@@ -611,3 +622,4 @@ def get_option_chain(stock_code: str, expiry_date: str) -> Dict[str, Any]:
         return result
     except Exception as e:
         return {"ok": False, "rows": [], "oi_change_available": False, "error": str(e)}
+

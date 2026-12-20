@@ -168,7 +168,8 @@ def _log_event(event_type: str, symbol: str = "", message: str = "", metadata: A
 # ----------------------------- Schwab helpers ------------------------------
 
 def _live_enabled() -> bool:
-    return os.getenv(_LIVE_ENV, "0").strip().lower() in {"1", "true", "yes", "on"}
+    from ..services.broker_policy import enabled
+    return enabled('schwab',live=True)
 
 
 def _schwab_cfg_headers() -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, str]], Optional[str]]:
@@ -183,6 +184,8 @@ def _schwab_cfg_headers() -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, 
 
 
 def _schwab_request(method: str, path: str, *, params: Dict[str, Any] = None, payload: Any = None, timeout: int = 20):
+    from ..services.broker_policy import require
+    require('schwab',live=method.upper() not in ('GET','HEAD','OPTIONS') and 'order' in path.lower())
     import requests
     try:
         from ..schwab.schwab_routes import BASE
@@ -967,3 +970,4 @@ def api_candidate_payload(candidate_id: int):
         return jsonify(d)
     finally:
         con.close()
+

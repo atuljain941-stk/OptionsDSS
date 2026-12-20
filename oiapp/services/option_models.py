@@ -1,73 +1,86 @@
-"""Shared option models with explicit legacy day-count and rounding conventions."""
+"""Zero-rate scenario models with explicit time units and expiry boundaries.
+
+Prices are estimates, not executable quotes. No fabricated full-day floor or
+fallback premium. Callers with actual expiration timestamps should use
+remaining_calendar_days; an integer zero alone implies expiration intrinsic.
+"""
 import math
 from functools import lru_cache
-
-@lru_cache(maxsize=32768)
-def calendar_price(S: float, K: float, T_days: int, iv_pct: float, is_call: bool) -> float:
-    try:
-        T = max(float(T_days), 1.0) / 365.0
-        sig = max(float(iv_pct or 20.0) / 100.0, 0.05)
-        sqt = math.sqrt(T)
-        d1 = (math.log(S / K) + 0.5 * sig * sig * T) / (sig * sqt)
-        d2 = d1 - sig * sqt
-
-        def cdf(x: float) -> float:
-            return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
-
-        if is_call:
-            return round(max(0.01, S * cdf(d1) - K * cdf(d2)), 2)
-        return round(max(0.01, K * cdf(-d2) - S * cdf(-d1)), 2)
-    except Exception:
-        intrinsic = max(0.0, (S - K) if is_call else (K - S))
-        return round(max(0.05, intrinsic + 0.20), 2)
+from datetime import datetime,timezone
 
 
-@lru_cache(maxsize=32768)
-def calendar_delta(S: float, K: float, T_days: int, iv_pct: float, is_call: bool) -> float:
-    try:
-        T = max(float(T_days), 1.0) / 365.0
-        sig = max(float(iv_pct or 20.0) / 100.0, 0.05)
-        d1 = (math.log(S / K) + 0.5 * sig * sig * T) / (sig * math.sqrt(T))
-        cdf = 0.5 * (1.0 + math.erf(d1 / math.sqrt(2.0)))
-        return round(cdf if is_call else cdf - 1.0, 3)
-    except Exception:
-        return 0.5 if is_call else -0.5
+def remaining_calendar_days(expiry_at,asof=None):
+    expiry=datetime.fromisoformat(expiry_at.replace('Z','+00:00')) if isinstance(expiry_at,str) else expiry_at
+    now=asof or datetime.now(timezone.utc)
+    now=datetime.fromisoformat(now.replace('Z','+00:00')) if isinstance(now,str) else now
+    if expiry.tzinfo is None or now.tzinfo is None:
+        raise ValueError('Expiration and valuation timestamps must include timezone offsets')
+    return max(0.,(expiry-now).total_seconds()/86400.)
+
+
+def _inputs(S,K,days,iv_pct):
+    S,K,days,iv=map(float,(S,K,days,iv_pct))
+    if not all(map(math.isfinite,(S,K,days,iv))) or min(S,K)<=0 or iv<0:
+        raise ValueError('Invalid observed model inputs')
+    return S,K,max(0.,days),iv/100.
+
+
+def _price(S,K,days,iv_pct,call,basis):
+    S,K,days,iv=_inputs(S,K,days,iv_pct)
+    intrinsic=max(0.,S-K if call else K-S)
+    if days==0 or iv==0:
+        return intrinsic
+    t=days/basis
+    d1=(math.log(S/K)+.5*iv*iv*t)/(iv*math.sqrt(t))
+    d2=d1-iv*math.sqrt(t)
+    cdf=lambda x:.5*(1+math.erf(x/math.sqrt(2)))
+    return max(0.,S*cdf(d1)-K*cdf(d2) if call else K*cdf(-d2)-S*cdf(-d1))
 
 
 @lru_cache(maxsize=32768)
-def trading_price(S: float, K: float, T_days: int, iv_pct: float, is_call: bool) -> float:
-    """Black-Scholes approximate price."""
-    try:
-        T = max(T_days, 1) / 252.0
-        sig = max(iv_pct / 100.0, 0.05)
-        sqT = math.sqrt(T)
-        d1 = (math.log(S / K) + 0.5 * sig * sig * T) / (sig * sqT)
-        d2 = d1 - sig * sqT
-
-        def cdf(x):
-            t = 1 / (1 + 0.2316419 * abs(x))
-            poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
-            p = 1 - 0.3989422803 * math.exp(-0.5 * x * x) * poly
-            return p if x >= 0 else 1 - p
-
-        if is_call:
-            return max(0.01, round(S * cdf(d1) - K * cdf(d2), 2))
-        else:
-            return max(0.01, round(K * cdf(-d2) - S * cdf(-d1), 2))
-    except Exception:
-        intrinsic = max(0.0, S - K if is_call else K - S)
-        return max(0.05, round(intrinsic + 0.5, 2))
+def calendar_price(S,K,T_days,iv_pct,is_call):
+    return round(_price(S,K,T_days,iv_pct,is_call,365.),2)
 
 
 @lru_cache(maxsize=32768)
-def gex_gamma(S, K, T_days, iv, r=0.0):
-    """Black-Scholes gamma at a given strike."""
-    if T_days <= 0 or iv <= 0 or S <= 0 or K <= 0:
-        return 0.0
-    T = max(T_days / 262.0, 1/262.0)  # Subhadip Method: T = biz_days/262, r=0
-    v = iv / 100.0
-    d1 = (math.log(S / K) + 0.5 * v * v * T) / (v * math.sqrt(T))
-    phi_d1 = math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi)
-    return phi_d1 / (S * v * math.sqrt(T))
+def trading_price(S,K,T_days,iv_pct,is_call):
+    return round(_price(S,K,T_days,iv_pct,is_call,252.),2)
 
 
+@lru_cache(maxsize=32768)
+def calendar_delta(S,K,T_days,iv_pct,is_call):
+    S,K,days,iv=_inputs(S,K,T_days,iv_pct)
+    if days==0 or iv==0:
+        call_delta=1. if S>K else 0. if S<K else .5
+    else:
+        t=days/365.
+        d1=(math.log(S/K)+.5*iv*iv*t)/(iv*math.sqrt(t))
+        call_delta=.5*(1+math.erf(d1/math.sqrt(2)))
+    return round(call_delta if is_call else call_delta-1,3)
+
+
+@lru_cache(maxsize=32768)
+def gex_gamma(S,K,T_days,iv,r=0.):
+    S,K,days,v=_inputs(S,K,T_days,iv)
+    if days==0 or v==0:
+        return 0.
+    t=days/365.  # Calendar days, consistent with expiry timestamps used by GEX callers
+    d1=(math.log(S/K)+(float(r)+.5*v*v)*t)/(v*math.sqrt(t))
+    return math.exp(-.5*d1*d1)/math.sqrt(2*math.pi)/(S*v*math.sqrt(t))
+
+
+@lru_cache(maxsize=1024)
+def _equity_close(expiration):
+    import pandas_market_calendars as mcal
+    schedule=mcal.get_calendar('NYSE').schedule(start_date=expiration,end_date=expiration)
+    if schedule.empty:
+        raise ValueError('No regular equity session on expiry date; use the actual contract timestamp')
+    return schedule.iloc[0].market_close.to_pydatetime()
+
+
+def equity_days_remaining(expiration,asof=None):
+    """Standard US equity session close, including early closes. For other
+    contract settlement conventions supply a provider timestamp to the helper
+    remaining_calendar_days instead of assuming this policy applies.
+    """
+    return remaining_calendar_days(_equity_close(str(expiration)[:10]),asof)

@@ -144,7 +144,7 @@ def _latest_expiry_snapshot_rows(symbol, expiry):
                    MAX(iv) AS iv,
                    MAX(gamma) AS gamma,
                    MAX(underlying) AS underlying
-            FROM options
+            FROM options_capture_latest
             WHERE symbol=? AND expiration=? AND fetch_ts=? AND oi>0
             GROUP BY type, strike
         """, (str(symbol or "").upper(), str(expiry)[:10], stamp)).fetchall()
@@ -924,40 +924,8 @@ def _build_strats(sym, expiry, ta, walls, dte_label):
         dte = (datetime.strptime(expiry,"%Y-%m-%d").date() - date.today()).days
     except: dte = 14
 
-    def option_price_approx(S, K, T_days, iv, is_call=True):
-        """
-        Option price estimate using Black-Scholes.
-        Fallback uses a correct lognormal approximation (not the broken distance-based one).
-        """
-        T = max(T_days, 1) / 365
-        sqT = math.sqrt(T)
-
-        def _norm_cdf(x):
-            """Abramowitz & Stegun approximation, accurate to 7.5e-8."""
-            if x < 0: return 1 - _norm_cdf(-x)
-            p = 0.2316419; b1,b2,b3,b4,b5 = 0.319381530,-0.356563782,1.781477937,-1.821255978,1.330274429
-            t = 1/(1+p*x)
-            poly = t*(b1+t*(b2+t*(b3+t*(b4+t*b5))))
-            return 1 - (1/math.sqrt(2*math.pi))*math.exp(-0.5*x*x)*poly
-
-        if _HAS_SCIPY:
-            _cdf = _norm.cdf
-        else:
-            _cdf = _norm_cdf
-
-        try:
-            if iv <= 0 or S <= 0 or K <= 0: raise ValueError
-            d1 = (math.log(S/K) + 0.5*iv*iv*T) / (iv*sqT)
-            d2 = d1 - iv*sqT
-            if is_call: return max(0, round(S*_cdf(d1) - K*_cdf(d2), 2))
-            else:       return max(0, round(K*_cdf(-d2) - S*_cdf(-d1), 2))
-        except:
-            # Last resort: intrinsic + time value
-            intrinsic = max(0, S-K if is_call else K-S)
-            tv = iv * sqT * S * 0.3984  # ≈ vega at ATM
-            moneyness = abs(S-K)/(S*iv*sqT) if S*iv*sqT > 0 else 0
-            otm_factor = math.exp(-0.5*moneyness*moneyness)
-            return round(max(0.01, intrinsic + tv*otm_factor), 2)
+    def option_price_approx(S,K,T_days,iv,is_call=True):
+        return _calendar_price(S,K,_equity_days_remaining(expiry),float(iv)*100,is_call)
 
     def credit_for_spread(sell_s, buy_s, side):
         """Estimate net credit for a vertical spread."""
@@ -1871,7 +1839,7 @@ def api_weekly():
     if not exp:
         d = today
         while d.weekday() != 4: d += dt_td(1)
-        exp = d.isoformat(); dte = max(1,(d-today).days)
+        exp = d.isoformat(); dte = max(0,(d-today).days)
 
     # ATM option IV + straddle expected move for the selected Friday expiry.
     chain_ctx = _option_chain_weekly_context(sym, exp, spot, iv_atm)
@@ -1892,7 +1860,7 @@ def api_weekly():
     # Walls. Include per-strike GEX so wall significance can blend OI + OI change + proximity + GEX.
     sigma_1d_for_walls = round(spot * (iv_atm/100.0) * math.sqrt(1/252.0), 2) if spot and iv_atm else None
     weekly_oi_change_filter = _oi_change_filter_context(sym, oi_rows, expiry=exp, source="weekly_plan_target_expiry", min_change_pct=oi_sig_pct)
-    gex_info = _compute_gex(oi_rows, spot, max(1, dte), iv_atm) if oi_rows else {}
+    gex_info = _compute_gex(oi_rows, spot, _equity_days_remaining(exp), iv_atm) if oi_rows else {}
     if oi_rows and spot > 0:
         walls_raw = _walls(oi_rows, spot, gex_info=gex_info, sigma_1d=sigma_1d_for_walls, oi_change_filter=weekly_oi_change_filter)
     else:
@@ -1938,7 +1906,7 @@ def api_weekly():
     pcr = round(tp/max(1,tc), 3)
 
     # ── 4. Weekly expected move ───────────────────────────────────────────
-    T_wk     = max(dte,1)/252.0
+    T_wk     = _equity_days_remaining(exp)/365.0
     sigma_wk = round(spot*(iv_atm/100)*math.sqrt(T_wk), 2)
     straddle_move = chain_ctx.get("straddle_move")
     friday_move = round(float(straddle_move), 2) if straddle_move else sigma_wk
@@ -2086,12 +2054,10 @@ def api_weekly():
         sh = mid(df, sk); lg = mid(df, lk)
         if sh > 0: return max(0.05, round(sh-lg, 2))
         # BS fallback
-        T=max(dte,1)/252.0; sig=iv_atm/100.0
-        if is_put: sig *= skew_f
+        days=_equity_days_remaining(exp)
         def _p(K):
-            m=abs(math.log(spot/K))/(sig*math.sqrt(T)) if spot>0 and K>0 and T>0 and sig>0 else 99
-            return round(max(0.05, 0.4*spot*sig*math.sqrt(T)*math.exp(-0.5*m*m)),2)
-        return max(0.05, round(_p(sk)-_p(lk), 2))
+            return _calendar_price(spot,K,days,iv_atm*(skew_f if is_put else 1),not is_put)
+        return max(0.,round(_p(sk)-_p(lk),2))
 
     # Weekly robustness overlays for core ETFs and liquid stocks
     liquidity = _weekly_liquidity_profile(sym, ta)
@@ -2122,7 +2088,7 @@ def api_weekly():
     skew_f     = 1.0+min(0.35, max(0.1,(pcr-0.8)*0.2))
 
     # ~25-delta OTM using BS approximation
-    T_s    = max(dte,1)/252.0; sig_s = iv_atm/100.0
+    T_s    = _equity_days_remaining(exp)/365.0; sig_s = iv_atm/100.0
     otm    = max(0.015, min(0.07, sig_s*math.sqrt(T_s)*0.674))
     ps_tgt = rs(spot*(1-otm), itv)    # put short target
     cs_tgt = rs(spot*(1+otm), itv)    # call short target
@@ -2388,7 +2354,7 @@ def api_full():
 
 import math as _math
 
-from ..services.option_models import gex_gamma as _bs_gamma
+from ..services.option_models import gex_gamma as _bs_gamma, calendar_price as _calendar_price, equity_days_remaining as _equity_days_remaining
 
 
 def _gex_at_price(rows, price, T_days, iv_atm):
@@ -2407,7 +2373,7 @@ def _gex_at_price(rows, price, T_days, iv_atm):
 def _compute_gex(rows, spot, T_days, iv_atm):
     spot = _finite_number(spot)
     iv_atm = _finite_number(iv_atm, 15.0) or 15.0
-    T_days = max(1, int(_finite_number(T_days, 1) or 1))
+    T_days = max(0., float(_finite_number(T_days, 0) or 0))
     if spot is None or spot <= 0:
         return {"gex_by_strike": {}, "gross_gex": 0.0, "total_gex": 0.0, "gex_ratio": 0.0, "gamma_flip": None, "pin_strike": None, "max_pain": None, "support": None, "resistance": None, "interval": 1.0, "top_put_walls": [], "top_call_walls": []}
     """
@@ -2518,7 +2484,7 @@ def _compute_gex(rows, spot, T_days, iv_atm):
 def _compute_skew_rr(rows, spot, T_days, iv_atm):
     spot = _finite_number(spot)
     iv_atm = _finite_number(iv_atm, 15.0) or 15.0
-    T_days = max(1, int(_finite_number(T_days, 1) or 1))
+    T_days = max(0., float(_finite_number(T_days, 0) or 0))
     if spot is None or spot <= 0:
         return 0.0
     """
@@ -2527,7 +2493,7 @@ def _compute_skew_rr(rows, spot, T_days, iv_atm):
     Negative RR = put bias (bearish institutional hedging).
     """
     if T_days <= 0: return 0.0
-    T = max(T_days / 252.0, 1/252.0)
+    T = T_days/365.0
     iv = iv_atm / 100.0
     # 25-delta strikes: K = S × exp(±N^-1(0.25) × iv × sqrt(T) - 0.5 × iv² × T)
     d25 = 0.6745  # N^-1(0.75) ≈ 0.6745 → 25D put at -0.6745
@@ -4290,7 +4256,7 @@ def api_daily_plan():
     # not establish intraday opening-vs-closing change.
     oi_change_rows = saved_rows or rows
     oi_change_filter = _oi_change_filter_context(sym, oi_change_rows, expiry=exp, source="saved_oi_snapshot", min_change_pct=oi_sig_pct)
-    T_days = max(1, dte)
+    T_days = _equity_days_remaining(exp)
     gex_info = _compute_gex(rows, spot, T_days, iv_atm)
     gex_info = dict(gex_info or {})
     gex_info["gamma_flip"] = _finite_number(gex_info.get("gamma_flip")) or spot
@@ -4479,7 +4445,9 @@ def _gex_trade_suggestions(sym, exp, dte, spot, iv_atm, score, gex_info, walls, 
     Uses GEX levels as natural boundaries.
     """
     import math
-    T   = max(dte, 1) / 365.0
+    T   = _equity_days_remaining(exp)/365.0
+    if T<=0:
+        return []
     iv  = iv_atm / 100.0
     itv = walls.get("interval", 1.0)
     
@@ -4666,4 +4634,5 @@ def _gex_trade_suggestions(sym, exp, dte, spot, iv_atm, score, gex_info, walls, 
     # Sort: highest confidence first
     suggestions.sort(key=lambda x: -x.get("confidence", 0))
     return suggestions
+
 

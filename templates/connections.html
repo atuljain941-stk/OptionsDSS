@@ -38,7 +38,18 @@
     <p>Status of every credential-based connection this app uses, in one place. Read-only — checking here never re-authorizes, refreshes, or touches stored credentials. To actually fix a broken connection, use that service's own config page (Schwab config, ICICI page, Signal Notifier settings for Telegram) — this page only tells you which one needs it.</p>
   </div>
 
-  <div class="grid" id="connections-grid">
+  <section class="card" id="broker-security">
+<h2>Owner broker controls</h2><p>Tastytrade supplies market data. Schwab and ICICI start disabled. Enabling access or live trading requires your password and an operation-specific Telegram code.</p>
+<p id="secure-setup">First setup: configure your Telegram bot/chat in the existing settings, then run <code>python scripts/configure_broker_access.py --db "PATH_TO_EXISTING_DATABASE"</code> locally. It stores a hash, enrolls the current Telegram destination, and keeps both brokers disabled.</p>
+<pre id="secure-state"></pre><label>Broker <select id="secure-broker"><option value="schwab">Schwab</option><option value="icici">ICICI</option></select></label>
+<label><input id="secure-access" type="checkbox">Enable broker access</label><label><input id="secure-live" type="checkbox">Enable live trading</label>
+<label>Owner password <input id="secure-password" type="password" autocomplete="current-password"></label><button class="btn" id="secure-send">Send Telegram code</button>
+<label>Code <input id="secure-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label><button class="btn" id="secure-apply">Apply permissions</button><p id="secure-message" role="status"></p>
+<details><summary>Confirm recovery after closing/cancelling exposure in the broker</summary>
+<label>Execution ID <input id="recovery-id"></label><label>Reconciliation note <input id="recovery-note"></label><label><input type="checkbox" id="recovery-flat">I checked the broker, cancelled pending orders and confirmed this exposure is flat</label>
+<button class="btn" id="recovery-send">Send recovery approval code</button><button class="btn" id="recovery-apply">Confirm recovery using code above</button><p>Broker access must be disabled first. This records your confirmed broker reconciliation; it sends no closing orders.</p></details>
+<p>To disable a broker, clear both switches and apply. <a href="/connections/api/security/executions">Inspect execution recovery records</a>.</p></section>
+<div class="grid" id="connections-grid">
     <div class="card"><div class="spinner"></div> Loading...</div>
   </div>
 
@@ -48,6 +59,7 @@
 </div>
 
 <script>
+function esc(value){const el=document.createElement('span');el.textContent=value??'';return el.innerHTML;}
 function badgeClass(c) {
   if (!c.configured) return "badge-not-configured";
   return c.connected ? "badge-connected" : "badge-not-connected";
@@ -61,10 +73,10 @@ function renderCard(key, c) {
   return `
     <div class="card" id="card-${key}">
       <div class="card-head">
-        <h2>${c.label || key}</h2>
+        <h2>${esc(c.label || key)}</h2>
         <span class="badge ${badgeClass(c)}">${badgeText(c)}</span>
       </div>
-      <div class="note">${c.error ? ('Error: ' + c.error) : (c.note || '')}</div>
+      <div class="note">${esc(c.error ? ('Error: ' + c.error) : (c.note || ''))}</div>
       <button class="btn" onclick="runTest('${key}')" id="test-btn-${key}">Run full test</button>
       <div class="test-results" id="test-results-${key}"></div>
     </div>`;
@@ -77,7 +89,7 @@ async function loadStatus() {
     document.getElementById('connections-grid').innerHTML =
       Object.entries(d).map(([key, c]) => renderCard(key, c)).join('');
   } catch (e) {
-    document.getElementById('connections-grid').innerHTML = `<div class="card">Error loading status: ${e.message}</div>`;
+    document.getElementById('connections-grid').innerHTML = `<div class="card">Error loading status: ${esc(e.message)}</div>`;
   }
 }
 
@@ -92,16 +104,16 @@ async function runTest(key) {
     const resp = await fetch(`/connections/api/test/${key}`, { method: 'POST' });
     const d = await resp.json();
     if (d.error) {
-      out.innerHTML = `<div class="test-row"><span class="test-error">Error: ${d.error}</span></div>`;
+      out.innerHTML = `<div class="test-row"><span class="test-error">Error: ${esc(d.error)}</span></div>`;
     } else {
       const rows = (d.results || []).map(r => {
         const cls = r.status === 'pass' ? 'test-pass' : r.status === 'skipped' ? 'test-skipped' : 'test-fail';
-        return `<div class="test-row"><span>${r.name}</span><span class="${cls}">${r.status}</span></div>`;
+        return `<div class="test-row"><span>${esc(r.name)}</span><span class="${cls}">${esc(r.status)}</span></div>`;
       }).join('');
       out.innerHTML = rows || '<div class="test-row muted">No detailed results returned.</div>';
     }
   } catch (e) {
-    out.innerHTML = `<div class="test-row"><span class="test-error">Error: ${e.message}</span></div>`;
+    out.innerHTML = `<div class="test-row"><span class="test-error">Error: ${esc(e.message)}</span></div>`;
   } finally {
     btn.disabled = false;
     btn.textContent = prevText;
@@ -110,5 +122,6 @@ async function runTest(key) {
 
 loadStatus();
 </script>
-</body>
+<script src="/static/broker_security.js" defer></script></body>
 </html>
+

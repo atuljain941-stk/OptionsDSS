@@ -87,7 +87,7 @@ def api_oi_wall_map():
 
 @sqlviewer_bp.route("/sqlviewer")
 def sqlviewer_page():
-    return render_template("sqlviewer.html")
+    return render_template("sqlViewer.html")
 
 
 @sqlviewer_bp.route("/run_sql", methods=["POST"])
@@ -244,3 +244,4 @@ def api_sectors():
         con.close()
         return __import__('flask').jsonify({r[0]: r[1] for r in rows})
     except: return __import__('flask').jsonify({})
+

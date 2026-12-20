@@ -19,7 +19,7 @@ from datetime import datetime, date
 
 from ..config import DB_PATH as _OIAPP_DB_PATH  # centralized DB location
 DB_PATH = _OIAPP_DB_PATH
-TABLE   = "options"
+TABLE   = "options_daily_latest"
 
 def _dte(expiry_str):
     try:
@@ -144,3 +144,4 @@ if __name__ == "__main__":
     import json, sys
     sym = sys.argv[1] if len(sys.argv) > 1 else "SPY"
     print(json.dumps(get_oi_wall_map(sym), indent=2))
+

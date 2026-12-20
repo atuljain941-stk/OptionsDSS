@@ -150,7 +150,31 @@ def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
     sent = 0
     failed = 0
     for row in rows:
-        if row["source"] in ("momentum_radar","etf_execution","reversal_monitor"):
+        if row["source"] == "earnings_swing":
+            # Atomic claim prevents duplicate delivery across web workers. A
+            # crashed/uncertain send remains visible for manual reconciliation.
+            con = _conn()
+            try:
+                claimed = con.execute("UPDATE alert_outbox SET status='sending' WHERE id=? AND status='pending'", (row["id"],)).rowcount
+                con.commit()
+            finally:
+                con.close()
+            if not claimed:
+                continue
+            try:
+                payload = json.loads(row["payload_json"])
+                from ..scanners.signal_notifier import get_config, get_source
+                source_cfg = get_source(int(payload["source_id"]))
+                strategy = json.loads((source_cfg or {}).get("query_text") or "{}")
+                if not get_config().get("enabled") or not source_cfg or not source_cfg.get("enabled") or strategy.get("telegram") is not True:
+                    ok, err = False, "Earnings delivery disabled before dispatch"
+                elif datetime.now().timestamp() >= payload["expires"]:
+                    ok, err = False, "Earnings notification expired before dispatch"
+                else:
+                    ok, err = _dispatch(row)
+            except Exception as exc:
+                ok, err = False, "Earnings delivery requires reconciliation: " + str(exc)
+        elif row["source"] in ("momentum_radar","etf_execution","reversal_monitor"):
             # Multiple web workers may have selected the same pending row.
             con = _conn()
             try:
@@ -207,3 +231,4 @@ def get_recent(status: Optional[str] = None, limit: int = 50) -> List[Dict[str, 
         return [dict(r) for r in rows]
     finally:
         con.close()
+

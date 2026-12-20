@@ -34,6 +34,9 @@ def _account_hash() -> Optional[str]:
 
 
 def is_connected() -> bool:
+    from .broker_policy import enabled
+    if not enabled('schwab'):
+        return False
     """Matches the SAME definition the existing Scheduler page's Schwab
     badge uses (valid access_token, not expired) -- NOT account_hash.
     Those are two different things: OAuth can succeed with no
@@ -72,41 +75,21 @@ def _ensure_live_toggle_table() -> None:
     from ..db import DB_PATH
     con = sqlite3.connect(DB_PATH)
     try:
-        con.execute("CREATE TABLE IF NOT EXISTS schwab_auto_trading_config (id INTEGER PRIMARY KEY, live_trading_enabled INTEGER NOT NULL DEFAULT 1, updated TEXT)")
+        con.execute("CREATE TABLE IF NOT EXISTS schwab_auto_trading_config (id INTEGER PRIMARY KEY, live_trading_enabled INTEGER NOT NULL DEFAULT 0, updated TEXT)")
         con.commit()
     finally:
         con.close()
 
 
 def is_live_trading_enabled() -> bool:
-    """Separate from schwab_config (shared with other existing Schwab
-    features like futures OI) -- this new system gets its own isolated
-    toggle so flipping it can't affect anything else in the app."""
-    import sqlite3
-    from ..db import DB_PATH
-    _ensure_live_toggle_table()
-    con = sqlite3.connect(DB_PATH)
-    try:
-        row = con.execute("SELECT live_trading_enabled FROM schwab_auto_trading_config WHERE id=1").fetchone()
-        return True if row is None else bool(row[0])
-    finally:
-        con.close()
+    from .broker_policy import enabled
+    return enabled('schwab',live=True)
 
 
-def set_live_trading_enabled(enabled: bool) -> None:
-    import sqlite3
-    from datetime import datetime as _dt
-    from ..db import DB_PATH
-    _ensure_live_toggle_table()
-    con = sqlite3.connect(DB_PATH)
-    try:
-        if con.execute("SELECT id FROM schwab_auto_trading_config WHERE id=1").fetchone():
-            con.execute("UPDATE schwab_auto_trading_config SET live_trading_enabled=?, updated=? WHERE id=1", (int(enabled), _dt.now().isoformat()))
-        else:
-            con.execute("INSERT INTO schwab_auto_trading_config (id, live_trading_enabled, updated) VALUES (1, ?, ?)", (int(enabled), _dt.now().isoformat()))
-        con.commit()
-    finally:
-        con.close()
+def set_live_trading_enabled(enabled: bool,password=None,challenge_id=None,code=None) -> None:
+    from .broker_policy import change,state
+    access=state()['brokers'].get('schwab',{}).get('enabled',False)
+    change('schwab',access if not enabled else True,live=bool(enabled),password=password,challenge_id=challenge_id,code=code)
 
 
 def is_market_hours() -> bool:
@@ -353,6 +336,10 @@ def _classify_complex_order_type(legs: List[Dict[str, Any]]) -> str:
     return "CUSTOM"
 
 
+from .execution_journal import submission
+
+
+@submission("schwab")
 def place_multileg_order(
     stock_code: str, legs: List[Dict[str, Any]], actions: Dict[int, str],
     order_type: str = "NET_CREDIT", net_price: Optional[float] = None,
@@ -414,6 +401,7 @@ def place_multileg_order(
     return {"ok": False, "order_id": None, "error": (data or {}).get("error") or f"HTTP {code}", "detail": (data or {}).get("detail")}
 
 
+@submission("schwab")
 def place_oco_exit(
     stock_code: str, legs: List[Dict[str, Any]], close_actions: Dict[int, str],
     target_net_price: float, stop_net_price: float,
@@ -577,3 +565,4 @@ def poll_order_fill(order_id: str, timeout_sec: float = 5.0, poll_interval_sec: 
     return {"ok": True, "filled": False, "status": last_status, "average_price": None,
             "elapsed_sec": round(_time.time() - start, 2),
             "error": f"fill not confirmed within {timeout_sec}s (last status: {last_status or 'unknown'})"}
+

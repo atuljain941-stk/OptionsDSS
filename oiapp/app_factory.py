@@ -44,8 +44,13 @@ def _run_all_tasks(fast=False):
 
 
 def create_app():
+    from .services.broker_policy import initialize as initialize_broker_policy, install_transport_guards
+    initialize_broker_policy()
+    install_transport_guards()
     from .db import init_db
     init_db()
+    from .services.option_observations import initialize as initialize_option_observations
+    initialize_option_observations()
 
     # Stabilization baseline: interval/timed Scheduler Hub work is paused
     # across restarts. Per-watchlist yfinance refreshes and Telegram price
@@ -70,6 +75,10 @@ def create_app():
         print(f"[app] WARNING: yfinance hardening not installed — {e}")
 
     app = Flask(__name__, template_folder=TEMPLATES_DIR, static_folder=STATIC_DIR)
+
+    from .services.security_routes import security_bp, install_request_guards
+    app.register_blueprint(security_bp)
+    install_request_guards(app)
 
     # ── Global NaN-safe JSON provider ───────────────────────────────────
     # Root-cause fix for a recurring class of bug: any route that returns
@@ -732,6 +741,11 @@ def create_app():
     except Exception as exc:
         app.logger.exception("Momentum Radar unavailable: %s", exc)
 
+    from .services.earnings_swing.data import migrate as migrate_earnings_swing
+    from .scanners.earnings_swing import bp as earnings_swing_bp
+    migrate_earnings_swing()  # additive schema only; registers no scanner jobs
+    app.register_blueprint(earnings_swing_bp)
+
     from .scanners.command_center import bp as command_center_bp
     app.register_blueprint(command_center_bp)
 
@@ -762,7 +776,12 @@ def create_app():
             payload["stale_jobs"] = stale
         except Exception as e:
             payload["jobs_error"] = str(e)
-        return jsonify(payload)
+        from .services.database_health import check as database_ready
+        payload['database'] = database_ready()
+        payload['ok'] = payload['database']['ok'] and 'jobs_error' not in payload
+        if not payload['ok']:
+            payload['status'] = 'degraded'
+        return jsonify(payload), (200 if payload['ok'] else 503)
 
     @app.route("/static/<path:filename>")
     def static_files(filename):
@@ -775,3 +794,4 @@ def create_app():
         return resp
 
     return app
+

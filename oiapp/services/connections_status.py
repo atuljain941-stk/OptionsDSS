@@ -32,15 +32,16 @@ def page():
 def api_status():
     """Cheap status for every connection -- local config/token checks
     only, no network calls, safe to run on every page load."""
+    from .broker_policy import enabled
     out = {}
 
     try:
         from .schwab_trading import is_connected, has_account_hash
-        connected = is_connected()
+        connected = enabled("schwab") and is_connected()
         out["schwab"] = {
-            "label": "Schwab", "configured": True, "connected": connected,
+            "label": "Schwab", "configured": has_account_hash(), "connected": connected,"disabled":not enabled("schwab"),
             "has_account_hash": has_account_hash(),
-            "note": "OAuth token valid" if connected else "Token missing or expired -- re-authorize on the Schwab config page.",
+            "note": "Disabled by owner policy; no connection attempted" if not enabled("schwab") else "OAuth token valid" if connected else "Token missing or expired.",
         }
     except Exception as e:
         out["schwab"] = {"label": "Schwab", "configured": False, "connected": False, "error": str(e)}
@@ -56,8 +57,11 @@ def api_status():
         out["tastytrade"] = {"label": "tastytrade", "configured": False, "connected": False, "error": str(e)}
 
     try:
-        from .icici_breeze import session_status
-        s = session_status() or {}
+        from . import icici_breeze as breeze
+        cfg=breeze.get_config() or {}
+        s={"active":enabled("icici") and breeze._breeze_client is not None,
+           "state":"configured" if cfg.get("api_key") and cfg.get("api_secret") else "not_configured",
+           "message":"Local status only; no automatic session reconnect"}
         out["icici"] = {
             "label": "ICICI / Breeze", "configured": s.get("state") != "not_configured",
             "connected": bool(s.get("active")), "note": s.get("message", ""),
@@ -85,6 +89,9 @@ def api_test(service: str):
     real (but non-mutating) API calls to actually verify the connection
     works, not just that credentials are present."""
     try:
+        if service in ("schwab","icici"):
+            from .broker_policy import require
+            require(service)
         if service == "schwab":
             from .schwab_diagnostics import run_diagnostics
             return jsonify(run_diagnostics())
@@ -120,3 +127,4 @@ def api_test(service: str):
         import traceback
         traceback.print_exc()
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+

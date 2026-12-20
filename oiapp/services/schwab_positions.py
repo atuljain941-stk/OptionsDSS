@@ -92,6 +92,10 @@ def _log_leg_results(position_id: int, phase: str, leg_results: List[Dict[str, A
         con.close()
 
 
+from .execution_journal import scope, reserve_position
+
+
+@scope("schwab")
 def open_position(strategy_name: str, stock_code: str, legs: List[Dict[str, Any]],
                    target_pnl: float, stop_loss_pnl: float, order_type: str = "MARKET",
                    execution_mode: str = "safe_sequential", price_by_leg: Optional[Dict[int, float]] = None,
@@ -121,6 +125,8 @@ def open_position(strategy_name: str, stock_code: str, legs: List[Dict[str, Any]
         if leg["instrument_type"] == "option" and leg.get("right") not in ("call", "put"):
             return {"ok": False, "error": f"leg {leg.get('leg_index')}: right must be call or put"}
 
+    position_id = reserve_position("schwab",locals())
+
     pending_order_id = None  # set below if the order is submitted but not yet filled (e.g. a GTC limit)
 
     if execution_mode == "native_combo":
@@ -141,6 +147,8 @@ def open_position(strategy_name: str, stock_code: str, legs: List[Dict[str, Any]
                 return {"ok": False, "error": f"combo order placement failed: {combo_result['error']}"}
             combo_order_id = combo_result["order_id"]
             fill = trading.poll_order_fill(combo_order_id, timeout_sec=8.0)
+            from .execution_journal import record_fill
+            record_fill("schwab",combo_order_id,fill)
             if not fill.get("filled"):
                 last_status = (fill.get("status") or "").strip().lower()
                 if last_status in trading._REJECTED_STATUSES:
@@ -189,16 +197,8 @@ def open_position(strategy_name: str, stock_code: str, legs: List[Dict[str, Any]
     con = sqlite3.connect(DB_PATH)
     try:
         position_status = "PENDING_ENTRY" if pending_order_id else "OPEN"
-        cur = con.execute("""
-            INSERT INTO schwab_auto_positions
-                (strategy_name, stock_code, legs_json, target_pnl, stop_loss_pnl, current_pnl,
-                 status, execution_mode, dry_run, pending_oco_target, pending_oco_stop, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, (strategy_name, stock_code.upper(), json.dumps(legs), abs(target_pnl), abs(stop_loss_pnl), 0.0,
-              position_status, execution_mode, int(dry_run),
-              (oco_target_price if pending_order_id else None), (oco_stop_price if pending_order_id else None),
-              _now(), _now()))
-        position_id = cur.lastrowid
+        con.execute("""UPDATE schwab_auto_positions SET legs_json=?,status=?,pending_oco_target=?,pending_oco_stop=?,updated_at=? WHERE id=?""",
+            (json.dumps(legs),position_status,oco_target_price if pending_order_id else None,oco_stop_price if pending_order_id else None,_now(),position_id))
         con.commit()
     finally:
         con.close()
@@ -226,6 +226,7 @@ def open_position(strategy_name: str, stock_code: str, legs: List[Dict[str, Any]
             "oco_order_id": oco_order_id, "oco_error": oco_error}
 
 
+@scope("schwab",closing=True)
 def close_position(position_id: int, reason: str = "MANUAL", execution_mode_override: Optional[str] = None,
                     close_pct: float = 100.0) -> Dict[str, Any]:
     """close_pct: 1-100. Below 100, this closes only that fraction of
@@ -606,6 +607,9 @@ def register_pending_entries_job() -> bool:
 
 
 def monitor_tick() -> Dict[str, Any]:
+    from .broker_policy import enabled
+    if not enabled("schwab"):
+        return {"ok":True,"skipped":"broker disabled"}
     _ensure_tables()
     with _lock:
         positions = list_positions(status="OPEN")
@@ -692,3 +696,4 @@ def register_monitor_job() -> bool:
         group="Manual / One-Time", run_now_fn=monitor_tick,
     )
     return True
+

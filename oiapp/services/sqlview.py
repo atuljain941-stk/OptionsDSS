@@ -1,29 +1,18 @@
-import sqlite3
-from ..db import DB_PATH
+from .safe_sql import TABLES, query
 
-def get_table_view(table: str, limit: int = 100, symbol: str | None = None, expiration: str | None = None):
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    cur = con.cursor()
 
-    base = f"SELECT * FROM {table}"
-    clauses, params = [], []
-    if table == "options":
-        if symbol:
-            clauses.append("symbol=?"); params.append(symbol)
-        if expiration:
-            clauses.append("expiration=?"); params.append(expiration)
-    if clauses:
-        base += " WHERE " + " AND ".join(clauses)
-    base += " ORDER BY date DESC LIMIT ?"
-    params.append(limit)
-
+def get_table_view(table: str,limit: int=100,symbol=None,expiration=None):
+    if not isinstance(table,str) or table.lower() not in TABLES:
+        return {"error":"Table is not available for market-data inspection"}
+    table=table.lower()
     try:
-        cur.execute(base, params)
-        rows = [dict(r) for r in cur.fetchall()]
-        cols = [c[0] for c in cur.description]
-    except Exception as e:
-        cols, rows = ["error"], [{"message": str(e)}]
-    finally:
-        con.close()
-    return {"columns": cols, "rows": rows}
+        limit=max(1,min(1000,int(limit)))
+    except (ValueError,TypeError):
+        return {"error":"Invalid row limit"}
+    # Filter values become escaped SQL string literals; table is allowlisted.
+    literal=lambda x:"'"+str(x).replace("'","''")+"'"
+    clauses=[]
+    if table in ("options","options_daily_latest"):
+        if symbol:clauses.append("symbol="+literal(symbol))
+        if expiration:clauses.append("expiration="+literal(expiration))
+    return query('SELECT * FROM "'+table+'"'+(' WHERE '+' AND '.join(clauses) if clauses else '')+' LIMIT '+str(limit))

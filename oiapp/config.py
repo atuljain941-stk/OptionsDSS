@@ -97,79 +97,118 @@ _WRITE_PREFIXES = {"INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER",
 
 
 def _is_write_statement(sql: str) -> bool:
-    statement = str(sql or "").lstrip()
+    import re
+    statement = re.sub(r"/\*.*?\*/|--[^\n]*(?:\n|$)"," ",str(sql or ""),flags=re.S).lstrip()
     if not statement:
         return False
     token = statement.split(None, 1)[0].upper()
-    if token in _WRITE_PREFIXES:
+    if token in _WRITE_PREFIXES or token in {"BEGIN", "SAVEPOINT"}:
         return True
     if token == "PRAGMA":
         return "JOURNAL_MODE" in statement.upper() and ("=" in statement or "(" in statement)
     # CTE writes begin with WITH rather than INSERT/UPDATE.
     if token == "WITH":
         upper = statement.upper()
-        return any(f" {word} " in upper for word in (" INSERT ", " UPDATE ", " DELETE ", " REPLACE "))
+        return any(word in upper for word in ("INSERT", "UPDATE", "DELETE", "REPLACE"))
     return False
 
 
+class _SerializedSQLiteCursor(sqlite3.Cursor):
+    def execute(self, sql, parameters=()):
+        return self.connection._statement(lambda: super(_SerializedSQLiteCursor,self).execute(sql,parameters),sql)
+
+    def executemany(self, sql, parameters):
+        return self.connection._statement(lambda: super(_SerializedSQLiteCursor,self).executemany(sql,parameters),sql)
+
+    def executescript(self, script):
+        return self.connection._statement(lambda: super(_SerializedSQLiteCursor,self).executescript(script),script)
+
+
 class _SerializedSQLiteConnection(sqlite3.Connection):
-    """Connection subclass that holds one app-wide lock only for writers."""
+    """Bound writer waits and abort failed transactions before releasing locks.
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._oiapp_writer_lock_held = False
+    A statement failure aborts the transaction: callers must retry the entire
+    unit of work. This includes cursor APIs, not just Connection.execute().
+    """
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self._oiapp_writer_lock_held=False
 
-    def _lock_for_write(self, sql):
+    def _lock_for_write(self,sql):
         if _is_write_statement(sql) and not self._oiapp_writer_lock_held:
-            _SQLITE_WRITER_LOCK.acquire()
-            self._oiapp_writer_lock_held = True
+            if not _SQLITE_WRITER_LOCK.acquire(timeout=5):
+                raise sqlite3.OperationalError('Application writer lock timed out')
+            self._oiapp_writer_lock_held=True
+
+    def _transaction_open(self):
+        try:
+            return self.in_transaction
+        except sqlite3.ProgrammingError:
+            return False
 
     def _unlock_writer(self):
         if self._oiapp_writer_lock_held:
-            self._oiapp_writer_lock_held = False
+            self._oiapp_writer_lock_held=False
             _SQLITE_WRITER_LOCK.release()
 
-    def execute(self, sql, parameters=()):
-        self._lock_for_write(sql)
+    def _abort(self):
         try:
-            return super().execute(sql, parameters)
+            sqlite3.Connection.rollback(self)
+        except BaseException:
+            sqlite3.Connection.close(self)
         finally:
-            if not self.in_transaction:
+            self._unlock_writer()
+
+    def _statement(self,operation,sql):
+        try:
+            self._lock_for_write(sql)
+            return operation()
+        except BaseException:
+            self._abort()
+            raise
+        finally:
+            if not self._transaction_open():
                 self._unlock_writer()
 
-    def executemany(self, sql, parameters):
-        self._lock_for_write(sql)
-        try:
-            return super().executemany(sql, parameters)
-        finally:
-            if not self.in_transaction:
-                self._unlock_writer()
+    def cursor(self,factory=None):
+        return super().cursor(factory or _SerializedSQLiteCursor)
 
-    def executescript(self, sql_script):
-        self._lock_for_write(sql_script)
-        try:
-            return super().executescript(sql_script)
-        finally:
-            if not self.in_transaction:
-                self._unlock_writer()
+    def execute(self,sql,parameters=()):
+        return self.cursor().execute(sql,parameters)
+
+    def executemany(self,sql,parameters):
+        return self.cursor().executemany(sql,parameters)
+
+    def executescript(self,script):
+        return self.cursor().executescript(script)
 
     def commit(self):
         try:
             return super().commit()
+        except BaseException:
+            self._abort()
+            raise
         finally:
-            self._unlock_writer()
+            if not self._transaction_open():
+                self._unlock_writer()
 
     def rollback(self):
         try:
             return super().rollback()
+        except BaseException:
+            super().close()
+            raise
         finally:
             self._unlock_writer()
 
-    def __exit__(self, exc_type, exc_value, traceback):
+    def __exit__(self,exc_type,exc_value,traceback):
         try:
-            return super().__exit__(exc_type, exc_value, traceback)
+            return super().__exit__(exc_type,exc_value,traceback)
+        except BaseException:
+            self._abort()
+            raise
         finally:
-            if not self.in_transaction:
+            if not self._transaction_open():
                 self._unlock_writer()
 
     def close(self):
@@ -204,3 +243,4 @@ def _configure_sqlite_once() -> None:
 
 _configure_sqlite_once()
 sqlite3.connect = _serialized_connect
+
