@@ -748,6 +748,8 @@ def create_app():
 
     from .scanners.command_center import bp as command_center_bp
     app.register_blueprint(command_center_bp)
+    from .scanners.oi_reliability import bp as oi_reliability_bp
+    app.register_blueprint(oi_reliability_bp)
 
     @app.route("/healthz")
     def healthz():

@@ -57,6 +57,47 @@ def _json_safe(obj):
 def _conn():
     c = sqlite3.connect(DB_PATH); c.row_factory = sqlite3.Row; return c
 
+def classify_rotation(chg_5d, rsi_diff_for_logic, macd_sig="UNKNOWN"):
+    """Shared sector-page quadrant rules; missing inputs stay unclassified."""
+    if not _is_finite(chg_5d) or not _is_finite(rsi_diff_for_logic):
+        return dict(quadrant=None,quad_label="Unavailable",quad_color="#9baec5",momentum="UNKNOWN")
+    x_pos = chg_5d >= 0
+    is_overbought = rsi_diff_for_logic >= 20
+    is_oversold = rsi_diff_for_logic <= -20
+
+    # Momentum label using the same thresholds exposed in the UI.
+    if   rsi_diff_for_logic >= 20: mom = "OVERBOUGHT"
+    elif rsi_diff_for_logic <= -20: mom = "OVERSOLD"
+    elif rsi_diff_for_logic >= 10: mom = "ELEVATED"
+    elif rsi_diff_for_logic <= -10: mom = "DEPRESSED"
+    else: mom = "NEUTRAL"
+
+    if x_pos:
+        if is_overbought:
+            quadrant = 3
+            quad_label = "EXTENDED/TOPPING" if macd_sig == "BEARISH" else "EXTENDED"
+            quad_color = "#f97316" if macd_sig == "BEARISH" else "#f59e0b"
+        else:
+            quadrant = 1
+            if rsi_diff_for_logic >= 10:
+                quad_label = "BULLISH/ELEVATED"
+            elif rsi_diff_for_logic >= 0:
+                quad_label = "BULLISH"
+            else:
+                quad_label = "ADVANCING/WEAK RSI"
+            quad_color = "#22c55e"
+    else:
+        if rsi_diff_for_logic >= 0:
+            quadrant = 2
+            quad_label = "RECOVERING"
+            quad_color = "#4ade80"
+        else:
+            quadrant = 4
+            quad_label = "BEARISH" if (is_oversold or macd_sig == "BEARISH") else "BEARISH/WEAK"
+            quad_color = "#ef4444" if (is_oversold or macd_sig == "BEARISH") else "#f87171"
+    return dict(quadrant=quadrant,quad_label=quad_label,quad_color=quad_color,momentum=mom)
+
+
 def get_symbol_sector(symbol):
     """Get sector for a symbol — from cache, then DB, then yfinance."""
     if symbol in _sector_mem: return _sector_mem[symbol]
@@ -304,40 +345,8 @@ def get_sector_performance(timeframe: str = "daily"):
             # The EXTENDED bucket must be reserved for RSIDiff90 >= +20 only;
             # older builds incorrectly used it as a catch-all for any 5-day-up sector
             # whose RSIDiff90 was below +10.
-            x_pos = chg_5d >= 0
-            is_overbought = rsi_diff_for_logic >= 20
-            is_oversold = rsi_diff_for_logic <= -20
-
-            # Momentum label using the same thresholds exposed in the UI.
-            if   rsi_diff_for_logic >= 20: mom = "OVERBOUGHT"
-            elif rsi_diff_for_logic <= -20: mom = "OVERSOLD"
-            elif rsi_diff_for_logic >= 10: mom = "ELEVATED"
-            elif rsi_diff_for_logic <= -10: mom = "DEPRESSED"
-            else: mom = "NEUTRAL"
-
-            if x_pos:
-                if is_overbought:
-                    quadrant = 3
-                    quad_label = "EXTENDED/TOPPING" if macd_sig == "BEARISH" else "EXTENDED"
-                    quad_color = "#f97316" if macd_sig == "BEARISH" else "#f59e0b"
-                else:
-                    quadrant = 1
-                    if rsi_diff_for_logic >= 10:
-                        quad_label = "BULLISH/ELEVATED"
-                    elif rsi_diff_for_logic >= 0:
-                        quad_label = "BULLISH"
-                    else:
-                        quad_label = "ADVANCING/WEAK RSI"
-                    quad_color = "#22c55e"
-            else:
-                if rsi_diff_for_logic >= 0:
-                    quadrant = 2
-                    quad_label = "RECOVERING"
-                    quad_color = "#4ade80"
-                else:
-                    quadrant = 4
-                    quad_label = "BEARISH" if (is_oversold or macd_sig == "BEARISH") else "BEARISH/WEAK"
-                    quad_color = "#ef4444" if (is_oversold or macd_sig == "BEARISH") else "#f87171"
+            classification = classify_rotation(chg_5d, rsi_diff_for_logic, macd_sig)
+            quadrant, quad_label, quad_color, mom = (classification[k] for k in ("quadrant","quad_label","quad_color","momentum"))
 
             return _json_safe({
                 "sector": sector, "etf": etf,
@@ -450,3 +459,4 @@ def _attach_sector_leaders(results, tf):
         for k,r in by_sector.items():
             r["quadrant_symbols"]=[x["symbol"] for x in sorted(groups[k],key=lambda x:x["relative"],reverse=r["quadrant"]!=4)[:5]]
     finally:con.close()
+

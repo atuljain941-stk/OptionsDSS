@@ -116,8 +116,9 @@ def _price_rows(con, symbol, end_date):
 
 def _latest_price_snapshot(symbol, target_date, con):
     rows = _price_rows(con, symbol, target_date)
-    latest = rows[0] if rows else {}
-    prior = rows[1] if len(rows) > 1 else {}
+    completed = [r for r in rows if str(r.get("date") or "")[:10] < target_date]
+    latest = dict(completed[0]) if completed else {}
+    prior = dict(completed[0]) if completed else {}
     # For today's plan, use the existing live spot service when available.
     if target_date == _new_york_today().isoformat():
         try:
@@ -127,7 +128,7 @@ def _latest_price_snapshot(symbol, target_date, con):
                 latest["close"] = live.get("price")
                 latest["spot_source"] = live.get("source") or "live snapshot"
                 latest["spot_time"] = live.get("timestamp")
-                if _num(live.get("prev_close")) is not None:
+                if not prior and _num(live.get("prev_close")) is not None:
                     prior["close"] = live.get("prev_close")
         except Exception:
             pass
@@ -141,11 +142,12 @@ def _price_levels(rows, target_date):
             "overnight_high": None, "overnight_low": None,
             "prior_week_high": None, "prior_week_low": None,
         }
-    prior = rows[1] if len(rows) > 1 else {}
+    completed = [r for r in rows if str(r.get("date") or "")[:10] < target_date]
+    prior = max(completed,key=lambda r:str(r.get("date")),default={})
     prior_day = str(prior.get("date") or "")[:10]
     week_start = None
     try:
-        week_start = date.fromisoformat(target_date) - timedelta(days=7)
+        week_start = date.fromisoformat(target_date) - timedelta(days=date.fromisoformat(target_date).weekday()+7)
     except Exception:
         pass
     week_rows = []
@@ -153,13 +155,14 @@ def _price_levels(rows, target_date):
         for row in rows:
             try:
                 d = date.fromisoformat(str(row.get("date") or "")[:10])
-                if week_start <= d < date.fromisoformat(target_date):
+                if week_start <= d < week_start + timedelta(days=7):
                     week_rows.append(row)
             except Exception:
                 continue
     def value(row, key):
         return _num(row.get(key)) if key in row else None
     return {
+        "prior_session_date": prior_day or None,
         "prior_day_high": value(prior, "high"),
         "prior_day_low": value(prior, "low"),
         "prior_day_close": _num(prior.get("close")),
@@ -204,7 +207,8 @@ def _option_snapshot(con, symbol, expiry, target_date):
         if stamp and stamp["stamp"]:
             fetch_clause = " AND fetch_ts=?"
             params.append(stamp["stamp"])
-    select = ["type", "strike", "oi", "price", "volume"]
+    select = ["type", "strike", "oi", "price", "volume", "date"]
+    if "fetch_ts" in cols: select.append("fetch_ts")
     for col in ("bid", "ask", "iv", "delta", "gamma", "underlying"):
         if col in cols:
             select.append(col)
@@ -313,8 +317,24 @@ def _instrument_context(con, symbol, target_date):
     prev_close = _num(prior.get("close"))
     expiry = _option_expiry(con, symbol, target_date)
     rows = _option_snapshot(con, symbol, expiry, target_date)
-    spot = _spot_from_snapshot(rows, spot)
+    # Option underlying fields may be stale: never overwrite a usable price reference.
+    if spot is None: spot = _spot_from_snapshot(rows, None)
     levels = _price_levels(price_rows, target_date)
+    expected_prior=date.fromisoformat(target_date)-timedelta(days=1)
+    while not _is_us_trading_day(expected_prior):expected_prior-=timedelta(days=1)
+    levels["prior_session_stale"]=levels.get("prior_session_date")!=expected_prior.isoformat()
+
+    if _table_exists(con,"technical_snapshot"):
+        try:
+            technical=con.execute("SELECT date,ema13,ema50 FROM technical_snapshot WHERE symbol=? AND timeframe='1d' AND date=?",(symbol,levels.get("prior_session_date"))).fetchone()
+            if technical:
+                levels["ema13"]=_num(technical["ema13"]);levels["ema50"]=_num(technical["ema50"])
+        except sqlite3.Error:pass
+    for side,key in (("put","put_support"),("call","call_resistance")):
+        side_rows=[r for r in rows if str(r.get("type","")).lower().startswith(side[0]) and (_num(r.get("oi")) or 0)>0]
+        maximum=max([_num(r.get("oi")) for r in side_rows],default=0)
+        near=[r for r in side_rows if spot and _num(r.get("strike")) and abs(float(r["strike"])/spot-1)<=.05 and (float(r["strike"])<spot if side=="put" else float(r["strike"])>spot) and float(r["oi"])>=max(500,.1*maximum)]
+        levels[key]=_largest_oi(near,side)
     straddle = _atm_straddle(rows, spot)
     move_pct = (straddle / spot * 100.0) if straddle is not None and spot else None
     gex_today = _gex_snapshot(rows, spot, expiry, target_date) if expiry else {"flip": None, "net": None}
@@ -366,7 +386,10 @@ def _instrument_context(con, symbol, target_date):
         "gex_prior": prior_gex.get("net"),
         "skew_25d": _skew_25d(rows),
         "volatility": vix,
-        "source_note": "Stored tables only; missing fields are not provided.",
+        "option_snapshot_time": (rows[0].get("fetch_ts") or rows[0].get("date")) if rows else None,
+        "spot_source": latest.get("spot_source") or "prior completed close",
+        "spot_time": latest.get("spot_time") or latest.get("date"),
+        "source_note": "Reference and option quote timestamps may differ; straddle bands are indicative, not a forecast.",
     }
 
 
@@ -572,33 +595,8 @@ def _write_csv_log(payload):
 
 
 def _telegram_summary(payload):
-    """One actionable conditional line per index; full analysis stays saved."""
-    lines = [f"Daily trading plan | {payload['date']}"]
-    for x in payload.get("instruments") or []:
-        p=x.get("positioning_assessment") or {}
-        l=x.get("levels") or {}
-        bias=str(p.get("bias") or "unknown").lower()
-        label={"bullish":"Bullish (provisional)","bearish":"Bearish (provisional)"}.get(bias,"Unconfirmed")
-        def level(k):
-            v=_num(l.get(k))
-            return _fmt(v) if v is not None and v>0 else "N/A"
-        move=_num(x.get("implied_move_pct"))
-        lo=_num(x.get("lower_band")); hi=_num(x.get("upper_band"))
-        expected=f"±{_fmt(move)}% ({_fmt(lo)}–{_fmt(hi)})" if move is not None and lo is not None and hi is not None else "N/A"
-        trigger=level("prior_day_high" if bias=="bullish" else "prior_day_low")
-        spot=_num(x.get("spot")); prior=_num(x.get("prior_close"))
-        pdlo=_num(l.get("prior_day_low")); pdhi=_num(l.get("prior_day_high"))
-        inconsistent=prior is not None and pdlo is not None and pdhi is not None and not pdlo<=prior<=pdhi
-        if inconsistent:
-            action="WAIT: inconsistent prior levels"
-        elif bias=="bullish" and trigger!="N/A":
-            action=f"Bull put spread only above {trigger} + positive live flow"
-        elif bias=="bearish" and trigger!="N/A":
-            action=f"Bear call spread only below {trigger} + negative live flow"
-        else:
-            action="WAIT for price/flow confirmation"
-        lines.append(f"{x.get('ticker')} | {label} | EM {expected} | OI walls P{level('largest_put_oi_strike')}/C{level('largest_call_oi_strike')} | Flip {level('gex_flip')} | {action}")
-    return "\n".join(lines)
+    from ..services.premarket_action_plan import telegram
+    return telegram(payload)
 
 
 def _telegram(markdown):
@@ -637,6 +635,8 @@ def _normalise_payload(body):
 
 
 def _save_payload(payload):
+    from ..services.premarket_action_plan import build
+    for item in payload.get("instruments") or []:item["action_plan"]=build(item)
     markdown = _plan_markdown(payload)
     now = datetime.now().isoformat(timespec="seconds")
     PLAN_DIR.mkdir(parents=True, exist_ok=True)
@@ -867,3 +867,4 @@ def positional_api():
 def positional_watchlists():
     from ..services.positional_ui import watchlists
     return jsonify(watchlists())
+

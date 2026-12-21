@@ -58,9 +58,10 @@ def snapshot():
             except Exception as exc:
                 errors[name]=type(exc).__name__
                 return []
-        lists=query("watchlists","SELECT id,name FROM watchlists ORDER BY name")
+        lists=query("watchlists","SELECT id,name,is_default FROM watchlists ORDER BY name")
         wid=request.args.get("watchlist",type=int)
-        if wid is None and lists: wid=lists[0]["id"]
+        default_id=next((w["id"] for w in lists if w["is_default"]), lists[0]["id"] if lists else None)
+        if wid not in {w["id"] for w in lists}: wid=default_id
         members=query("members","SELECT symbol FROM watchlist_symbols WHERE watchlist_id=? ORDER BY symbol",(wid,))
         symbols=[r["symbol"] for r in members][:500]
         def price(sym):
@@ -91,6 +92,30 @@ def snapshot():
             elif now<0 and sec["d5"]<0: sec["rotation"]="Bearish leadership"
             else: sec["rotation"]="Mixed"
         sectors.sort(key=lambda x:x["relative5"] if x["relative5"] is not None else -999,reverse=True)
+        from ..services.sector_service import classify_rotation
+        # Shared sector-page classification, using only saved, date-matched inputs.
+        for sec in sectors:
+            indicator=query("sector indicators", "SELECT date,rsidiff90,rsidiff90_trusted,macd_hist FROM technical_snapshot WHERE symbol=? AND timeframe='1d' AND date<? ORDER BY date DESC LIMIT 1",(sec["symbol"],today.isoformat()))
+            t=indicator[0] if indicator else {}
+            diff=t.get("rsidiff90") if t.get("rsidiff90_trusted") and str(t.get("date",""))[:10]==sec["as_of"] else None
+            sec.update(classify_rotation(sec["d5"],diff,"BEARISH" if (t.get("macd_hist") or 0)<0 else "BULLISH"))
+            sec["rsi_diff"]=diff
+            sec["leaders"]=[]
+        # Rank positive outperformers against their own ETF on identical six closes.
+        # The selected watchlist is the universe; never fetch a provider on page load.
+        sector_members=query("rotation membership", "SELECT DISTINCT w.symbol,s.sector FROM watchlist_symbols w JOIN sector_cache s ON s.symbol=w.symbol WHERE w.watchlist_id=?",(wid,))
+        aliases={"Financial Services":"Financials","Consumer Cyclical":"Consumer Discretionary","Consumer Defensive":"Consumer Staples","Basic Materials":"Materials","Health care":"Healthcare","Real estate":"Real Estate","Discretionary":"Consumer Discretionary","Staples":"Consumer Staples","Communication":"Communication Services"}
+        sector_names={"XLK":"Technology","XLF":"Financials","XLV":"Healthcare","XLY":"Consumer Discretionary","XLP":"Consumer Staples","XLE":"Energy","XLI":"Industrials","XLB":"Materials","XLRE":"Real Estate","XLU":"Utilities","XLC":"Communication Services"}
+        by_name={sector_names[x["symbol"]]:x for x in sectors}
+        for member in sector_members:
+            sec=by_name.get(aliases.get(member["sector"],member["sector"]))
+            if sec is None or member["symbol"] in SECTORS or sec["d5"] is None: continue
+            stock=price(member["symbol"])
+            if len(stock["sessions"])<6 or stock["sessions"][:6]!=sec["sessions"][:6] or stock["d5"] is None: continue
+            relative=round(stock["d5"]-sec["d5"],2)
+            if stock["d5"]>0 and relative>0:
+                sec["leaders"].append(dict(symbol=member["symbol"],return5=stock["d5"],relative5=relative,as_of=stock["as_of"]))
+        for sec in sectors: sec["leaders"]=sorted(sec["leaders"],key=lambda x:(-x["relative5"],x["symbol"]))[:3]
         planrows=query("plan","SELECT plan_date,payload_json,updated_at FROM premarket_plans WHERE plan_date=?",(today.isoformat(),))
         plan=None
         if planrows:
@@ -99,7 +124,7 @@ def snapshot():
         earnings=[]; focus=[]; saved=[]
         if symbols:
             ph=",".join("?" for _ in symbols)
-            earnings=query("earnings","""SELECT e.symbol,next_earn_date,last_earn_date,last_surprise_pct,earn_reaction_pct,fetch_date FROM earnings_calendar e JOIN watchlist_symbols w ON w.symbol=e.symbol WHERE w.watchlist_id=? AND (next_earn_date BETWEEN ? AND ? OR last_earn_date BETWEEN ? AND ?) ORDER BY next_earn_date""",(wid,today.isoformat(),(today+timedelta(days=7)).isoformat(),(today-timedelta(days=3)).isoformat(),today.isoformat()))
+            earnings=query("earnings","""SELECT e.symbol,next_earn_date,last_earn_date,last_surprise_pct,earn_reaction_pct,fetch_date FROM earnings_calendar e JOIN watchlist_symbols w ON w.symbol=e.symbol WHERE w.watchlist_id=? AND (next_earn_date BETWEEN ? AND ? OR last_earn_date BETWEEN ? AND ?) ORDER BY next_earn_date""",(wid,today.isoformat(),(today+timedelta(days=7)).isoformat(),(today-timedelta(days=7)).isoformat(),today.isoformat()))
             tech=query("technical",f"""SELECT t.symbol,t.date,t.close,t.ema13,t.ema50,t.rsidiff90,t.rsidiff90_trusted,t.macd_hist FROM technical_snapshot t WHERE t.symbol IN ({ph}) AND t.timeframe='1d' AND t.date=(SELECT MAX(z.date) FROM technical_snapshot z WHERE z.symbol=t.symbol AND z.timeframe=t.timeframe AND z.date<?)""",(*symbols,today.isoformat()))
             mapping={"Technology":"XLK","Financial Services":"XLF","Healthcare":"XLV","Consumer Cyclical":"XLY","Consumer Defensive":"XLP","Energy":"XLE","Industrials":"XLI","Basic Materials":"XLB","Real Estate":"XLRE","Utilities":"XLU","Communication Services":"XLC"}
             mapping.update({name:etf for etf,name in SECTORS.items()})
@@ -162,7 +187,16 @@ def snapshot():
                             if item["score"] is not None and prior.get("score") is not None and prior.get("version")==item.get("version"):
                                 item["delta"]=item["score"]-prior["score"]
                     except (ValueError,TypeError,KeyError): errors["earnings quality"]="Invalid saved payload"
-    return jsonify(price_basis="completed_session_close",price_basis_label="Completed session closes; not live quotes",previous_session=previous_session,previous_earnings=previous_earnings,date=today.isoformat(),generated_at=datetime.now(ET).isoformat(),watchlists=lists,watchlist=wid,member_count=len(members),truncated=len(members)>500,markets=markets,sectors=sectors,plan=plan,earnings=earnings,focus=focus[:15],saved=saved,errors=errors)
+        past_earnings=[]; upcoming_earnings=[]
+        start=(today-timedelta(days=7)).isoformat(); end=(today+timedelta(days=7)).isoformat()
+        for event in earnings:
+            last=str(event.get("last_earn_date") or "")[:10]
+            upcoming=str(event.get("next_earn_date") or "")[:10]
+            if start<=last<=today.isoformat(): past_earnings.append(dict(event,event_date=last))
+            if today.isoformat()<=upcoming<=end: upcoming_earnings.append(dict(event,event_date=upcoming))
+        past_earnings.sort(key=lambda x:(x["event_date"],x["symbol"]),reverse=True)
+        upcoming_earnings.sort(key=lambda x:(x["event_date"],x["symbol"]))
+    return jsonify(default_watchlist=default_id,past_earnings=past_earnings,upcoming_earnings=upcoming_earnings,earnings_window=dict(start=start,end=end),price_basis="completed_session_close",price_basis_label="Completed session closes; not live quotes",previous_session=previous_session,previous_earnings=previous_earnings,date=today.isoformat(),generated_at=datetime.now(ET).isoformat(),watchlists=lists,watchlist=wid,member_count=len(members),truncated=len(members)>500,markets=markets,sectors=sectors,plan=plan,earnings=earnings,focus=focus[:15],saved=saved,errors=errors)
 
 
 @bp.get("/api/oi-levels")
