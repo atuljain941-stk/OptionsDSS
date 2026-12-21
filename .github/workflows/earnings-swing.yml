@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      OIAPP_DB_PATH: ${{ runner.temp }}/optionsdss-regression.db
+      OIAPP_DB_PATH: /tmp/optionsdss-regression.db
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
