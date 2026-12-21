@@ -12609,3 +12609,17 @@ def api_trade_score():
     else:
         return jsonify({"error": "Provide 'row' or 'rows'"}), 400
 
+
+
+# Both in-app references consume this one enriched registry. Sources are parsed
+# built-in queries/result columns; this initialization performs no app IO.
+from ..services.scanner_function_help import enrich as _enrich_function_help
+_enrich_function_help(
+    FUNCTION_CATALOG,
+    [item.get("query_text", "") for item in BUILTIN_SCANNERS]
+    + [col.get("expr", "") for item in BUILTIN_SCANNERS for col in item.get("columns", [])]
+    + [col.get("expr", "") for template in DEFAULT_COLUMN_TEMPLATES for col in template.get("columns", [])]
+    + [item.get("expr", "") for item in _column_primitives_payload()],
+    _parse_query, _node_to_text,
+)
+FUNCTION_SIGNATURES = [item["signature"] for item in FUNCTION_CATALOG]

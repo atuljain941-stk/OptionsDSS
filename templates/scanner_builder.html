@@ -341,11 +341,14 @@ function functionHelpHtml(meta, active=false, paramIndex=0){
   const fmt=meta.format ? `Format: ${meta.format}` : '';
   const paramHtml=params.length?`<div style="margin-top:3px">${params.map((p,i)=>`<span class="param ${active&&i===Math.min(paramIndex,params.length-1)?'active':''}">${i+1}. ${esc(p)}</span>`).join('')}</div>`:'';
   const current=params.length?params[Math.min(paramIndex,params.length-1)]:'value';
-  const example=(Array.isArray(meta.examples)&&meta.examples.length)?`<div class="func-help-example">Example: ${esc(meta.examples[0])}</div>`:'';
+  const example=(Array.isArray(meta.examples)?meta.examples:[]).slice(0,6).map(x=>`<div class="func-help-example">Example: ${esc(x)}</div>`).join('');
+  const details=(meta.parameters||[]).map((p,i)=>`<div class="func-param-detail"><b>${i+1}. ${esc(p.name)}</b>: ${esc(p.description||'')}</div>`).join('');
+  const fields=(meta.fields||[]).map(f=>`<div><code>${esc(f.name)}</code> (${esc(f.return_type)}): ${esc(f.description)}</div>`).join('');
+  const aliases=(meta.aliases||[]).length?`<div class="dim">Aliases: ${meta.aliases.map(esc).join(', ')}</div>`:'';
   return `<b>${esc(meta.name)}</b> ${typeBadge(meta)} <span class="dim">${esc(meta.signature||'')}</span>`+
     `<div class="return-meta"><span class="return-pill">returns: ${esc(ret)}</span>${unit?`<span class="return-pill">unit: ${esc(unit)}</span>`:''}${fmt?`<span class="return-pill">${esc(fmt)}</span>`:''}</div>`+
     `<div style="margin-top:4px">${esc(metaHelpText(meta)||'Primitive')}</div>`+
-    `${active?`<div class="warn" style="margin-top:4px">Current parameter: ${esc(current)}</div>`:''}${paramHtml}${example}`;
+    `${active?`<div class="warn" style="margin-top:4px">Current parameter: ${esc(current)}</div>`:''}${paramHtml}${details}${aliases}${example}${meta.example_note?`<div class="dim">${esc(meta.example_note)}</div>`:''}${fields?`<details><summary>Return fields</summary>${fields}</details>`:''}`;
 }
 function currentQueryText(){return document.getElementById('queryText');}
 // Query placeholders -- write {expiry} (or any {paramName}) anywhere in a
@@ -448,7 +451,7 @@ function setRespTime(serverMs, totalMs, cache){
   el.innerHTML = `<span class="resp-chip ${cls}" title="Server execution time vs. total round trip (includes network)">⏱ ${Math.round(serverMs)}ms server · ${Math.round(totalMs)}ms total${cacheTxt}</span>`;
 }
 function scannerSnippet(x){const raw=(x.query_text||'').trim(); return raw || `scan(${x.name})`;}
-function functionSnippet(x){const sig=String(x.signature||x.name||'').trim(); return sig || `${x.name || ''}()`;}
+function functionSnippet(x){const sample=Array.isArray(x.examples)&&x.examples[0]; if(sample) return String(sample); const sig=String(x.signature||x.name||'').trim(); return sig || `${x.name || ''}()`;}
 function getSelectedWatchlistId(){const v=document.getElementById('watchlistSel').value; return v ? Number(v) : null;}
 function defaultColumns(){
   return normalizeColumns(BUILTIN_DEFAULT_COLUMNS);
@@ -650,6 +653,10 @@ function allFunctionEntries(){
     value_range:x.value_range||'',
     format:x.format||'',
     help:x.help||x.description||'',
+    parameters:x.parameters||[],
+    fields:x.fields||[],
+    aliases:x.aliases||[],
+    example_note:x.example_note||'',
     examples:x.examples||[]
   })).filter(x=>{const k=String(x.name||'').toLowerCase(); if(!k||seen.has(k)) return false; seen.add(k); return true;});
 }
@@ -1095,3 +1102,4 @@ init().then(bindResultsCsvButtons).catch(e=>{console.error(e); setStatus(e.messa
   <script src="/static/panel_tools.js"></script>
 </body>
 </html>
+

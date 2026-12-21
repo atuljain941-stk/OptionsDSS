@@ -45,12 +45,12 @@
 <div class="shell">
   <div class="hero">
     <h1>📖 Scanner Primitives Guide</h1>
-    <p>Live reference generated directly from Scanner Builder's own primitive registry (the same list powering its autocomplete) — not a separate hand-maintained copy, so it can't go stale the way a written-once guide does. Every name/signature/description below is exactly what the interpreter actually accepts. Where a primitive appears in one of the app's real built-in scanner queries, that usage is shown as a genuine, working example — not an invented one.</p>
+    <p>Live reference generated directly from Scanner Builder's own primitive registry (the same list powering its autocomplete) — not a separate hand-maintained copy, so it can't go stale the way a written-once guide does. The registry includes shared examples, parameter explanations, aliases and return-field types. Examples come from curated function documentation and the app's built-in scanner queries and result columns. A signature without an example remains a template: supply its required arguments before running it.</p>
   </div>
 
   <div class="card">
     <div class="toolbar">
-      <input type="text" id="search-input" placeholder="Search by name, signature, or description..." style="width:340px" oninput="renderPrimitives()"/>
+      <input type="text" id="search-input" placeholder="Search name, alias, parameter, field or example..." style="width:340px" oninput="renderPrimitives()"/>
       <span class="muted" style="font-size:12px" id="count-label"></span>
       <button onclick="expandAll(true)" style="font-size:11px;padding:5px 10px;border-radius:6px;background:rgba(255,255,255,.06);border:1px solid var(--border,var(--border2));color:var(--muted,var(--muted2));cursor:pointer">Expand all categories</button>
       <button onclick="expandAll(false)" style="font-size:11px;padding:5px 10px;border-radius:6px;background:rgba(255,255,255,.06);border:1px solid var(--border,var(--border2));color:var(--muted,var(--muted2));cursor:pointer">Collapse all</button>
@@ -65,11 +65,10 @@
 let allPrimitives = [];
 let builtinScanners = [];
 
-// No category field exists on the primitive registry itself -- this is
-// a client-side organizational aid based on keyword-matching each
-// primitive's own name, not a claim of official categories. Anything
-// that doesn't match lands in "Other" rather than being force-fit.
+// Prefer shared catalog categories; use name-based grouping for older entries.
+function esc(value) { return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])); }
 const CATEGORY_RULES = [
+  { label: "Price Action / Ordered CISD and Flags", keywords: ["cisd", "flag"] },
   { label: "Options Walls & OI", keywords: ["wall", "oichange", "oi", "pcr", "openinterest", "gex", "gamma"] },
   { label: "Technical Indicators", keywords: ["rsi", "ema", "sma", "macd", "atr", "adx", "bollinger", "stoch"] },
   { label: "Crosses, Lookback & Time", keywords: ["cross", "lookback", "shift", "priorday", "between", "changepct"] },
@@ -78,7 +77,7 @@ const CATEGORY_RULES = [
   { label: "Relative Strength / Sector", keywords: ["relativestrength", "rsrank", "sectorrs", "sector", "leadership", "beta"] },
   { label: "Fundamentals", keywords: ["pe(", "profitmargin", "revenuegrowth", "earningsgrowth", "analyst", "marketcap", "dividend"] },
   { label: "Weekly / Flow Composite", keywords: ["flow", "weekly"] },
-  { label: "Price Action / Candles", keywords: ["candle", "engulf", "doji", "hammer", "pattern", "gap"] },
+  { label: "Price Action / Candles", keywords: ["candle", "engulf", "doji", "hammer", "pattern", "gap", "handle", "swing", "neckline"] },
   { label: "Earnings", keywords: ["earnings", "earn"] },
 ];
 
@@ -164,47 +163,55 @@ function parseParameters(signature) {
 function renderPrimitives() {
   const q = document.getElementById('search-input').value.trim().toLowerCase();
   const filtered = q
-    ? allPrimitives.filter(p => p.name.toLowerCase().includes(q) || p.signature.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q))
+    ? allPrimitives.filter(p => [p.name,p.signature,p.description,p.help,...(p.aliases||[]),...(p.examples||[]),...(p.parameters||[]).map(x=>x.name+' '+x.description),...(p.fields||[]).map(x=>x.name+' '+x.description)].join(' ').toLowerCase().includes(q))
     : allPrimitives;
 
   document.getElementById('count-label').textContent = `${filtered.length} of ${allPrimitives.length} primitives`;
 
   const byCategory = {};
   filtered.forEach(p => {
-    const cat = categorize(p.name);
+    const cat = p.category || categorize(p.name);
     (byCategory[cat] = byCategory[cat] || []).push(p);
   });
-  const orderedCats = [...CATEGORY_RULES.map(r => r.label), "Other"].filter(c => byCategory[c] && byCategory[c].length);
+  const orderedCats = [...new Set([...CATEGORY_RULES.map(r => r.label), ...Object.keys(byCategory), "Other"])].filter(c => byCategory[c] && byCategory[c].length);
 
   const html = orderedCats.map(cat => {
     const items = byCategory[cat].sort((a, b) => a.name.localeCompare(b.name));
     const bodyId = 'cat-' + cat.replace(/[^a-zA-Z0-9]/g, '-');
     const rows = items.map(p => {
-      const examples = findExamples(p.name);
+      const registryExamples = Array.isArray(p.examples) ? p.examples : [];
+      const examples = [...new Set([...registryExamples,...findExamples(p.name).map(x=>x.query_text)])];
       const exHtml = examples.length ? `
         <div class="prim-examples">
-          <div class="prim-example-label">Used in ${examples.length} real built-in scanner${examples.length > 1 ? 's' : ''}</div>
-          ${examples.slice(0, 3).map(ex => `<div class="prim-example-item">${ex.query_text} <span class="prim-example-name">— "${ex.name}"</span></div>`).join("")}
-        </div>` : '';
-      const params = parseParameters(p.signature);
+          <div class="prim-example-label">Examples — queries and result-column expressions</div>
+          ${examples.slice(0,6).map(ex => `<div class="prim-example-item">${esc(ex)}</div>`).join("")}
+        </div>` : '<div class="muted">Usage template above; supply required arguments before running.</div>';
+      const params = (p.parameters && p.parameters.length) ? p.parameters : parseParameters(p.signature);
+      const fieldsHtml=(p.fields||[]).length?`<details><summary>Return-field reference</summary>${p.fields.map(f=>`<div class="prim-param-row"><code>${esc(f.name)}</code> <span>${esc(f.return_type)} — ${esc(f.description)}</span></div>`).join('')}</details>`:'';
+      const aliasesHtml=(p.aliases||[]).length?`<div class="prim-desc">Aliases: ${p.aliases.map(esc).join(', ')}</div>`:'';
       const paramsHtml = params.length ? `
         <div class="prim-params">
           ${params.map(pr => `<div class="prim-param-row">
-            <span class="prim-param-name">${pr.name}</span>
+            <span class="prim-param-name">${esc(pr.name)}</span>
             <span class="prim-param-badge ${pr.optional ? 'optional' : 'required'}">${pr.optional ? 'optional' : 'required'}</span>
-            ${pr.default !== null ? `<span class="prim-param-default">default: ${pr.default}</span>` : ''}
+            ${pr.default !== null && pr.default !== undefined ? `<span class="prim-param-default">default: ${esc(pr.default)}</span>` : ''}
+            ${pr.description ? `<span>${esc(pr.description)}</span>` : ''}
           </div>`).join("")}
         </div>` : '';
       return `<div class="prim-row">
-        <div class="prim-name">${p.name}</div>
-        <div class="prim-sig">${p.signature}</div>
-        <div class="prim-desc">${p.description || ''}</div>
+        <div class="prim-name">${esc(p.name)}</div>
+        <div class="prim-sig">${esc(p.signature)}</div>
+        <div class="prim-desc">${esc(p.help || p.description || '')}</div>
+        <div class="prim-desc">Returns: ${esc(p.return_type||'number')}${p.unit?' · '+esc(p.unit):''}</div>
         ${paramsHtml}
+        ${aliasesHtml}
         ${exHtml}
+        ${p.example_note?`<div class="prim-desc">${esc(p.example_note)}</div>`:''}
+        ${fieldsHtml}
       </div>`;
     }).join("");
     return `<div class="cat-section">
-      <div class="cat-header" onclick="toggleCat('${bodyId}')">${cat} <span class="cat-count">(${items.length})</span></div>
+      <div class="cat-header" onclick="toggleCat('${bodyId}')">${esc(cat)} <span class="cat-count">(${items.length})</span></div>
       <div id="${bodyId}" class="cat-body${q ? '' : ' hidden'}">${rows}</div>
     </div>`;
   }).join("");
@@ -218,12 +225,13 @@ async function loadCatalog() {
   try {
     const resp = await fetch('/scanner-builder/api/function_catalog');
     const d = await resp.json();
+    if(!resp.ok) throw new Error('Catalog request failed ('+resp.status+')');
     allPrimitives = d.function_meta || [];
     builtinScanners = d.builtin_scanners || [];
     status.remove();
     renderPrimitives();
   } catch (e) {
-    status.innerHTML = `<span class="status-err">Failed to load live catalog: ${e.message}</span>`;
+    status.innerHTML = `<span class="status-err">Failed to load live catalog: ${esc(e.message)}</span>`;
   }
 }
 
@@ -231,3 +239,4 @@ loadCatalog();
 </script>
 </body>
 </html>
+
