@@ -46,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/plotly.js':kind='application/javascript';body=PLOTLY.read_text()
   else:status=404;body=dict(error='No fixture for '+path)
   if not isinstance(body,str):body=json.dumps(body)
-  self.send_response(status);self.send_header('Content-Type',kind);self.end_headers();self.wfile.write(body.encode())
+  self.send_response(status);self.send_header('Content-Type',kind+'; charset=utf-8');self.end_headers();self.wfile.write(body.encode())
 
 def run(out):
  global PLOTLY
@@ -70,6 +70,10 @@ def run(out):
       assert metrics['sectorHeight']>height*.45,(name,metrics)
       assert metrics['footerBottom']<=height+1,(name,metrics)
      assert page.locator('.researchDock a').count()==9
+     if width>1150:
+      bottom=page.locator('.sectorPanel').bounding_box()['y']+page.locator('.sectorPanel').bounding_box()['height']
+      for quadrant in page.locator('.quadrant h3').all():assert quadrant.bounding_box()['y']<bottom
+     assert 'Â·' not in page.locator('main').inner_text()
     page.locator('[data-popup="etfDetail"]').click();assert page.locator('#etfDetail').evaluate('(d)=>d.open');page.locator('#etfDetail button').first.click()
    page.set_viewport_size(dict(width=1920,height=1080));page.goto(url+'/gex/');page.locator('#flow-tab').click()
    page.wait_for_function("document.querySelector('#df-all-plot-SPY')?._fullLayout?.annotations?.length===4")
@@ -80,7 +84,7 @@ def run(out):
     results.append(dict(name=name,**metrics));assert metrics['docWidth']<=width,(name,metrics)
     for plot in metrics['plots']:
      assert len(plot['annotations'])==4,plot
-     assert all('% of ' in a['text'] for a in plot['annotations']),plot
+     assert all('% of ' in a['text'] and 'Â·' not in a['text'] for a in plot['annotations']),plot
      assert plot['width']>=280,plot
    page.set_viewport_size(dict(width=1366,height=768));page.select_option('#df-symbol','SPY');page.wait_for_function("document.querySelector('#df-chart')?._fullLayout?.annotations?.length===4");page.screenshot(path=str(out/'gex-single.png'),full_page=True)
    page.uncheck('#df-show-gex');page.wait_for_function("document.querySelector('#df-chart')._fullLayout.annotations.length===0")
