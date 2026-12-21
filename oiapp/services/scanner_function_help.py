@@ -572,3 +572,21 @@ def enrich(catalog, sources, parse, render):
         entry.setdefault('aliases', [])
         entry['aliases']=sorted(set(entry['aliases']+SPELLING_ALIASES.get(entry['name'].lower(),[])))
         entry.setdefault('help',entry.get('description',''))
+        # A filter example such as SlopePct(...) > 2 must insert only its
+        # function call into a numeric result column, not the boolean filter.
+        def matching_call(node):
+            if hasattr(node,'args') and hasattr(node,'name'):
+                if node.name.lower()==entry['name'].lower(): return node
+                for arg in node.args:
+                    match=matching_call(arg)
+                    if match is not None: return match
+            elif hasattr(node,'left') and hasattr(node,'right'):
+                return matching_call(node.left) or matching_call(node.right)
+            elif hasattr(node,'expr'): return matching_call(node.expr)
+            return None
+        for example in entry['examples']:
+            root=parse(example)
+            call=matching_call(root)
+            if call is not None:
+                entry['insert_text']=example if call is root else render(call)
+                break

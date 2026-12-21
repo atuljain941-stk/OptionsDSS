@@ -50,8 +50,10 @@ Both help views display multiple examples and parameter explanations. The
 guide also shows return types, field references and aliases, and can search
 their contents. It now uses metadata examples before supplementary built-in
 scanner matches, so functions used only in result columns are covered.
-Column-expression insertion uses a real example instead of inserting the
-display signature containing optional brackets/default assignments. Ordinary
+Column-expression insertion uses the function call extracted from a real
+example instead of a display signature containing optional brackets/default
+assignments. Numeric calls stay numeric even when the example is a boolean
+comparison such as SlopePct(...) > 2. Ordinary
 autocomplete still opens a function call for interactive parameter entry.
 
 Examples requiring a user watchlist identify the watchlist name as replaceable.

@@ -32,6 +32,9 @@ class HelpTests(unittest.TestCase):
             with self.subTest(function=entry['name']):
                 self.assertTrue(entry.get('help'));self.assertTrue(entry.get('examples'))
                 for example in entry['examples']:check_calls(self.sb._parse_query(example))
+                call=self.sb._parse_query(entry['insert_text'])
+                self.assertIsInstance(call,self.sb.FuncCallNode)
+                self.assertEqual(call.name.lower(),entry['name'].lower())
         self.assertEqual(self.sb.FUNCTION_SIGNATURES,[m['signature'] for m in self.sb.FUNCTION_CATALOG])
 
     def test_existing_builtin_queries_and_result_columns_are_documented(self):

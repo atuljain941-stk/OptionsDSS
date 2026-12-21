@@ -451,7 +451,7 @@ function setRespTime(serverMs, totalMs, cache){
   el.innerHTML = `<span class="resp-chip ${cls}" title="Server execution time vs. total round trip (includes network)">⏱ ${Math.round(serverMs)}ms server · ${Math.round(totalMs)}ms total${cacheTxt}</span>`;
 }
 function scannerSnippet(x){const raw=(x.query_text||'').trim(); return raw || `scan(${x.name})`;}
-function functionSnippet(x){const sample=Array.isArray(x.examples)&&x.examples[0]; if(sample) return String(sample); const sig=String(x.signature||x.name||'').trim(); return sig || `${x.name || ''}()`;}
+function functionSnippet(x){if(x.insert_text) return String(x.insert_text); const sample=Array.isArray(x.examples)&&x.examples[0]; if(sample) return String(sample); const sig=String(x.signature||x.name||'').trim(); return sig || `${x.name || ''}()`;}
 function getSelectedWatchlistId(){const v=document.getElementById('watchlistSel').value; return v ? Number(v) : null;}
 function defaultColumns(){
   return normalizeColumns(BUILTIN_DEFAULT_COLUMNS);
@@ -657,6 +657,7 @@ function allFunctionEntries(){
     fields:x.fields||[],
     aliases:x.aliases||[],
     example_note:x.example_note||'',
+    insert_text:x.insert_text||'',
     examples:x.examples||[]
   })).filter(x=>{const k=String(x.name||'').toLowerCase(); if(!k||seen.has(k)) return false; seen.add(k); return true;});
 }
