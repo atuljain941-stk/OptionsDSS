@@ -8,6 +8,8 @@ SPY Daily & Weekly Strategy Engine
 import sqlite3, math, json, os, time
 from pathlib import Path
 from datetime import date, timedelta, datetime
+from ..services.market_clock import market_today, market_now, parse_market_stamp
+from ..services.gex_engine import compute as _shared_gex_compute, atm_iv as _observed_atm_iv, iv_percent as _observed_iv_pct
 from flask import Blueprint, jsonify, request, current_app
 import yfinance as yf
 try:
@@ -49,7 +51,7 @@ def _conn():
     return c
 
 def _today():
-    return date.today().strftime("%Y-%m-%d")
+    return market_today().strftime("%Y-%m-%d")
 
 
 def _finite_number(value, default=None):
@@ -61,35 +63,11 @@ def _finite_number(value, default=None):
 
 
 def _row_iv_pct(row, fallback_iv):
-    """Return a normalized contract IV in percent, or a defensible fallback."""
-    value = _finite_number((row or {}).get("iv"))
-    if value is not None and value > 0:
-        return value * 100.0 if value <= 3.0 else value
-    return _finite_number(fallback_iv, 15.0) or 15.0
+    return _observed_iv_pct(row or {}) or _finite_number(fallback_iv)
 
 
-def _chain_atm_iv(rows, spot, fallback_iv=15.0):
-    """OI-weighted IV around the nearest listed strike, normalized to percent."""
-    spot = _finite_number(spot)
-    if spot is None:
-        return _finite_number(fallback_iv, 15.0) or 15.0
-    strikes = sorted({_finite_number((row or {}).get("strike")) for row in (rows or [])
-                      if _finite_number((row or {}).get("strike")) is not None})
-    if not strikes:
-        return _finite_number(fallback_iv, 15.0) or 15.0
-    atm = min(strikes, key=lambda strike: abs(strike - spot))
-    weighted, weight = 0.0, 0
-    for row in rows or []:
-        if _finite_number(row.get("strike")) != atm:
-            continue
-        iv = _finite_number(row.get("iv"))
-        if iv is None or iv <= 0:
-            continue
-        iv = iv * 100.0 if iv <= 3.0 else iv
-        oi = max(1, int(_finite_number(row.get("oi"), 0) or 0))
-        weighted += iv * oi
-        weight += oi
-    return round(weighted / weight, 4) if weight else (_finite_number(fallback_iv, 15.0) or 15.0)
+def _chain_atm_iv(rows, spot, fallback_iv=None):
+    return _observed_atm_iv(rows or [], spot, fallback_iv)
 
 
 def _live_chain_rows(symbol, expiry):
@@ -104,10 +82,11 @@ def _live_chain_rows(symbol, expiry):
                     continue
                 rows.append({
                     "type": kind, "strike": strike,
-                    "oi": int(_finite_number(option.get("openInterest"), 0) or 0),
-                    "volume": int(_finite_number(option.get("volume"), 0) or 0),
+                    "oi": _finite_number(option.get("openInterest")),
+                    "volume": _finite_number(option.get("volume")),
                     "iv": _finite_number(option.get("impliedVolatility")),
-                    "gamma": None,
+                    "gamma": None, "expiration":expiry,
+                    "multiplier": _finite_number(option.get("contract_multiplier"),100),
                 })
         return rows, None if rows else "Live chain returned no listed strikes."
     except Exception as exc:
@@ -124,47 +103,20 @@ def _option_side(value):
 
 
 def _latest_expiry_snapshot_rows(symbol, expiry):
-    """Read one exact saved option snapshot; never sum OI across same-day fetches."""
+    from ..services.option_observations import latest_rows
+    from ..services.market_clock import parse_market_stamp
     if not expiry:
         return [], None
     con = _conn()
     try:
-        stamp_row = con.execute(
-            "SELECT MAX(fetch_ts) AS stamp FROM options "
-            "WHERE symbol=? AND expiration=? AND fetch_ts IS NOT NULL",
-            (str(symbol or "").upper(), str(expiry)[:10]),
-        ).fetchone()
-        stamp = (stamp_row["stamp"] if stamp_row else None)
-        if not stamp:
-            return [], None
-        raw_rows = con.execute("""
-            SELECT type, strike,
-                   MAX(oi) AS oi,
-                   MAX(volume) AS volume,
-                   MAX(iv) AS iv,
-                   MAX(gamma) AS gamma,
-                   MAX(underlying) AS underlying
-            FROM options_capture_latest
-            WHERE symbol=? AND expiration=? AND fetch_ts=? AND oi>0
-            GROUP BY type, strike
-        """, (str(symbol or "").upper(), str(expiry)[:10], stamp)).fetchall()
+        rows = latest_rows(con, symbol, expiry)
+        stamps = [r.get('fetch_ts') for r in rows if r.get('fetch_ts')]
+        stamp = max(stamps, key=parse_market_stamp) if stamps else None
+        return rows, stamp
     except sqlite3.OperationalError:
         return [], None
     finally:
         con.close()
-
-    rows = []
-    for raw in raw_rows:
-        row = dict(raw)
-        side = _option_side(row.get("type"))
-        strike = _finite_number(row.get("strike"))
-        if not side or strike is None:
-            continue
-        row["type"] = side
-        row["strike"] = strike
-        row["oi"] = int(_finite_number(row.get("oi"), 0) or 0)
-        rows.append(row)
-    return rows, stamp
 
 
 # A page-to-page comparison must not recompute a nominally live option chain from
@@ -218,18 +170,39 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
             live = live_by_contract.get((row["type"], _finite_number(row.get("strike"))), {})
             if live:
                 row["volume"] = live.get("volume", row.get("volume"))
-                # Keep stored IV/gamma for the GEX calculation.  A live feed
-                # can still be used for volume-flow commentary, but it must
-                # not silently change the structural gamma snapshot.
+                # Current IV revalues saved OI; saved provider gamma is not
+                # portable to today's spot/time. Keep both fields for audit.
+                row["saved_iv"] = row.get("iv")
+                if _observed_iv_pct(live):
+                    row["iv"] = live.get("iv")
                 row["live_iv"] = live.get("iv")
             rows.append(row)
         source = "saved OI + live volume" if live_rows else "saved option snapshot"
     else:
         rows = [dict(row) for row in live_rows]
         source = "live option-chain fallback"
+    # OI change enriches the same canonical rows for every plan/overview wall.
+    try:
+        changes = {(r['type'],float(r['strike'])):r for r in _oi_rows(symbol,expiry)}
+        for row in rows:
+            previous = changes.get((row.get('type'),float(row['strike'])),{})
+            for name in ('oi_change','oi_change_pct','prev_oi','prev_date'):
+                if name in previous:
+                    row[name] = previous[name]
+    except (sqlite3.Error,KeyError,TypeError,ValueError):
+        pass
     calls_oi = sum(int(_finite_number(row.get("oi"), 0) or 0) for row in rows if str(row.get("type") or "").lower().startswith("c"))
     puts_oi = sum(int(_finite_number(row.get("oi"), 0) or 0) for row in rows if str(row.get("type") or "").lower().startswith("p"))
-    iv_atm = _chain_atm_iv(rows, spot, fallback_iv)
+    observed_iv_atm = _chain_atm_iv(rows, spot)
+    iv_atm = observed_iv_atm or fallback_iv
+    snapshot_dates = sorted({str(r.get('date')) for r in saved_rows if r.get('date')})
+    data_warnings = []
+    if observed_iv_atm is None:
+        data_warnings.append('No observed option IV; realized-volatility proxy only')
+    if not spot_snapshot or spot_snapshot.get('stale'):
+        data_warnings.append('Current spot freshness is not verified')
+    if saved_rows and not live_rows:
+        data_warnings.append('Current option IV/volume unavailable; using saved observations')
     min_side_oi = min(calls_oi, puts_oi)
     max_side_oi = max(calls_oi, puts_oi)
     oi_balance_pct = round(min_side_oi / max(max_side_oi, 1) * 100.0, 2)
@@ -239,7 +212,12 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
     }
     # A snapshot missing one side cannot support a trustworthy net-GEX regime.
     gex_quality = "OK" if side_counts["calls"] >= 10 and side_counts["puts"] >= 10 and oi_balance_pct >= 5.0 else "UNBALANCED_SNAPSHOT"
+    if data_warnings:
+        gex_quality = 'STALE_OR_UNVERIFIED_INPUT'
     signature = {
+        "snapshot_dates": snapshot_dates, "warnings": data_warnings,
+        "coverage": "Observed provider/saved strike window; full-chain coverage is not verified",
+        "iv_source": 'observed_contract_iv' if observed_iv_atm is not None else 'realized_volatility_proxy',
         "symbol": symbol, "expiry": expiry, "source": source,
         "fetch_ts": snapshot_stamp, "contracts": len(rows),
         "call_oi": calls_oi, "put_oi": puts_oi,
@@ -248,12 +226,16 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
         "spot": round(spot, 4) if spot is not None else None,
         "iv_atm": round(iv_atm, 4),
     }
+    valuation_at = market_now().isoformat(timespec='microseconds')
+    for row in rows:
+        row['_valuation_at'] = valuation_at
+    signature['valuation_at'] = valuation_at
     out = {
         "rows": rows, "source": source, "live_error": live_error,
         "live_available": bool(live_rows),
         "spot": spot, "spot_snapshot": spot_snapshot, "iv_atm": iv_atm,
         "signature": signature, "fetched_epoch": now,
-        "fetched_at": datetime.now().isoformat(timespec="seconds"),
+        "fetched_at": market_now().isoformat(timespec="seconds"),
         "cache_age_seconds": 0.0, "cached": False,
     }
     _GEX_INPUT_CACHE[key] = out
@@ -413,7 +395,7 @@ def _expiry_dte(expiry, today=None):
     """
     try:
         d = date.fromisoformat(str(expiry)[:10])
-        base = today or date.today()
+        base = today or market_today()
         return max(0, (d - base).days)
     except Exception:
         return 0
@@ -426,7 +408,7 @@ def _pick_exp(expirations, min_dte=0, max_dte=999, fallback_index=0):
     endpoints.  It intentionally uses calendar DTE to match the rest of this
     module and avoid relying on yfinance/business-day availability.
     """
-    today = date.today()
+    today = market_today()
     candidates = []
     for e in expirations or []:
         try:
@@ -500,8 +482,10 @@ def _compute_ta(symbol):
         rets90=[math.log(C[i]/C[i-1]) for i in range(n-89,n+1) if C[i-1]>0 and math.isfinite(C[i]) and C[i]>0] if n>=90 else rets30
         rv30=math.sqrt(sum(x**2 for x in rets30)/len(rets30)*252)*100 if rets30 else 20
         rv90=math.sqrt(sum(x**2 for x in rets90)/len(rets90)*252)*100 if rets90 else rv30
-        _ivr_raw = (rv30/rv90)*50 if rv90 else None
-        ivr=min(100,max(0,round(_ivr_raw))) if _ivr_raw is not None and math.isfinite(_ivr_raw) else 40
+        from ..services.iv_context import option_iv_context
+        observed_iv = option_iv_context(symbol)
+        ivr = _finite_number(observed_iv.get('iv_rank'))
+        rv_ratio = round(rv30/rv90*50,1) if rv90 else None
         price = _last_finite(C, None)
         prev = _last_finite(C[:-1], price) if len(C) > 1 else price
         if price is None or prev is None:
@@ -513,6 +497,9 @@ def _compute_ta(symbol):
             "ema20":round(ema20[n],2),"ema50":round(ema50[n],2),
             "atr":round(atr,2),"bb_pct":round(bbp,1),"bb_upper":round(bbu,2),"bb_lower":round(bbl,2),
             "trend":trend,"momentum":mom,"iv_rank":ivr,"iv_est":round(rv30,1),
+            "iv_rank_source": observed_iv.get('iv_rank_source') if ivr is not None else 'unavailable',
+            "realized_volatility_pct":round(rv30,1), "realized_volatility_ratio":rv_ratio,
+            "iv_est_source":"realized_volatility_proxy",
             "high52":round(max(H),2) if H else None,"low52":round(min(L),2) if L else None,
         }
     except Exception as e:
@@ -912,6 +899,8 @@ def _build_strats(sym, expiry, ta, walls, dte_label):
     Credit approximated from IV and DTE (Black-Scholes proxy).
     """
     import math
+    if ta.get('iv_rank') is None:
+        return []  # Unknown IV rank cannot justify a buy/sell-premium preference.
     spot=ta["price"]; mom=ta["momentum"]; trend=ta["trend"]
     ivr=ta["iv_rank"]; diff=ta["rsi_ema_diff"]; atr=ta["atr"]
     interval=walls["interval"] if walls["interval"] > 0 else 1
@@ -921,7 +910,7 @@ def _build_strats(sym, expiry, ta, walls, dte_label):
     # DTE from label
     try:
         from datetime import date, datetime
-        dte = (datetime.strptime(expiry,"%Y-%m-%d").date() - date.today()).days
+        dte = (datetime.strptime(expiry,"%Y-%m-%d").date() - market_today()).days
     except: dte = 14
 
     def option_price_approx(S,K,T_days,iv,is_call=True):
@@ -1382,7 +1371,7 @@ def _tf_profile(symbol, timeframe="1d", change_mult=2.0, vol_mult=1.2):
 
 
 def _friday_expiry(exps, selected=None):
-    today = date.today()
+    today = market_today()
     if selected:
         try:
             d = date.fromisoformat(selected)
@@ -1600,7 +1589,9 @@ def _weekly_plan_composite(sym, spot, expiry, dte, profiles, walls, iv_rank, exp
     tech_score = round(50 + directional / 2.0, 1)
     wall_score = round((put_score + call_score) / 2.0 if put_score and call_score else max(put_score, call_score), 1)
     intraday_score = round((h4.get("score", 50) * 0.60) + (h2.get("score", 50) * 0.40), 1)
-    iv_score = 75 if 35 <= iv_rank <= 65 else 70 if iv_rank > 65 else 55 if iv_rank >= 20 else 45
+    iv_available = _finite_number(iv_rank) is not None
+    iv_rank = float(iv_rank) if iv_available else 50.  # Neutral score only, not an observed rank.
+    iv_score = (75 if 35 <= iv_rank <= 65 else 70 if iv_rank > 65 else 55 if iv_rank >= 20 else 45) if iv_available else 0
     if (vix or {}).get("regime") == "HIGH_VOL":
         iv_score = max(35, iv_score - 12)
     squeeze_score = 82 if range_premium_ok else 78 if squeeze else 66 if kc_inside_bb else 50
@@ -1800,8 +1791,8 @@ def api_weekly():
     from ..services.iv_context import option_iv_context
     iv_ctx = option_iv_context(sym)
     observed_rank = iv_ctx.get("iv_rank")
-    if observed_rank is not None:
-        iv_rank = observed_rank
+    historical_volatility_percentile = iv_rank
+    iv_rank = observed_rank if observed_rank is not None else 50.  # Internal neutral arithmetic only.
     dprof = profiles.get("1d") or {}
     ta = {
         "symbol": sym,
@@ -1813,8 +1804,9 @@ def api_weekly():
         "rsi_ema_diff": rsi_ema_diff,
         "macd_hist": macd_h,
         "iv_atm": iv_atm,
-        "iv_rank": iv_rank,
-        "iv_rank_source": iv_ctx.get("iv_rank_source") if observed_rank is not None else "historical_volatility_proxy",
+        "iv_rank": observed_rank,
+        "historical_volatility_percentile": historical_volatility_percentile,
+        "iv_rank_source": iv_ctx.get("iv_rank_source") if observed_rank is not None else "unavailable",
         "iv_percentile": iv_ctx.get("iv_percentile"),
         "iv_history_points": iv_ctx.get("iv_history_points", 0),
         "atr": max(0.01, abs(spot) * 0.01),
@@ -1830,11 +1822,11 @@ def api_weekly():
         try: exps = list(yf.Ticker(sym).options[:8])
         except: pass
     if not exps:
-        d = dt_date.today()
+        d = market_today()
         while d.weekday() != 4: d += dt_td(1)
         exps = [(d+dt_td(7*i)).isoformat() for i in range(4)]
 
-    today = dt_date.today()
+    today = market_today()
     exp, dte = _friday_expiry(exps, sel_expiry if sel_expiry else None)
     if not exp:
         d = today
@@ -1858,7 +1850,7 @@ def api_weekly():
         except: pass
 
     # Walls. Include per-strike GEX so wall significance can blend OI + OI change + proximity + GEX.
-    sigma_1d_for_walls = round(spot * (iv_atm/100.0) * math.sqrt(1/252.0), 2) if spot and iv_atm else None
+    sigma_1d_for_walls = round(spot * (iv_atm/100.0) * math.sqrt(1/365.0), 2) if spot and iv_atm else None
     weekly_oi_change_filter = _oi_change_filter_context(sym, oi_rows, expiry=exp, source="weekly_plan_target_expiry", min_change_pct=oi_sig_pct)
     gex_info = _compute_gex(oi_rows, spot, _equity_days_remaining(exp), iv_atm) if oi_rows else {}
     if oi_rows and spot > 0:
@@ -2064,7 +2056,7 @@ def api_weekly():
     rs_profile = _weekly_relative_strength_profile(sym, "SPY")
     earn_profile = _weekly_earnings_profile(sym)
     vix_ctx = _vix_context()
-    plan_score = _weekly_plan_composite(sym, spot, exp, dte, profiles, walls, iv_rank, expected_move, pcr, vix=vix_ctx, bias_override=bias_override)
+    plan_score = _weekly_plan_composite(sym, spot, exp, dte, profiles, walls, observed_rank, expected_move, pcr, vix=vix_ctx, bias_override=bias_override)
 
     weekly_overlays = {
         "liquidity": liquidity,
@@ -2294,16 +2286,21 @@ def api_weekly():
     except Exception:
         pass
 
+    if observed_rank is None:
+        strats = []
+        plan_score['approaches'] = []
+        plan_score['data_warning'] = 'Observed option-IV rank unavailable; premium strategy ranking withheld.'
     payload = {
         "symbol":sym,"expiry":exp,"dte":dte,"expiry_list":exps[:8],
-        "spot":round(spot,2),"date":dt_date.today().isoformat(),
+        "spot":round(spot,2),"date":market_today().isoformat(),
         "plan_name":"Weekly Plan",
+        "confidence_kind":"heuristic_score_not_calibrated_probability",
         "plan_use":"Run Monday around 10:00 ET to plan Friday SPY/QQQ structures",
         "bias":bias,"score":score,"confidence":confidence,"factors":factors,
         "pcr":pcr,"max_pain":round(max_pain,2),"walls":walls,
         "gex":gex_info,
         "futures_bias":futures_bias,"futures_note":futures_note,"futures_oi_chg":futures_oi_chg,
-        "iv_atm":round(iv_atm,2),"iv_rank":iv_rank,"option_chain":chain_ctx,"vix":vix_ctx,
+        "iv_atm":round(iv_atm,2),"iv_rank":observed_rank,"iv_rank_source":ta["iv_rank_source"],"historical_volatility_percentile":historical_volatility_percentile,"option_chain":chain_ctx,"vix":vix_ctx,
         "rsi":round(rsi14_val,1),"rsi_ema_diff":round(rsi_ema_diff,1),
         "macd_hist":round(macd_h,4),"adx":(profiles.get("1d") or {}).get("adx",20),
         "ema13":(profiles.get("1d") or {}).get("ema13"),"ema20":round(ema20,2),"ema50":round(ema50,2),"ema200":round(ema200,2),
@@ -2358,127 +2355,15 @@ from ..services.option_models import gex_gamma as _bs_gamma, calendar_price as _
 
 
 def _gex_at_price(rows, price, T_days, iv_atm):
-    """Signed net dealer gamma exposure at a hypothetical underlying price."""
-    total = 0.0
-    for r in rows:
-        K = float(r["strike"])
-        strike_iv = _row_iv_pct(r, iv_atm)
-        gamma = _bs_gamma(price, K, T_days, strike_iv)
-        oi = int(r["oi"] or 0)
-        gex = gamma * oi * 100 * price * price * 0.01
-        total += gex if r["type"] == "call" else -gex
-    return total
+    from ..services.gex_engine import prepare, at_price
+    asof = parse_market_stamp(rows[0]['_valuation_at']) if rows and rows[0].get('_valuation_at') else None
+    prepared, _, _ = prepare(rows, T_days, asof=asof, fallback_iv=iv_atm)
+    return at_price(prepared,price)
 
 
 def _compute_gex(rows, spot, T_days, iv_atm):
-    spot = _finite_number(spot)
-    iv_atm = _finite_number(iv_atm, 15.0) or 15.0
-    T_days = max(0., float(_finite_number(T_days, 0) or 0))
-    if spot is None or spot <= 0:
-        return {"gex_by_strike": {}, "gross_gex": 0.0, "total_gex": 0.0, "gex_ratio": 0.0, "gamma_flip": None, "pin_strike": None, "max_pain": None, "support": None, "resistance": None, "interval": 1.0, "top_put_walls": [], "top_call_walls": []}
-    """
-    Compute per-strike GEX and aggregate.
-    GEX = gamma × OI × 100 × spot² × 0.01  (in $ per 1% move)
-    Dealers: short calls (+GEX), long puts (-GEX)
-    Positive aggregate GEX = mean reversion; Negative = trend amplification.
-    """
-    gex_by_strike = {}
-    gross_gex = 0.0
-    call_gex = 0.0
-    put_gex = 0.0
-
-    for r in rows:
-        K = float(r["strike"])
-        # Use contract IV when the chain supplies it; only fall back to the
-        # ATM/skew proxy for saved rows that have no IV field.
-        strike_iv = _row_iv_pct(r, iv_atm)
-
-        stored_gamma = _finite_number(r.get("gamma"))
-        # Prefer the provider's saved per-contract Greek when present.  The
-        # BS estimate is a transparent fallback for chains without gamma.
-        gamma = stored_gamma if stored_gamma is not None and 0 < stored_gamma < 1 else _bs_gamma(spot, K, T_days, strike_iv)
-        oi = int(r["oi"] or 0)
-        gex = gamma * oi * 100 * spot * spot * 0.01  # $ per 1% move
-
-        if K not in gex_by_strike:
-            gex_by_strike[K] = 0.0
-
-        signed_gex = gex if r["type"] == "call" else -gex
-        gex_by_strike[K] += signed_gex
-        if r["type"] == "call":
-            call_gex += gex
-        else:
-            put_gex += gex
-        gross_gex += abs(signed_gex)
-
-    total_gex = sum(gex_by_strike.values())
-    gex_ratio = (total_gex / gross_gex) if gross_gex else 0.0
-    # Concentration is intentionally distinct from the call-vs-put imbalance.
-    # It answers "how much of gross GEX is localized at the three largest
-    # signed strike buckets?", which is useful for pin/wall quality and does
-    # not masquerade as a probability of a regime.
-    top_three_abs_gex = sum(sorted((abs(value) for value in gex_by_strike.values()), reverse=True)[:3])
-    top_three_concentration_pct = (top_three_abs_gex / gross_gex * 100.0) if gross_gex else 0.0
-
-    # Gamma flip: underlying price where total signed GEX changes sign.
-    # We solve this on a price grid and linearly interpolate the first zero crossing.
-    flip_price = None
-    grid = [spot * (0.90 + i * 0.005) for i in range(41)]  # 90% to 110% spot in 0.5% steps
-    prev_p = None
-    prev_g = None
-    for p in grid:
-        g = _gex_at_price(rows, p, T_days, iv_atm)
-        if prev_g is not None and ((prev_g <= 0 <= g) or (prev_g >= 0 >= g)):
-            if g == prev_g:
-                flip_price = round(p, 2)
-            else:
-                frac = abs(prev_g) / (abs(prev_g) + abs(g))
-                flip_price = round(prev_p + (p - prev_p) * frac, 2)
-            break
-        prev_p, prev_g = p, g
-
-    # Pin strike: highest absolute GEX (where market makers have most exposure)
-    pin_strike = max(gex_by_strike, key=lambda k: abs(gex_by_strike[k])) if gex_by_strike else round(spot)
-
-    # Max pain (expiration strike minimizing aggregate payout)
-    strikes = sorted(gex_by_strike.keys())
-    max_pain = None
-    if strikes:
-        payout_by_strike = {}
-        call_rows = [r for r in rows if r["type"] == "call"]
-        put_rows = [r for r in rows if r["type"] == "put"]
-        for settle in strikes:
-            payout = 0.0
-            for r in call_rows:
-                k = float(r["strike"])
-                payout += int(r["oi"] or 0) * max(0.0, settle - k)
-            for r in put_rows:
-                k = float(r["strike"])
-                payout += int(r["oi"] or 0) * max(0.0, k - settle)
-            payout_by_strike[settle] = payout
-        max_pain = min(payout_by_strike, key=lambda k: payout_by_strike[k])
-
-    return {
-        "total_gex": round(total_gex, 2),
-        "gross_gex": round(gross_gex, 2),
-        "gex_ratio": round(gex_ratio, 4),
-        "gex_per_strike": {str(k): round(v, 2) for k, v in sorted(gex_by_strike.items())},
-        "gamma_flip": flip_price,
-        "pin_strike": pin_strike,
-        "max_pain": round(max_pain, 2) if max_pain is not None else None,
-        "regime": "NEGATIVE_GAMMA" if total_gex < 0 else "POSITIVE_GAMMA",
-        # This is a call-versus-put imbalance, not a probability or confidence.
-        "net_gex_share_pct": round(abs(gex_ratio) * 100, 1),
-        "call_gex": round(call_gex, 2),
-        "put_gex": round(put_gex, 2),
-        "top_three_concentration_pct": round(top_three_concentration_pct, 1),
-        # Existing UI field: display concentration, not an overstated
-        # "regime strength".  The directional score below still uses net share.
-        "regime_strength": round(top_three_concentration_pct, 1),
-        "regime_strength_label": "Top-3 strike GEX concentration",
-        "call_gex_share_pct": round(call_gex / gross_gex * 100.0, 1) if gross_gex else 0.0,
-        "put_gex_share_pct": round(put_gex / gross_gex * 100.0, 1) if gross_gex else 0.0,
-    }
+    asof = parse_market_stamp(rows[0]['_valuation_at']) if rows and rows[0].get('_valuation_at') else None
+    return _shared_gex_compute(rows, spot, T_days, iv_atm, asof=asof)
 
 
 def _compute_skew_rr(rows, spot, T_days, iv_atm):
@@ -2712,8 +2597,13 @@ def _build_trade_plan(spot, gex_info, walls, ta, score, sigma_1d):
     Mirrors TradeHive structure.
     """
     gamma_flip = _finite_number(gex_info.get("gamma_flip"))
-    if gamma_flip is None:
-        gamma_flip = round(spot * 1.005, 2)
+    if gamma_flip is None or gex_info.get('model_quality','OK') != 'OK':
+        known = {'SPOT':spot,'GAMMA FLIP':gamma_flip,'BALANCE / PIN':gex_info.get('pin_strike'),
+                 'MAX PAIN':gex_info.get('max_pain'),'PUT WALL':walls.get('support'),'CALL WALL':walls.get('resistance')}
+        return {'primary':{},'counter':{},'levels':[{'label':k,'price':v,'note':'Observed-input model level'} for k,v in known.items() if v is not None],
+                'key':{'gamma_flip':gamma_flip,'pin':gex_info.get('pin_strike'),'balance':gex_info.get('pin_strike'),
+                       'max_pain':gex_info.get('max_pain'),'put_wall':walls.get('support'),'call_wall':walls.get('resistance')},
+                'note':'No identifiable gamma flip or incomplete model inputs; flip-dependent scenarios unavailable.'}
     pin        = _finite_number(gex_info.get("pin_strike")) or round(spot, 2)
     max_pain   = _finite_number(gex_info.get("max_pain")) or pin
     put_wall   = _finite_number(walls.get("support")) or round(spot * 0.985, 2)
@@ -3207,7 +3097,7 @@ def compute_gex_reliability(sym: str, spot: float, gex_total: float,
     import sqlite3 as _sq
     from pathlib import Path as _P
 
-    today     = _dt.date.today()
+    today     = market_today()
     tomorrow  = today + _dt.timedelta(days=1)
     dow       = today.weekday()   # 0=Mon, 4=Fri
     dow_names = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
@@ -3434,7 +3324,7 @@ def _build_tomorrow_prep(sym: str, spot: float, gex_info: dict, walls: dict,
     import math as _m
     from datetime import date as _d, timedelta as _td
 
-    tomorrow   = (_d.today() + _td(days=1)).isoformat()
+    tomorrow   = (market_today() + _td(days=1)).isoformat()
     flip       = gex_info.get("gamma_flip") or round(spot)
     pin        = gex_info.get("pin_strike") or round(spot)
     total_gex  = gex_info.get("total_gex", 0)
@@ -3654,7 +3544,10 @@ def build_3pm_trades(sym: str, spot: float, iv_atm: float,
     pos_gamma  = gex_info.get("total_gex", 0) >= 0
     flip       = gex_info.get("gamma_flip") or round(spot)
     pin        = gex_info.get("pin_strike") or round(spot)
-    tomorrow   = (_d.today() + _td(days=1)).isoformat()
+    future_exps=[e for e in _future_exps(sym) if e > market_today().isoformat()]
+    if not future_exps or not gex_info.get('gamma_flip') or gex_info.get('model_quality','OK') != 'OK':
+        return {'ok':False,'trades':[],'reason':'A listed future expiry, qualified model and identifiable gamma flip are required.'}
+    tomorrow = min(future_exps)
 
     def _s(w):
         if isinstance(w, dict): return float(w.get("strike", 0))
@@ -3685,7 +3578,7 @@ def build_3pm_trades(sym: str, spot: float, iv_atm: float,
         }
 
     # ── BS pricing (22.5h to expiry = 0.9375 days for 3PM entry) ────────
-    T   = 0.9375 / 365.0   # 3PM entry, tomorrow expiry
+    T   = _equity_days_remaining(tomorrow) / 365.0  # Actual exchange expiry close from valuation time
     iv  = iv_atm / 100.0
     itv = walls.get("interval", 1.0) or 1.0
     width = max(itv * 2, 5.0)   # spread width ~ 2 strikes wide
@@ -3956,7 +3849,7 @@ def _save_daily_plan_snapshot(payload, label='snapshot'):
                 str(payload.get('symbol') or 'SPY').upper(),
                 payload.get('expiry'),
                 str(label or 'snapshot'),
-                datetime.now().isoformat(timespec='seconds'),
+                market_now().isoformat(timespec='microseconds'),
                 payload.get('spot'),
                 payload.get('score'),
                 payload.get('confidence'),
@@ -3965,6 +3858,13 @@ def _save_daily_plan_snapshot(payload, label='snapshot'):
                 json.dumps(_json_safe(payload_to_store), allow_nan=False),
             ),
         )
+        from ..services.signal_events import record as record_event
+        evidence=payload.get('gex_info') or payload.get('gex') or {}
+        record_event(con,'gex_plan',str(payload.get('symbol') or 'SPY').upper(),market_now().isoformat(),
+                     evidence.get('engine_version') or 'legacy',
+                     {'model':evidence.get('input_parameters'),'signature':payload.get('gex_input'),
+                      'expiry':payload.get('expiry'),'spot':payload.get('spot')},
+                     {'score':payload.get('score'),'regime':payload.get('regime'),'suggestions':payload.get('suggestions')})
         # Snapshots are retained permanently for date-filtered review and backtesting.
         con.commit()
         return True
@@ -3977,7 +3877,7 @@ def _load_daily_plan_snapshots(symbol='SPY', limit=4, snapshot_date=None):
     con = _conn()
     try:
         # Default to today for the live UI, but permit any saved date for review.
-        selected_date = str(snapshot_date or date.today().isoformat())[:10]
+        selected_date = str(snapshot_date or market_today().isoformat())[:10]
         rows = con.execute(
             """
             SELECT captured_at, label, spot, score, confidence, bias, regime, expiry, payload_json
@@ -4045,7 +3945,7 @@ def _nearest_expiry_for_dte(symbol, target_date):
             continue
         diff = abs((actual_date - target_date).days)
         if best_diff is None or diff < best_diff:
-            best, best_diff = {"expiry": e, "actual_dte": (actual_date - _d.today()).days}, diff
+            best, best_diff = {"expiry": e, "actual_dte": (actual_date - market_today()).days}, diff
     return best
 
 
@@ -4086,8 +3986,8 @@ def api_weekly_rolling():
     from ..services.macro_regime import next_trading_days
     from datetime import date as _d
     n_days = 1 if mode == "0dte" else 6
-    target_dates = next_trading_days(_d.today(), n_days)
-    max_target_dte = (target_dates[-1] - _d.today()).days
+    target_dates = next_trading_days(market_today(), n_days)
+    max_target_dte = (target_dates[-1] - market_today()).days
 
     # Macro is computed ONCE, not per-symbol -- it's the same regardless
     # of which of the three ETFs is being planned. FOMC gate uses the
@@ -4174,32 +4074,8 @@ def api_daily_plan():
         except Exception:
             pass
     if not ta:
-        try:
-            df = yf.Ticker(sym).history(period="3mo", prepost=True)
-            if df is None or df.empty:
-                return jsonify({"error": f"TA failed for {sym}"}), 400
-            closes = [v for v in (_finite_number(x) for x in df["Close"].tolist()) if v is not None]
-            if not closes:
-                return jsonify({"error": f"TA failed for {sym}"}), 400
-            spot = closes[-1]
-            prev = closes[-2] if len(closes) > 1 else spot
-            highs = [v for v in (_finite_number(x) for x in df["High"].tolist()) if v is not None]
-            lows = [v for v in (_finite_number(x) for x in df["Low"].tolist()) if v is not None]
-            ta = {
-                "price": round(spot, 2),
-                "prev_close": round(prev, 2),
-                "chg_pct": round((spot - prev) / prev * 100, 2) if prev else 0,
-                "rsi": 50.0, "ema90_rsi": 50.0, "rsi_ema_diff": 0.0,
-                "ema20": round(spot, 2), "ema50": round(spot, 2),
-                "atr": round(max(spot * 0.02, 0.01), 2),
-                "bb_pct": 50.0, "bb_upper": round(spot * 1.02, 2), "bb_lower": round(spot * 0.98, 2),
-                "trend": "UNKNOWN", "momentum": "NEUTRAL",
-                "iv_rank": 40, "iv_est": 20.0,
-                "high52": round(max(highs), 2) if highs else None,
-                "low52": round(min(lows), 2) if lows else None,
-            }
-        except Exception as e:
-            return jsonify({"error": f"TA failed for {sym}: {e}"}), 400
+        return jsonify({'error':f'Price history unavailable for {sym}; technical values are not fabricated.',
+                        'data_quality':'missing_price_history'}),422
 
     spot = _finite_number(ta.get("price"))
     if spot is None:
@@ -4259,7 +4135,7 @@ def api_daily_plan():
     T_days = _equity_days_remaining(exp)
     gex_info = _compute_gex(rows, spot, T_days, iv_atm)
     gex_info = dict(gex_info or {})
-    gex_info["gamma_flip"] = _finite_number(gex_info.get("gamma_flip")) or spot
+    gex_info["gamma_flip"] = _finite_number(gex_info.get("gamma_flip"))
     gex_info["pin_strike"] = _finite_number(gex_info.get("pin_strike")) or spot
     gex_info["max_pain"] = _finite_number(gex_info.get("max_pain")) or gex_info["pin_strike"]
 
@@ -4270,7 +4146,7 @@ def api_daily_plan():
     pcr = round(total_puts / max(1, total_calls), 3)
 
     skew_rr  = _compute_skew_rr(rows, spot, T_days, iv_atm)
-    sigma_1d = round(spot * (iv_atm/100) / _math.sqrt(252), 2) if spot and iv_atm else 0.0
+    sigma_1d = round(spot * (iv_atm/100) / _math.sqrt(365), 2) if spot and iv_atm else 0.0
 
     walls = _walls(rows, spot, gex_info=gex_info, sigma_1d=sigma_1d, oi_change_filter=oi_change_filter) if rows else {
         "support": round(spot*0.985,2), "resistance": round(spot*1.015,2),
@@ -4314,7 +4190,7 @@ def api_daily_plan():
         gex_ratio=gex_info.get("gex_ratio"), max_pain=gex_info.get("max_pain"),
         dte=dte, vix_level=(vix_ctx or {}).get("level"), gex_strength_pct=gex_info.get("net_gex_share_pct"))
     gex_input_signature = canonical_input.get("signature") or {}
-    if gex_input_signature.get("gex_quality") != "OK":
+    if gex_input_signature.get("gex_quality") != "OK" or gex_info.get("model_quality") != "OK":
         score, confidence, regime = 0, min(confidence, 30), "UNQUALIFIED GEX SNAPSHOT"
         factors.append({
             "name": "GEX data quality",
@@ -4327,7 +4203,7 @@ def api_daily_plan():
 
     # ── Trade suggestions with PoP ───────────────────────────────
     suggestions = _gex_trade_suggestions(sym, exp, dte, spot, iv_atm, score,
-                                          gex_info, walls, sigma_1d, pcr, rows)
+                                          gex_info, walls, sigma_1d, pcr, rows) if regime != 'UNQUALIFIED GEX SNAPSHOT' else []
 
     bias_label = "BEARISH" if score<0 else "BULLISH" if score>0 else "NEUTRAL"
     sub_regime = ""
@@ -4355,7 +4231,8 @@ def api_daily_plan():
     )
 
     payload = {
-        "symbol": sym, "date": date.today().isoformat(),
+        "symbol": sym, "date": market_today().isoformat(),
+        "confidence_kind":"heuristic_score_not_calibrated_probability",
         "spot": spot,
         "spot_source": (spot_snapshot or {}).get("source"),
         "spot_time": (spot_snapshot or {}).get("timestamp"),
@@ -4416,7 +4293,7 @@ def api_daily_plan():
     payload["snapshot_saved"] = snapshot_saved
     payload["snapshot_retention"] = {
         "policy": "retained_by_date",
-        "selected_date": date.today().isoformat(),
+        "selected_date": market_today().isoformat(),
     }
     payload["snapshots"] = _load_daily_plan_snapshots(sym, limit=12)
     return jsonify(_json_safe(payload))
@@ -4427,7 +4304,7 @@ def api_daily_plan():
 def api_daily_plan_snapshots():
     sym = (request.args.get("symbol") or "SPY").upper()
     limit = request.args.get("limit", 4, type=int)
-    selected_date = (request.args.get("date") or date.today().isoformat())[:10]
+    selected_date = (request.args.get("date") or market_today().isoformat())[:10]
     try:
         date.fromisoformat(selected_date)
     except ValueError:
@@ -4632,6 +4509,10 @@ def _gex_trade_suggestions(sym, exp, dte, spot, iv_atm, score, gex_info, walls, 
                 })
 
     # Sort: highest confidence first
+    for candidate in suggestions:
+        candidate['pricing_basis']='model estimate; not an executable bid/ask'
+        candidate['pop_validated']=False
+        candidate['pop_basis']='uncalibrated model scenario'
     suggestions.sort(key=lambda x: -x.get("confidence", 0))
     return suggestions
 

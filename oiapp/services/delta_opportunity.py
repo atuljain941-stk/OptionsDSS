@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime
 from .delta_flow import ET
 
-VERSION="opportunity-v3"
+VERSION="opportunity-v4-advisory-rr"
 
 
 def effectiveness(snapshot):
@@ -32,11 +32,12 @@ def decision(snapshot):
     target=levels.get("Next gamma reaction",levels.get("1R target"))
     sign=1 if direction=="bullish" else -1
     rr=(target-entry)*sign/abs(entry-stop) if None not in (entry,stop,target) and entry!=stop and sign*(entry-stop)>0 else None
-    ready=bool(a.get("confirmed") and a.get("gex_qualified") and not snapshot.get("stale") and not snapshot.get("gap") and rr is not None and rr>=1)
+    ready=bool(a.get("confirmed") and a.get("gex_qualified") and not snapshot.get("stale") and not snapshot.get("gap") and not snapshot.get("corrections") and snapshot.get("status")=="collecting")
     status="Ready" if ready else "Watch" if direction else "No trade"
     return {"status":status,"setup":a.get("status","Waiting for data"),"direction":direction,
             "entry":entry,"stop":stop,"target":target,"rr":rr,"bar":a.get("time"),
-            "reason": "Completed structure and flow aligned" if ready else "Await qualified structure, flow and at least 1R room" if direction else a.get("status","Waiting for data"),
+            "rr_advisory": 'Unavailable' if rr is None else 'Low reward/risk' if rr<1 else 'At least 1R',
+            "reason": "Completed structure and flow aligned; RR is advisory" if ready else "Await qualified structure and fresh flow" if direction else a.get("status","Waiting for data"),
             "version":VERSION,"candidates":setups,"effectiveness":{k:v for k,v in f.items() if k!="rows"} or effectiveness(snapshot),"forward":snapshot.get("forward_comparison")}
 
 
@@ -56,6 +57,11 @@ def record(path,symbol,snapshot,now=None):
             symbol TEXT, day TEXT, expiry TEXT, version TEXT, bar TEXT, setup TEXT,
             captured REAL, payload TEXT NOT NULL, outcome TEXT,
             PRIMARY KEY(symbol,day,expiry,version,bar,setup))""")
+        from .signal_events import record as record_event
+        record_event(con,'delta_opportunity',symbol,datetime.fromtimestamp(now,ET).isoformat(),VERSION,
+                     {'day':day,'expiry':expiry,'assessment':snapshot.get('assessment'),
+                      'stale':snapshot.get('stale'),'gap':snapshot.get('gap'),'corrections':snapshot.get('corrections'),
+                      'seen':snapshot.get('seen'),'classified':snapshot.get('classified')},d)
         for candidate in d["candidates"]:
             con.execute("INSERT OR IGNORE INTO delta_setup_trials VALUES(?,?,?,?,?,?,?,?,NULL)",
                         (symbol,day,expiry,VERSION,candidate["bar"],candidate["setup"],now,json.dumps(candidate,allow_nan=False)))
@@ -140,3 +146,4 @@ def comparison(path):
             g=groups.setdefault(name,{"model":name,"samples":0,"targets":0,"sum_r":0.})
             g["samples"]+=1;g["targets"]+=o["result"]=="target";g["sum_r"]+=o["close_r"]
     return [dict(g,avg_r=g["sum_r"]/g["samples"]) for g in groups.values()]
+

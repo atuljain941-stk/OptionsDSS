@@ -25,9 +25,6 @@ def start_daily():
             continue
         expiries.add(expiry)
         for symbol in ("SPY","QQQ","IWM"):
-            with flow.LOCK:
-                if sum(not t.done() for t in flow.ACTIVE.values())>=8:
-                    break
             try:
                 flow.start(symbol,10,"next",570,selection)
             except Exception as exc:
@@ -132,3 +129,4 @@ def grade(frame,day,symbol,captured):
     sign=1 if direction=="bullish" else -1
     outcomes=[{"day":d,"return_pct":sign*(p/prices[-1]-1)*100} for d,p in rows if p is not None]
     return {"status":"observed" if outcomes else "pending","outcomes":outcomes,"reference":prices[-1]}
+

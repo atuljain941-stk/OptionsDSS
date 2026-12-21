@@ -1,32 +1,18 @@
 """Daily expiry OI summaries, distinct from intraday fetch timestamp positioning."""
 from . import analytics_cache as ac
+from .market_clock import market_today
 
 def raw_daily_expiry_rows(con, symbol, expiry):
-    """
-    Latest OI snapshot for one expiration, enriched with day-over-day OI change.
+    """Latest canonical OI and observed contract IV, versus the prior saved date.
 
-    The GEX plan needs both total/current OI and fresh OI build.  The options
-    table stores snapshots by date, so we compare the latest snapshot with the
-    prior available snapshot for the same symbol/expiry/strike/type.  If the
-    prior snapshot is missing, oi_change is 0 rather than raising.
-
-    Walks back past any prior date whose full per-strike OI snapshot is
-    IDENTICAL to the latest one (not just adjacent-by-date), instead of
-    blindly diffing against whatever the second-most-recent date happens
-    to be. This ports the exact fix /api/oi_change (OI Viewer) already
-    had for the same underlying problem -- when a day's fetch doesn't
-    actually pull fresh OI (a quote-only/failed fetch that re-stores
-    yesterday's numbers under today's date), blindly comparing the two
-    most recent dates produces an all-zero diff for every strike even
-    though real data exists further back. Wall Term Structure was
-    hitting exactly this: OI Viewer's own duplicate-skip logic already
-    handled it there, this function just never had the same fix.
+    Identical consecutive OI snapshots produce zero change. The prior date is
+    disclosed; no older non-identical day is relabeled as a daily change.
     """
     if not expiry:
         return []
     dates = con.execute(
-        "SELECT DISTINCT date FROM options WHERE symbol=? AND expiration=? ORDER BY date DESC LIMIT 15",
-        (symbol, expiry),
+        "SELECT DISTINCT date FROM options_daily_latest WHERE symbol=? AND expiration=? AND date<=? ORDER BY date DESC LIMIT 2",
+        (symbol, expiry, market_today().isoformat()),
     ).fetchall()
     if not dates:
         return []
@@ -35,29 +21,17 @@ def raw_daily_expiry_rows(con, symbol, expiry):
 
     def _fetch(dt):
         return con.execute("""
-            SELECT type, strike, SUM(oi) AS oi, SUM(volume) AS vol
-            FROM options WHERE symbol=? AND expiration=? AND date=?
-            GROUP BY type, strike
+            SELECT * ,volume AS vol
+            FROM options_daily_latest WHERE symbol=? AND expiration=? AND date=?
+
         """, (symbol, expiry, dt)).fetchall()
 
-    def _signature(rows):
-        pairs = []
-        for r in rows:
-            try:
-                pairs.append((str(r["type"]).lower(), round(float(r["strike"]), 4), int(r["oi"] or 0)))
-            except Exception:
-                continue
-        return tuple(sorted(pairs))
-
     latest_rows_raw = _fetch(latest_date)
-    latest_sig = _signature(latest_rows_raw)
 
     prev_date = None
     prev_map = {}
     for candidate_date in date_list[1:]:
         candidate_rows = _fetch(candidate_date)
-        if _signature(candidate_rows) == latest_sig:
-            continue  # identical snapshot -- not a real second data point, keep walking back
         prev_date = candidate_date
         for r in candidate_rows:
             try:
@@ -67,7 +41,7 @@ def raw_daily_expiry_rows(con, symbol, expiry):
         break
 
 
-    latest_rows = [r for r in latest_rows_raw if (r["oi"] or 0) > 0]
+    latest_rows = [r for r in latest_rows_raw if r["oi"] is not None and r["oi"] >= 0]
     out = []
     for r in latest_rows:
         d = dict(r)
@@ -75,8 +49,9 @@ def raw_daily_expiry_rows(con, symbol, expiry):
             typ = str(d.get("type") or "").lower()
             strike = float(d.get("strike") or 0)
             oi_now = int(d.get("oi") or 0)
-            oi_prev = int(prev_map.get((typ, strike), 0)) if prev_map else 0
-            oi_chg = oi_now - oi_prev if prev_map else 0
+            oi_prev = prev_map.get((typ,strike))
+            oi_chg = oi_now-oi_prev if oi_prev is not None else None
+            d['comparison_quality'] = 'matched_contract' if oi_prev is not None else 'no_comparable_contract'
             d["type"] = typ
             d["strike"] = strike
             d["oi"] = oi_now
@@ -96,10 +71,11 @@ def raw_daily_expiry_rows(con, symbol, expiry):
 
 def daily_expiry_rows(con,symbol,expiry,compute=False):
     if not expiry:return []
-    hit=ac.read("daily_expiry", [symbol], expiry, con)
+    hit=ac.read("daily_expiry_v2", [symbol], expiry, con)
     if symbol in hit:return hit[symbol]
     revision=ac.source_version(con,symbol)
     rows=raw_daily_expiry_rows(con,symbol,expiry)
     if compute:
-        ac.write("daily_expiry",{symbol:rows},expiry,{symbol:revision},con)
+        ac.write("daily_expiry_v2",{symbol:rows},expiry,{symbol:revision},con)
     return rows
+

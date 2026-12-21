@@ -43,6 +43,9 @@ INTEGRATION:
 from __future__ import annotations
 
 import sqlite3
+import threading
+from .market_clock import market_today, market_now
+from .option_models import equity_days_remaining
 from datetime import datetime, time as dtime
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, Optional
@@ -59,6 +62,7 @@ MARKET_CLOSE = dtime(16, 0)
 DEFAULT_INTERVAL_SECONDS = 5 * 60
 
 _tracked_symbols: list[str] = ["QQQ", "SPY", "IWM"]
+_baseline_lock = threading.RLock()
 _baselines: Dict[str, Dict[str, Any]] = {}  # symbol -> {rows, expiry, dte0, iv_atm, captured_at}
 
 
@@ -147,6 +151,11 @@ def _log(symbol: str, spot: float, expiry: str, dte: int, gex_info: dict, baseli
             _gamma_at_strike(key.get("call_wall")), _gamma_at_strike(key.get("put_wall")),
         ),
     )
+    from .signal_events import record as record_event
+    record_event(con,'gex_trend',symbol,market_now().isoformat(),gex_info.get('engine_version') or 'unknown',
+                 {'expiry':expiry,'spot':spot,'calendar_days_remaining':dte,'baseline_ts':baseline_ts,
+                  'gex_input_hash':gex_info.get('input_hash'),'model':gex_info.get('input_parameters')},
+                 {k:v for k,v in gex_info.items() if k!='input_parameters'})
     con.commit()
     con.close()
 
@@ -205,8 +214,8 @@ def _gex_profile_by_spot(rows: list, current_spot: float, T_days: int, iv_atm: f
     for i in range(steps + 1):
         level = lo + i * step_size
         try:
-            g = _compute_gex(rows, level, T_days, iv_atm)
-            curve.append({"spot": round(level, 2), "total_gex": g.get("total_gex") or 0.0})
+            from ..scanners.spy_strategies import _gex_at_price
+            curve.append({"spot": round(level, 2), "total_gex": _gex_at_price(rows, level, T_days, iv_atm)})
         except Exception:
             continue
     if not curve:
@@ -433,9 +442,9 @@ def _compute_full_levels(symbol: str, rows: list, expiry: str, spot: float,
     )
     import math as _math
 
-    T_days = max(1, dte)
+    T_days = max(0., float(dte))
     gex_info = dict(_compute_gex(rows, spot, T_days, iv_atm) or {})
-    gex_info["gamma_flip"] = _finite_number(gex_info.get("gamma_flip")) or spot
+    gex_info["gamma_flip"] = _finite_number(gex_info.get("gamma_flip"))
     gex_info["pin_strike"] = _finite_number(gex_info.get("pin_strike")) or spot
     gex_info["max_pain"] = _finite_number(gex_info.get("max_pain")) or gex_info["pin_strike"]
 
@@ -449,7 +458,7 @@ def _compute_full_levels(symbol: str, rows: list, expiry: str, spot: float,
     pcr = round(total_puts / max(1, total_calls), 3)
 
     skew_rr = _compute_skew_rr(rows, spot, T_days, iv_atm)
-    sigma_1d = round(spot * (iv_atm / 100) / _math.sqrt(252), 2) if spot and iv_atm else 0.0
+    sigma_1d = round(spot * (iv_atm / 100) / _math.sqrt(365), 2) if spot and iv_atm else 0.0
 
     oi_change_filter = _oi_change_filter_context(symbol, rows, expiry=expiry, source="gex_trend_tracker")
     walls = dict(_walls(rows, spot, gex_info=gex_info, sigma_1d=sigma_1d, oi_change_filter=oi_change_filter) or {})
@@ -463,6 +472,8 @@ def _compute_full_levels(symbol: str, rows: list, expiry: str, spot: float,
         dte=dte, vix_level=None, gex_strength_pct=gex_info.get("regime_strength"),
     )
 
+    if gex_info.get('model_quality') != 'OK':
+        score,confidence,regime_label=0,0,'UNQUALIFIED GEX SNAPSHOT'
     plan = _build_trade_plan(spot, gex_info, walls, {}, score, sigma_1d)
 
     # Dealer/market-maker positioning by strike: _compute_gex already
@@ -531,6 +542,8 @@ def _compute_full_levels(symbol: str, rows: list, expiry: str, spot: float,
         "score": score, "confidence": confidence, "regime_label": regime_label,
         "plan": {"primary": plan.get("primary", {}), "counter": plan.get("counter", {})},
         "total_gex": gex_info.get("total_gex"),
+        "engine_version": gex_info.get('engine_version'), "input_hash":gex_info.get('input_hash'),
+        "model_quality":gex_info.get('model_quality'), "input_parameters":gex_info.get('input_parameters'),
         "skew_rr": skew_rr,
         "dealer_positioning": dealer_positioning,
         "peak_gamma_zone": peak_gamma_zone,
@@ -779,7 +792,7 @@ def capture_baseline(symbol: str) -> Optional[Dict[str, Any]]:
     AND the full start-of-day levels/plan snapshot -- this is the frozen
     "left column" that stays fixed all session, computed once here rather
     than re-derived later from live data."""
-    from ..scanners.spy_strategies import _oi_rows, _future_exps, _pick_exp, _compute_ta
+    from ..scanners.spy_strategies import _oi_rows, _future_exps, _pick_exp, _chain_atm_iv
     from .market import get_spot_snapshot
 
     exps = _future_exps(symbol)
@@ -789,19 +802,17 @@ def capture_baseline(symbol: str) -> Optional[Dict[str, Any]]:
     rows = _oi_rows(symbol, expiry)
     if not rows:
         return None
-    try:
-        ta = _compute_ta(symbol) or {}
-        iv_atm = float(ta.get("iv_atm") or 16.0)
-    except Exception:
-        iv_atm = 16.0
-
     spot_snap = get_spot_snapshot(symbol) or {}
     spot0 = float(spot_snap.get("price") or spot_snap.get("spot") or spot_snap.get("last") or 0)
+    iv_atm = _chain_atm_iv(rows, spot0)
+    if iv_atm is None or not spot0:
+        return None
+    dte = equity_days_remaining(expiry)
 
     baseline = {
         "rows": rows, "expiry": expiry, "dte0": dte, "iv_atm": iv_atm,
         "captured_at": datetime.now(tz=ET).isoformat(),
-        "spot0": spot0,
+        "spot0": spot0, "session_date": market_today().isoformat(),
     }
     if spot0:
         try:
@@ -812,13 +823,19 @@ def capture_baseline(symbol: str) -> Optional[Dict[str, Any]]:
     return baseline
 
 
-def _dte_now(expiry: str) -> int:
-    from datetime import date
-    try:
-        d = date.fromisoformat(str(expiry)[:10])
-        return max(1, (d - date.today()).days)
-    except Exception:
-        return 1
+def _dte_now(expiry: str) -> float:
+    return equity_days_remaining(expiry)
+
+
+def _session_baseline(symbol):
+    from ..scanners.spy_strategies import _future_exps, _pick_exp
+    with _baseline_lock:
+        current = _baselines.get(symbol)
+        expiry, _ = _pick_exp(_future_exps(symbol), 0, 45, 0)
+        if current and current.get('session_date') == market_today().isoformat() and current.get('expiry') == expiry:
+            return current
+        _baselines.pop(symbol,None)
+        return capture_baseline(symbol)
 
 
 def read_tick(symbol: str, log: bool = True) -> Dict[str, Any]:
@@ -830,7 +847,7 @@ def read_tick(symbol: str, log: bool = True) -> Dict[str, Any]:
     English 0DTE read combining both."""
     from .market import get_spot_snapshot
 
-    baseline = _baselines.get(symbol) or capture_baseline(symbol)
+    baseline = _session_baseline(symbol)
     if not baseline:
         return {"symbol": symbol, "error": "No option chain OI rows available yet for this symbol/expiry."}
 
@@ -876,9 +893,12 @@ def read_tick(symbol: str, log: bool = True) -> Dict[str, Any]:
     result["gex_playbook"] = _gex_profile_playbook(result["gex_profile"], spot, result["first_two_hours"], dte=dte_now)
     if log:
         try:
-            gex_info_for_log = {"total_gex": None, "gamma_flip": result["gamma_flip"],
+            gex_info_for_log = {"total_gex": current_full.get("total_gex"), "gamma_flip": result["gamma_flip"],
                                  "pin_strike": result["pin_strike"], "regime": result["regime"],
                                  "regime_strength": result["regime_strength"],
+                                 "input_parameters": current_full.get('input_parameters'),
+                                 "engine_version": current_full.get('engine_version'),
+                                 "input_hash": current_full.get('input_hash'),
                                  "key": current_full.get("key"), "dealer_positioning": current_full.get("dealer_positioning")}
             _log(symbol, spot, baseline["expiry"], dte_now, gex_info_for_log, baseline["captured_at"])
         except Exception:
@@ -1001,3 +1021,4 @@ def api_trend():
         import traceback
         traceback.print_exc()
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+

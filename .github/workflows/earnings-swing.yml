@@ -1,4 +1,4 @@
-name: OptionsDSS safety and earnings regressions
+name: OptionsDSS data quality, safety and earnings regressions
 on:
   push:
     branches: [fix/tastytrade-summary-collection]
@@ -19,5 +19,6 @@ jobs:
       - run: python -m pip install flask numpy pandas pandas_market_calendars requests httpx yfinance
       - run: python tests/earnings_swing_regression.py
       - run: python tests/security_hardening_regression.py
-      - run: python -m compileall -q oiapp/services/earnings_swing oiapp/scanners/earnings_swing.py oiapp/scanners/signal_notifier.py oiapp/services/alert_outbox.py oiapp/app_factory.py
+      - run: python tests/data_quality_regression.py
+      - run: python -m compileall -q oiapp/services oiapp/scanners oiapp/app_factory.py
       - run: node --check oiapp/static/earnings_swing.js && node --check oiapp/static/signal_notifier.js && node --check oiapp/static/broker_security.js && node --check oiapp/static/sql_inspection.js

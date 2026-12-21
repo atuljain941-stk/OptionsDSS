@@ -5,13 +5,13 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-TABLES=frozenset(('options','options_daily_latest','options_capture_latest','weekly_option_history','price_cache','market_bars',
+TABLES=frozenset(('signal_events','options','options_daily_latest','options_capture_latest','weekly_option_history','price_cache','market_bars',
     'symbols','watchlists','watchlist_symbols','futures_oi_daily','es_events','es_market_snapshots',
     'es_evaluations','es_lifecycle','es_outcomes','es_rejected_outcomes'))
 FUNCTIONS=frozenset(('abs','avg','coalesce','count','date','datetime','ifnull','instr','julianday','length',
     'like','likelihood','likely','lower','ltrim','max','min','nullif','printf','replace','round','rtrim',
     'strftime','substr','substring','sum','time','total','trim','typeof','unicode','unixepoch','upper',
-    'json_extract','json_array_length','json_valid','row_number','rank','dense_rank','lag','lead'))
+    'json_extract','json_array_length','json_valid','row_number','first_value','rank','dense_rank','lag','lead'))
 
 
 def authorize(action,arg1,arg2,database,source):

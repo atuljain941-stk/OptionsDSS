@@ -30,12 +30,13 @@ def refresh_macro():
     def work():
         try:
             from ..services.yf_session import safe_history
+            from ..db import _connect as write_connection
             for symbol in MARKETS[3:]:
                 try:
                     frame=safe_history(symbol,period="3mo",interval="1d",retries=0)
                     if frame is None or frame.empty: continue
                     rows=[(symbol,str(i)[:10],float(r["Close"])) for i,r in frame.iterrows() if math.isfinite(float(r["Close"]))]
-                    with closing(connection()) as con:
+                    with closing(write_connection()) as con:
                         con.execute("CREATE TABLE IF NOT EXISTS command_macro_prices(symbol TEXT,date TEXT,close REAL,PRIMARY KEY(symbol,date))")
                         con.executemany("INSERT OR REPLACE INTO command_macro_prices VALUES (?,?,?)",rows)
                         con.commit()
@@ -161,7 +162,7 @@ def snapshot():
                             if item["score"] is not None and prior.get("score") is not None and prior.get("version")==item.get("version"):
                                 item["delta"]=item["score"]-prior["score"]
                     except (ValueError,TypeError,KeyError): errors["earnings quality"]="Invalid saved payload"
-    return jsonify(previous_session=previous_session,previous_earnings=previous_earnings,date=today.isoformat(),generated_at=datetime.now(ET).isoformat(),watchlists=lists,watchlist=wid,member_count=len(members),truncated=len(members)>500,markets=markets,sectors=sectors,plan=plan,earnings=earnings,focus=focus[:15],saved=saved,errors=errors)
+    return jsonify(price_basis="completed_session_close",price_basis_label="Completed session closes; not live quotes",previous_session=previous_session,previous_earnings=previous_earnings,date=today.isoformat(),generated_at=datetime.now(ET).isoformat(),watchlists=lists,watchlist=wid,member_count=len(members),truncated=len(members)>500,markets=markets,sectors=sectors,plan=plan,earnings=earnings,focus=focus[:15],saved=saved,errors=errors)
 
 
 @bp.get("/api/oi-levels")
@@ -174,3 +175,4 @@ def oi_levels():
     with closing(connection()) as con:
         con.execute("BEGIN")
         return jsonify(overview(con,datetime.now(ET),int(horizon),mode))
+

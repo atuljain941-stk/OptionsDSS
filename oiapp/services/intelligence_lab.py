@@ -5,7 +5,9 @@ from datetime import datetime
 from .delta_flow import ET
 from ..config import DB_PATH
 
-VERSION="lab-v1"
+from .research_stats import metrics, paired_edge
+
+VERSION="lab-v2-session-evidence"
 def dataset(con):
     if not con.execute("SELECT 1 FROM sqlite_master WHERE name='premarket_positioning_trials'").fetchone():return []
     rows=con.execute("""SELECT day,symbol,captured,payload,outcome FROM premarket_positioning_trials
@@ -23,10 +25,6 @@ def dataset(con):
             correct=bool(o["direction_correct"]),move=o.get("open_to_close_pct")))
     return out
 
-def metrics(rows):
-    n=len(rows)
-    return dict(n=n,days=len({r["day"] for r in rows}),accuracy=sum(r["correct"] for r in rows)/n if n else None)
-
 def evaluate(rows):
     days=sorted({r["day"] for r in rows})
     policies={"baseline":lambda r:True,"weekly alignment":lambda r:r["aligned"],
@@ -40,9 +38,12 @@ def evaluate(rows):
         test=[r for r in rows if r["day"]==day]
         eligible=[]
         for name,f in policies.items():
-            m=metrics([r for r in train if f(r)])
-            if m["n"]>=30 and m["days"]>=15 and m["n"]>=.3*len(train):
-                eligible.append((m["accuracy"],m["n"],name))
+            candidate=[r for r in train if f(r)]
+            m=metrics(candidate)
+            edge=paired_edge(candidate,train)
+            bounds=m['session_return_interval_pct']
+            if name!='baseline' and edge['eligible'] and bounds and bounds[0]>0 and len(candidate)>=.3*len(train):
+                eligible.append((edge['interval_pct'][0],m['days'],name))
         if not eligible:continue
         name=max(eligible)[2];choices.append(dict(day=day,policy=name))
         predictions.extend(r for r in test if policies[name](r))
@@ -53,7 +54,7 @@ def evaluate(rows):
         coverage=len(predictions)/len(baseline) if baseline else None),
         failures=[r for r in rows if not r["correct"]][-30:],
         status="research only" if len(days)>=20 else "collecting evidence",
-        promotion="locked; no production changes",note="Directional accuracy on filtered forecasts, not option P/L. Same-day ETFs are correlated.")
+        promotion="locked; no production changes",note="Selection requires 30 paired sessions, positive session-return bounds and at least 0.05 percentage-point lower-bound advantage after a six-comparison adjustment. Gross underlying returns only; option P/L, costs and R expectancy remain unavailable without verified outcomes.")
 
 def run():
     with sqlite3.connect(DB_PATH,timeout=3) as con:
@@ -78,3 +79,4 @@ def report(include_rows=False):
         result["captured"]=row[0] if row else None
         if include_rows:result["research_rows"]=dataset(con)
     return result
+

@@ -573,8 +573,10 @@ def _retry_locked_write(fn, attempts=20, base_delay=0.20):
 
 def store_option_chain(symbol, expiration, opt_chain, underlying=None):
     import math
-    today = datetime.now().strftime("%Y-%m-%d")
-    fetch_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    from .services.market_clock import market_now
+    capture = market_now()
+    today = capture.date().isoformat()
+    fetch_ts = capture.isoformat(timespec="microseconds")
 
     def _finite_float(value, default=None):
         try:
@@ -618,10 +620,11 @@ def store_option_chain(symbol, expiration, opt_chain, underlying=None):
             strike = _finite_float(r.get("strike"), None)
             if strike is None or strike <= 0:
                 continue
-            oi = _finite_int(r.get("openInterest", 0), 0)
-            vol = _finite_int(r.get("volume", 0), 0)
-            if oi <= 0:
+            raw_oi = _finite_float(r.get('openInterest'))
+            if raw_oi is None or raw_oi < 0:
                 continue
+            oi = int(raw_oi)
+            vol = _finite_int(r.get("volume", 0), 0)
             bid = _finite_float(r.get("bid"), None)
             ask = _finite_float(r.get("ask"), None)
             last = _finite_float(r.get("lastPrice"), None)
@@ -636,7 +639,7 @@ def store_option_chain(symbol, expiration, opt_chain, underlying=None):
     put_rows  = _build_rows(getattr(opt_chain, "puts", None),  "put")
     all_rows  = call_rows + put_rows
 
-    if READ_ONLY_MODE:
+    if READ_ONLY_MODE or not all_rows:
         return
     with _db_write_lock:   # serialize all DB writes — no more lock errors
         con = _connect()
@@ -654,11 +657,11 @@ def store_option_chain(symbol, expiration, opt_chain, underlying=None):
                 con.executemany(
                     "INSERT OR IGNORE INTO weekly_option_history(symbol,expiration,type,strike,price,oi,volume,date,bid,ask,last,iv,underlying,fetch_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     all_rows)
-            con.execute("DELETE FROM options WHERE symbol=? AND expiration=? AND date=?",
+            con.execute("DELETE FROM options WHERE symbol=? AND expiration=? AND date=? AND data_source='tastytrade_adapter'",
                         (symbol, expiration, today))
             if all_rows:
                 con.executemany(
-                    "INSERT INTO options(symbol,expiration,type,strike,price,oi,volume,date,bid,ask,last,iv,underlying,fetch_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO options(symbol,expiration,type,strike,price,oi,volume,date,bid,ask,last,iv,underlying,fetch_ts,data_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'tastytrade_adapter')",
                     all_rows
                 )
             con.commit()

@@ -49,8 +49,8 @@ def confluence(assessment, rows, interval, state, now=None):
             stop=next((v["price"] for v in out["levels"] if v["label"]=="Invalidation"),None)
             if stop is not None and abs(spot-stop)>0:
                 out["gamma_room_r"]=abs(ahead[0]-spot)/abs(spot-stop)
-                if out["gamma_room_r"]<1 and out.get("confirmed"):
-                    out.update(confirmed=False,status=out["direction"].title()+" reversal watch — limited gamma room")
+                if out['gamma_room_r']<1:
+                    out['rr_warning']='Limited gamma room; confirmation retained and RR is advisory'
     return out
 
 
@@ -65,3 +65,4 @@ def compare_forward(prior, current):
     if previous is None or recent is None:
         return {"status":"Awaiting comparable flow"}
     return {"status":"Aligned" if previous*recent>0 else "Contradicted" if previous*recent<0 else "Neutral","prior_net":previous,"current_15m_net":recent,"prior_day":prior.get("day")}
+

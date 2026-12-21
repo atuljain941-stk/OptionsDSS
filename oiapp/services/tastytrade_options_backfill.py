@@ -38,16 +38,15 @@ tagged data_source='tastytrade', with real delta/gamma/theta/vega
 alongside the OI/price/bid/ask/iv columns yfinance already populated.
 yfinance's own fetch path (services/market.py) is untouched by this file.
 
-OI=0 GATE:
-Rows with zero open interest are dropped before the INSERT, not written
-and filtered later. Genuinely illiquid strikes with real (if tiny) OI
-still get stored; strikes with confirmed zero OI don't.
+Zero OI is retained as an observation so a closed position does not resurrect
+an earlier positive value. Missing/invalid OI is never filled with zero.
 """
 
 from __future__ import annotations
 
 import os
 import sqlite3
+import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -129,19 +128,16 @@ def enqueue_watchlist(symbols: List[str], max_dte: int = DEFAULT_MAX_DTE) -> Dic
 
 
 def _write_chain_rows(symbol: str, expiry: str, rows: List[dict], spot=None) -> int:
-    """Only positive-OI rows are written here; zero or missing OI is skipped.
-    Same DELETE-then-INSERT pattern db.py's store_option_chain already uses
-    for same-day re-fetches, so re-running a backfill for a symbol that
-    already has tastytrade data today replaces it rather than
-    duplicating rows. Called once per expiry found in a symbol's batched
-    fetch result."""
-    keep_rows = [r for r in rows if (r.get("oi") or 0) > 0]
+    """Replace this source's current daily capture using verified nonnegative OI.
+    Empty/unavailable captures leave prior observations unchanged.
+    """
+    keep_rows = [r for r in rows if isinstance(r.get("oi"),(int,float)) and math.isfinite(r["oi"]) and r["oi"] >= 0]
     if not keep_rows:
         return 0
     from .delta_flow import ET
     now = datetime.now(ET)
     today = str(now.date())
-    fetch_ts = now.replace(tzinfo=None).isoformat(timespec="seconds")
+    fetch_ts = now.isoformat(timespec="microseconds")
     con = _conn()
     try:
         from ..db import _ensure_options_enrichment_columns
@@ -365,3 +361,4 @@ def api_enqueue_symbol():
         return jsonify(enqueue_symbol(symbol, max_dte=max_dte))
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
+

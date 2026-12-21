@@ -16,6 +16,8 @@ from pathlib import Path
 from flask import Blueprint, jsonify, render_template, request
 
 from ..config import DB_PATH
+from ..services.market_clock import parse_market_stamp, session_bounds, market_now
+from ..services.option_models import equity_days_remaining, calendar_price, calendar_delta
 
 intraday_backtest_bp = Blueprint("intraday_backtest_bp", __name__, url_prefix="/intraday-backtest")
 
@@ -82,32 +84,15 @@ def _normal_cdf(value: float) -> float:
 
 
 def _option_value(spot, strike, years_left, iv, option_type):
-    """European Black-Scholes model value; modelled, not a historical quote."""
-    spot, strike = float(spot), float(strike)
-    years_left = max(float(years_left), 1.0 / (365.0 * 24.0 * 60.0))
-    iv = max(float(iv), 0.01)
-    if spot <= 0 or strike <= 0:
-        return 0.0
-    root = iv * math.sqrt(years_left)
-    d1 = (math.log(spot / strike) + 0.5 * iv * iv * years_left) / root
-    d2 = d1 - root
-    if str(option_type).lower() == "call":
-        return max(0.0, spot * _normal_cdf(d1) - strike * _normal_cdf(d2))
-    return max(0.0, strike * _normal_cdf(-d2) - spot * _normal_cdf(-d1))
+    return calendar_price(spot,strike,max(0.,float(years_left))*365,float(iv)*100,str(option_type).lower()=='call')
 
 
 def _option_delta(spot, strike, years_left, iv, option_type):
-    years_left = max(float(years_left), 1.0 / (365.0 * 24.0 * 60.0))
-    root = max(float(iv), 0.01) * math.sqrt(years_left)
-    d1 = (math.log(float(spot) / float(strike)) + 0.5 * iv * iv * years_left) / root
-    call_delta = _normal_cdf(d1)
-    return call_delta if str(option_type).lower() == "call" else call_delta - 1.0
+    return calendar_delta(spot,strike,max(0.,float(years_left))*365,float(iv)*100,str(option_type).lower()=='call')
 
 
-def _years_left(ts: datetime) -> float:
-    # Expiry-session option value decays to the 4 PM ET close.
-    end = ts.replace(hour=16, minute=0, second=0, microsecond=0)
-    return max((end - ts).total_seconds(), 60.0) / (365.0 * 24.0 * 3600.0)
+def _years_left(ts):
+    return equity_days_remaining(ts.date().isoformat(),ts)/365.
 
 
 def _bars(symbol: str, trade_date: str):
@@ -125,7 +110,7 @@ def _bars(symbol: str, trade_date: str):
     out = []
     for row in rows:
         try:
-            ts = datetime.fromisoformat(row["ts_et"])
+            ts = parse_market_stamp(row["ts_et"])+timedelta(minutes=2)  # Decision at completed-bar close
             out.append({
                 "ts": ts, "open": float(row["open"]), "high": float(row["high"]),
                 "low": float(row["low"]), "close": float(row["close"]),
@@ -153,43 +138,68 @@ def _premarket(symbol: str, trade_date: str):
         con.close()
 
 
-def _gex_context(symbol: str, trade_date: str, fallback_symbol=None):
-    """Latest saved plan for the date; falls back to SPY only when requested."""
-    symbols = [symbol]
+def _gex_contexts(symbol, trade_date, fallback_symbol=None):
+    """Time-ordered same-expiry snapshots. No future snapshot or invented IV."""
+    symbols = [symbol.upper()]
     if fallback_symbol and fallback_symbol.upper() not in symbols:
         symbols.append(fallback_symbol.upper())
+    result = []
     con = _conn()
     try:
         for candidate in symbols:
-            row = con.execute("""
-                SELECT regime, payload_json, captured_at
-                FROM gex_plan_snapshots
-                WHERE symbol=? AND substr(COALESCE(captured_at,''),1,10)=?
-                ORDER BY datetime(captured_at) DESC, id DESC LIMIT 1
-            """, (candidate, trade_date)).fetchone()
-            if not row:
-                continue
-            try:
-                payload = json.loads(row["payload_json"] or "{}")
-            except Exception:
-                payload = {}
-            regime = str(row["regime"] or
-                         (payload.get("reliability") or {}).get("gex_regime") or "").upper()
-            if not regime:
-                total = ((payload.get("gex_info") or {}).get("total_gex"))
-                regime = "POSITIVE" if total is not None and float(total) >= 0 else "NEGATIVE"
-            iv = payload.get("iv_atm") or (payload.get("gex_info") or {}).get("iv_atm") or 0.20
-            try:
-                iv = float(iv)
-                iv = iv / 100.0 if iv > 1.0 else iv
-            except (TypeError, ValueError):
-                iv = 0.20
-            return {"regime": "POSITIVE" if "POS" in regime else "NEGATIVE",
-                    "iv": min(max(iv, 0.05), 2.0), "source_symbol": candidate,
-                    "captured_at": row["captured_at"]}
+            for row in con.execute("SELECT regime,payload_json,captured_at FROM gex_plan_snapshots WHERE symbol=? AND substr(captured_at,1,10)=? ORDER BY id",(candidate,trade_date)):
+                try:
+                    payload = json.loads(row['payload_json'] or '{}')
+                    g = payload.get('gex_info') or payload.get('gex') or {}
+                    regime = str(row['regime'] or g.get('regime') or '').upper()
+                    if not ('POSITIVE' in regime or 'NEGATIVE' in regime) or 'UNQUALIFIED' in regime:
+                        continue
+                    if str(payload.get('expiry') or '')[:10] != trade_date:
+                        continue
+                    # These APIs explicitly serialize ATM IV in percent.
+                    iv = float(payload.get('iv_atm') or g.get('iv_atm') or 0)/100
+                    if not math.isfinite(iv) or iv <= 0:
+                        continue
+                    result.append(dict(regime='POSITIVE' if 'POSITIVE' in regime else 'NEGATIVE',iv=iv,
+                        source_symbol=candidate,captured_at=row['captured_at'],asof=parse_market_stamp(row['captured_at'])))
+                except (ValueError,TypeError,KeyError):
+                    continue
     finally:
         con.close()
-    return None
+    return sorted(result,key=lambda r:r['asof'])
+
+
+def _gex_context(symbol, trade_date, fallback_symbol=None, asof=None):
+    # Without an explicit as-of, only pre-open data may inform an open decision.
+    cutoff = parse_market_stamp(asof) if asof is not None else parse_market_stamp(trade_date+'T09:30:00')
+    return _context_at(_gex_contexts(symbol,trade_date,fallback_symbol),cutoff,symbol)
+
+
+def _context_at(timeline, asof, symbol):
+    eligible = [r for r in timeline if r['asof'] <= asof]
+    own = [r for r in eligible if r['source_symbol'] == symbol]
+    return (own or eligible)[-1] if eligible else None
+
+
+def _bar_iv(cfg, bar, symbol, expected_regime, current_iv):
+    timeline = cfg.get('gex_timeline')
+    if timeline is None:
+        return current_iv
+    context = _context_at(timeline,bar['ts'],symbol)
+    if context is None or expected_regime and context['regime'] != expected_regime:
+        return None
+    return context['iv']
+
+
+def _costs(trade, cfg):
+    legs = len(trade['strikes'])
+    count = cfg['contracts']
+    cost = 2*legs*count*(cfg['half_spread']*100+cfg['fee_per_leg'])
+    trade['gross_pnl'] = trade['pnl']
+    trade['transaction_cost'] = round(cost,2)
+    trade['pnl'] = round(trade['pnl']-cost,2)
+    trade['assumptions'] = 'modelled_black_scholes_with_configured_costs; not observed option fills'
+    return trade
 
 
 def _inside_condor(bar, put_short, call_short):
@@ -226,6 +236,10 @@ def _run_iron_condor(symbol, trade_date, bars, pm_high, pm_low, iv, cfg):
         if clock < _ET_OPEN or clock > _ET_CLOSE:
             continue
         if live is None:
+            entry_iv = _bar_iv(cfg,bar,symbol,'POSITIVE',iv)
+            if entry_iv is None:
+                continue
+            iv = entry_iv
             if reentries > max_reentries or not _inside_condor(bar, put_short, call_short):
                 continue
             yrs = _years_left(bar["ts"])
@@ -233,10 +247,11 @@ def _run_iron_condor(symbol, trade_date, bars, pm_high, pm_low, iv, cfg):
                       _option_value(bar["close"], call_short, yrs, iv, "call") -
                       _option_value(bar["close"], put_long, yrs, iv, "put") -
                       _option_value(bar["close"], call_long, yrs, iv, "call"))
-            if credit > 0.01:
+            if credit >= cfg.get('minimum_credit',.10)+8*cfg.get('half_spread',0)+8*cfg.get('fee_per_leg',0)/100:
                 live = {"entry": bar, "credit": credit}
             continue
 
+        iv = _bar_iv(cfg,bar,symbol,None,iv) or iv
         yrs = _years_left(bar["ts"])
         close_cost = (_option_value(bar["close"], put_short, yrs, iv, "put") +
                       _option_value(bar["close"], call_short, yrs, iv, "call") -
@@ -264,6 +279,7 @@ def _run_iron_condor(symbol, trade_date, bars, pm_high, pm_low, iv, cfg):
             live = None
     if live is not None:
         bar = bars[-1]
+        iv = _bar_iv(cfg,bar,symbol,None,iv) or iv
         yrs = _years_left(bar["ts"])
         close_cost = (_option_value(bar["close"], put_short, yrs, iv, "put") +
                       _option_value(bar["close"], call_short, yrs, iv, "call") -
@@ -308,6 +324,11 @@ def _run_long_options(symbol, trade_date, bars, pm_high, pm_low, iv, cfg):
             broke_low, low_break_index = True, index
 
         if live is None:
+            entry_iv = _bar_iv(cfg,bar,symbol,'NEGATIVE',iv)
+            if entry_iv is None:
+                previous = bar
+                continue
+            iv = entry_iv
             if reentries > max_reentries:
                 break
             bullish_retest = broke_high and index > high_break_index and bar["low"] <= pm_high and bar["close"] >= pm_high
@@ -457,7 +478,7 @@ def _save(run_id, config, summary, trades):
     con = _conn()
     try:
         con.execute("INSERT INTO intraday_strategy_backtest_runs(run_id,created_at,config_json,summary_json) VALUES (?,?,?,?)",
-                    (run_id, datetime.now().isoformat(timespec="seconds"), json.dumps(config), json.dumps(summary)))
+                    (run_id, market_now().isoformat(timespec="seconds"), json.dumps(config), json.dumps(summary)))
         con.executemany("""
             INSERT INTO intraday_strategy_backtest_trades
             (run_id,symbol,trade_date,strategy,direction,entry_at,exit_at,entry_underlying,exit_underlying,
@@ -490,6 +511,9 @@ def run_backtest(payload):
         "gex_symbol": str(payload.get("gex_symbol") or "").upper().strip(),
         "date_from": str(payload.get("date_from") or ""), "date_to": str(payload.get("date_to") or ""),
         "symbols": symbols,
+        "half_spread": max(0.,float(payload.get('half_spread',.02))),
+        "fee_per_leg": max(0.,float(payload.get('fee_per_leg',.65))),
+        "minimum_credit": max(.01,float(payload.get('minimum_credit',.10))),
     }
     if not cfg["date_from"] or not cfg["date_to"]:
         raise ValueError("date_from and date_to are required")
@@ -497,24 +521,30 @@ def run_backtest(payload):
     for trade_date in _dates(cfg["date_from"], cfg["date_to"]):
         for symbol in symbols:
             bars, pm = _bars(symbol, trade_date), _premarket(symbol, trade_date)
-            gex = _gex_context(symbol, trade_date, cfg["gex_symbol"] or None)
+            timeline = _gex_contexts(symbol,trade_date,cfg["gex_symbol"] or None)
             if not bars:
                 skipped.append({"symbol": symbol, "date": trade_date, "reason": "missing_regular_2m_bars"})
                 continue
             if not pm:
                 skipped.append({"symbol": symbol, "date": trade_date, "reason": "missing_premarket_levels"})
                 continue
-            if not gex:
+            if not timeline:
                 skipped.append({"symbol": symbol, "date": trade_date, "reason": "missing_saved_gex_plan"})
                 continue
-            if gex["regime"] == "POSITIVE" and mode in {"ic", "both"}:
-                trades.extend(_run_iron_condor(symbol, trade_date, bars, pm[0], pm[1], gex["iv"], cfg))
-            elif gex["regime"] == "NEGATIVE" and mode in {"buying", "both"}:
-                trades.extend(_run_long_options(symbol, trade_date, bars, pm[0], pm[1], gex["iv"], cfg))
+            local_cfg = {**cfg,'gex_timeline':timeline}
+            bounds = session_bounds(trade_date)
+            bars = [b for b in bars if bounds and bounds[0] <= b['ts'] and b['ts'] <= bounds[1]]
+            initial_iv = timeline[0]['iv']
+            generated = []
+            if mode in {'ic','both'}:
+                generated.extend(_run_iron_condor(symbol,trade_date,bars,pm[0],pm[1],initial_iv,local_cfg))
+            if mode in {'buying','both'}:
+                generated.extend(_run_long_options(symbol,trade_date,bars,pm[0],pm[1],initial_iv,local_cfg))
+            trades.extend(_costs(t,cfg) for t in generated)
     analytics = _analytics(trades, cfg["starting_equity"])
     summary = {
         "run_id": uuid.uuid4().hex,
-        "model": "MODELLED: Black-Scholes mid-price using saved GEX-plan IV and time to 4 PM; not historical option bid/ask or executable fill",
+        "model": "MODELLED: Black-Scholes scenarios using only as-of same-expiry snapshots, exchange expiry close, and configured per-leg spread/fees; no observed fills or historical IV surface",
         "trades": analytics["trades"], "winners": analytics["winners"], "losers": analytics["losers"],
         "win_rate_pct": analytics["win_rate_pct"], "probability_of_winning": analytics["probability_of_winning"],
         "total_pnl": analytics["pnl"], "average_pnl": round(analytics["pnl"] / analytics["trades"], 2) if analytics["trades"] else 0.0,
@@ -565,3 +595,4 @@ def intraday_backtest_run_detail(run_id):
         return jsonify({"run": dict(run), "trades": [dict(row) for row in rows]})
     finally:
         con.close()
+
