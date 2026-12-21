@@ -11,6 +11,8 @@ jobs:
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      OIAPP_DB_PATH: ${{ runner.temp }}/optionsdss-regression.db
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,5 +22,9 @@ jobs:
       - run: python tests/earnings_swing_regression.py
       - run: python tests/security_hardening_regression.py
       - run: python tests/data_quality_regression.py
+      - run: python tests/mtf_sweep_cisd_regression.py
+      - run: python -m unittest discover -s tests -p test_query_optimizer.py
+      - run: python -m unittest discover -s tests -p test_delta_flow.py
+      - run: python -m unittest discover -s tests -p test_impulse_cisd.py
       - run: python -m compileall -q oiapp/services oiapp/scanners oiapp/app_factory.py
       - run: node --check oiapp/static/earnings_swing.js && node --check oiapp/static/signal_notifier.js && node --check oiapp/static/broker_security.js && node --check oiapp/static/sql_inspection.js

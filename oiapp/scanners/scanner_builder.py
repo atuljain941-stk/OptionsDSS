@@ -21,6 +21,7 @@ import pandas as pd
 from flask import Blueprint, jsonify, render_template, request
 
 from ..scanners.watchlist_manager import _ensure_tables as _ensure_watchlist_tables
+from ..services.mtf_sweep_presets import PRESETS as _MTF_SWEEP_PRESETS, columns as _mtf_sweep_columns
 from ..services.fundamentals import beta_info, get_beta
 from .earnings_calendar import get_earnings_info
 
@@ -313,6 +314,13 @@ FUNCTION_CATALOG = [
     {"name": "SignalBarLow", "signature": "SignalBarLow(lookbackBars[timeframe=1d])", "description": "Low of the most recent signal bar"},
 ]
 
+FUNCTION_CATALOG.append({
+    'name':'MTFSweepCISD',
+    'signature':'MTFSweepCISD(field[, lookback=20, sweepWindow=5, signalAge=0, requireBOS=0, allowCountertrend=0, bufferPct=0.05])',
+    'description':'Completed Weekly/Daily bias plus causal 1H liquidity sweep and first-delivery-open CISD. One cached price-only calculation per symbol/settings; RR is advisory.',
+    'return_type':'field-dependent','format':'raw','unit':'field-defined',
+    'help':'Fields: match, weekly_bias, daily_bias, alignment, cisd_triggered, cisd_direction, sweep_level, cisd_level, invalidation, target, rr, structure_break, new_alignment, data_status. Shift/Lookback steps completed 1H bars.'})
+
 # Enrich autocomplete metadata with return type/unit/help. Keep the core
 # catalog compact above and apply metadata here so every API/catalog consumer
 # gets the same hover-help contract.
@@ -523,6 +531,8 @@ BUILTIN_SCANNERS = [
     {"name": "EMA13 Bounce 3M Tolerance", "category": "Price action / Trend", "description": "Same as EMA13 Bounce 3M Exact but allows the quarterly low to sit within 1% above EMA13 as a near-touch, since real data rarely hits a moving average to the exact tick", "query_text": 'close[3m] > ema(close, 13, "3m") AND low[3m] <= ema(close, 13, "3m") * 1.01'},
 ]
 
+BUILTIN_SCANNERS.extend({**p,'category':'Price action / MTF CISD'} for p in _MTF_SWEEP_PRESETS)
+
 BUILTIN_SCANNER_QUERY_MAP = {item["name"].lower(): item.get("query_text", "") for item in BUILTIN_SCANNERS}
 
 DEFAULT_RESULT_COLUMNS = [
@@ -580,6 +590,8 @@ DEFAULT_COLUMN_TEMPLATES = [
 ]
 
 
+
+DEFAULT_COLUMN_TEMPLATES.append({'name':'Weekly-Daily Sweep CISD','description':'Completed W/D bias, 1H sweep/CISD, invalidation and advisory RR.','columns':_mtf_sweep_columns(),'is_default':0})
 
 # ---------------------------------------------------------------------------
 # DB helpers
@@ -711,6 +723,9 @@ def _seed_builtin_scanners(con: Optional[sqlite3.Connection] = None):
             """,
             [(name, desc, q, json.dumps([]), "SPY") for name, desc, q in rows],
         )
+        for preset in _MTF_SWEEP_PRESETS:
+            con.execute("UPDATE scanner_definitions SET result_columns_json=? WHERE name=? AND (result_columns_json IS NULL OR trim(result_columns_json) IN ('','[]'))",
+                        (json.dumps(preset['columns']),preset['name']))
     finally:
         if close_con:
             con.close()
@@ -7381,6 +7396,11 @@ def _required_timeframes(node: Node) -> List[str]:
                 tfs.add(maybe)
         elif isinstance(n, FuncCallNode):
             fname = n.name.lower().strip()
+            if fname == 'mtfsweepcisd':
+                from ..services.mtf_sweep_cisd import BIAS_FIELDS
+                field=n.args[0].value.lower() if n.args and isinstance(n.args[0],StringNode) else None
+                if field not in BIAS_FIELDS:
+                    tfs.add('1h')
             if fname == "scan" and n.args:
                 ref = _scanner_ref_name(n.args[0])
                 try:
@@ -7660,7 +7680,7 @@ def _price_only_filter(node):
     if isinstance(node, (BinaryNode, CompareNode)):
         return _price_only_filter(node.left) and _price_only_filter(node.right)
     if isinstance(node, FuncCallNode):
-        return node.name.lower().strip() in {"ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+        return node.name.lower().strip() in {"mtfsweepcisd","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
             "rangecompression","atrcompression","volumedryup","strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout",
             "iscupandhandle","is_cup_and_handle","isinvertedcupandhandle","cuphandledeveloping","invertedcuphandledeveloping",
             "strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout",
@@ -7902,6 +7922,7 @@ _COST_TIER_CHEAP_LOOKUP = {
     "sector", "sectoretf", "earningsdays", "earnscore", "beta", "symbol",
 }
 _COST_TIER_INDICATOR = {
+    "mtfsweepcisd",
     "rsi", "ema", "sma", "macd", "adx", "rsidiff90", "rsidiff90sma",
     "highest", "lowest", "stddev", "average", "atr", "vwap",
     "distancefromresistance", "distancefromsupport", "resistancestrength",
@@ -8747,6 +8768,12 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
     if isinstance(node, FuncCallNode):
         fname = node.name.lower().strip()
         args = node.args
+        if fname == 'mtfsweepcisd':
+            from ..services.mtf_sweep_cisd import query_value
+            if not args:
+                raise ValueError('MTFSweepCISD requires an output field')
+            values=[_eval(a,ctx,shift=shift,tf_default=tf_default,stack=stack) for a in args]
+            return query_value(ctx,values[0],values[1:],shift)
         if fname in {"uaeregime", "uae_regime"}:
             args2, tf = _split_timeframe_args(list(args), tf_default)
             if args2:
@@ -12600,3 +12627,4 @@ def api_trade_score():
         })
     else:
         return jsonify({"error": "Provide 'row' or 'rows'"}), 400
+
