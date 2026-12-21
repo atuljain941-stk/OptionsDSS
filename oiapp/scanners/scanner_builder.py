@@ -22,6 +22,7 @@ from flask import Blueprint, jsonify, render_template, request
 
 from ..scanners.watchlist_manager import _ensure_tables as _ensure_watchlist_tables
 from ..services.mtf_sweep_presets import PRESETS as _MTF_SWEEP_PRESETS, columns as _mtf_sweep_columns
+from ..services.price_action_presets import PRESETS as _PRICE_ACTION_PRESETS, columns as _price_action_columns
 from ..services.fundamentals import beta_info, get_beta
 from .earnings_calendar import get_earnings_info
 
@@ -175,8 +176,8 @@ FUNCTION_CATALOG = [
     {"name": "PinBarAtResistance", "signature": "PinBarAtResistance([tolerancePct=0.5[, lookback=60[, left=2[, right=2[, timeframe]]]]])", "description": "Mirror of PinBarAtSupport -- shooting-star shape occurring at a prior swing high."},
     {"name": "IsHeadAndShoulders", "signature": "IsHeadAndShoulders([shoulderTolerancePct=8[, lookback=30[, left=2[, right=2[, timeframe]]]]])", "description": "Classic topping pattern: chains 5 alternating swing pivots (shoulder-trough-head-trough-shoulder), requires the head to be the tallest of the 3 highs and the two shoulders within shoulderTolerancePct% of each other, then checks price has broken below the neckline (the line between the two troughs). IsInverseHeadAndShoulders is the bullish/bottoming mirror. This chains more moving parts than a 2-3 candle pattern, so it's a genuinely harder pattern to detect reliably -- worth verifying against charts you know before trusting it in a live scan. NecklineLevel() returns the actual neckline price level."},
     {"name": "IsInverseHeadAndShoulders", "signature": "IsInverseHeadAndShoulders([shoulderTolerancePct=8[, lookback=30[, left=2[, right=2[, timeframe]]]]])", "description": "Bullish/bottoming mirror of IsHeadAndShoulders -- head is the deepest of 3 swing lows, confirmed by price breaking above the neckline."},
-    {"name": "IsBullFlag", "signature": "IsBullFlag([polePct=15[, poleBars=10[, flagBars=8[, flagMaxRetracePct=50[, timeframe=1d]]]]])", "description": "Sharp upward 'pole' move (min polePct% over poleBars bars) followed by a tight, controlled consolidation (the 'flag', flagBars bars) that gives back no more than flagMaxRetracePct% of the pole's gain, then confirmed only once price breaks out above the flag's high. IsBearFlag is the mirror. A continuation pattern, not a reversal -- the strongest confirmation is the pole itself being genuinely sharp and the flag genuinely tight/controlled, not a full retracement."},
-    {"name": "IsBearFlag", "signature": "IsBearFlag([polePct=15[, poleBars=10[, flagBars=8[, flagMaxRetracePct=50[, timeframe=1d]]]]])", "description": "Bearish mirror of IsBullFlag -- sharp down-move pole, tight consolidation, confirmed on a breakdown below the flag's low."},
+    {"name": "IsBullFlag", "signature": "IsBullFlag([polePct=15[, poleBars=10[, flagBars=8[, flagMaxRetracePct=50[, timeframe=1d]]]]])", "description": "Completed-candle bullish pole/flag. Pole net move is first open to last close; retracement uses pole high-low and flag wick extremes. Limit must be >0 and <=50%. Separate signal candle must close above flag high and respect the retracement floor."},
+    {"name": "IsBearFlag", "signature": "IsBearFlag([polePct=15[, poleBars=10[, flagBars=8[, flagMaxRetracePct=50[, timeframe=1d]]]]])", "description": "Bearish mirror of IsBullFlag. Completed candles only; separate signal closes below flag low. Wick retracement is capped at 50% of pole high-low range; lower limits allowed."},
     {"name": "IsCupAndHandle", "signature": "IsCupAndHandle([cupLookback=60[, handleBars=10[, handleMaxPct=35[, rimTolerancePct=3[, timeframe=1d]]]]])", "description": "Simplified geometric approximation, not true curve-fitting -- worth knowing before trusting it. Finds a left rim (prior high), a cup bottom (lowest point after it), price recovering back within rimTolerancePct% of the rim, a shallow handle pullback (handleMaxPct% of the cup's depth, in the most recent handleBars), confirmed by price breaking above the left rim. This checks price levels and handle shallowness, not the cup's rounded smoothness, so it will accept a sharper V-shaped recovery a strict classic definition would reject."},
     {"name": "Retest", "signature": "Retest(level, tolerancePct, bars[timeframe=1d])", "description": "True when price retests a level after a cross"},
     {"name": "StrongBullCandle", "signature": "StrongBullCandle(lookback=20[, timeframe=1d[, minBodyPct=50[, moveMult=2[, minVolMult=1.1[, avgBars=60]]]]])", "description": "True when a prior bull candle ChangePct >= moveMult x EMA(abs(ChangePct), avgBars)"},
@@ -313,6 +314,17 @@ FUNCTION_CATALOG = [
     {"name": "SignalBarHigh", "signature": "SignalBarHigh(lookbackBars[timeframe=1d])", "description": "High of the most recent signal bar"},
     {"name": "SignalBarLow", "signature": "SignalBarLow(lookbackBars[timeframe=1d])", "description": "Low of the most recent signal bar"},
 ]
+
+FUNCTION_CATALOG.extend([
+    {'name':'CISDThenMSS',
+     'signature':'CISDThenMSS([side=bull, timeframe=1h, lookback=20, maxWait=5, signalAge=0, pivotBars=2, requireMSS=true])',
+     'description':'Completed CISD followed strictly by a later MSS close through a frozen confirmed swing. requireMSS=false confirms CISD only. All scanner timeframes; no Weekly/Daily or RR filter.',
+     'return_type':'boolean', 'format':'raw', 'unit':'true/false'},
+    {'name':'CISDThenMSSInfo',
+     'signature':'CISDThenMSSInfo(field[, side=bull, timeframe=1h, lookback=20, maxWait=5, signalAge=0, pivotBars=2, requireMSS=true])',
+     'description':'Cached ordered-sequence fields: match, status, direction, cisd_level, structure_level, invalidation, cisd_time, mss_time, entry, signal_age, event_id, last_completed_at, data_status, engine_version.',
+     'return_type':'field-dependent', 'format':'raw', 'unit':'field-defined'},
+])
 
 FUNCTION_CATALOG.append({
     'name':'MTFSweepCISD',
@@ -532,6 +544,7 @@ BUILTIN_SCANNERS = [
 ]
 
 BUILTIN_SCANNERS.extend({**p,'category':'Price action / MTF CISD'} for p in _MTF_SWEEP_PRESETS)
+BUILTIN_SCANNERS.extend({**p,'category':'Price action / Ordered CISD and flags'} for p in _PRICE_ACTION_PRESETS)
 
 BUILTIN_SCANNER_QUERY_MAP = {item["name"].lower(): item.get("query_text", "") for item in BUILTIN_SCANNERS}
 
@@ -592,6 +605,7 @@ DEFAULT_COLUMN_TEMPLATES = [
 
 
 DEFAULT_COLUMN_TEMPLATES.append({'name':'Weekly-Daily Sweep CISD','description':'Completed W/D bias, 1H sweep/CISD, invalidation and advisory RR.','columns':_mtf_sweep_columns(),'is_default':0})
+DEFAULT_COLUMN_TEMPLATES.append({'name':'CISD then MSS 1H Bullish','description':'Ordered CISD/MSS levels and completion times.','columns':_price_action_columns(),'is_default':0})
 
 # ---------------------------------------------------------------------------
 # DB helpers
@@ -723,7 +737,7 @@ def _seed_builtin_scanners(con: Optional[sqlite3.Connection] = None):
             """,
             [(name, desc, q, json.dumps([]), "SPY") for name, desc, q in rows],
         )
-        for preset in _MTF_SWEEP_PRESETS:
+        for preset in [*_MTF_SWEEP_PRESETS, *(p for p in _PRICE_ACTION_PRESETS if p.get('columns'))]:
             con.execute("UPDATE scanner_definitions SET result_columns_json=? WHERE name=? AND (result_columns_json IS NULL OR trim(result_columns_json) IN ('','[]'))",
                         (json.dumps(preset['columns']),preset['name']))
     finally:
@@ -4670,56 +4684,10 @@ def _detect_head_and_shoulders(ctx: Dict[str, Any], direction: str, shoulder_tol
     return {"detected": True, "neckline": round(neckline, 4), "broke_neckline": bool(broke_neckline), "head": round(head["price"], 4)}
 
 def _detect_flag(ctx: Dict[str, Any], direction: str, pole_pct: float, pole_bars: int, flag_bars: int, flag_max_retrace_pct: float, tf_default: str, shift: int) -> Optional[Dict[str, Any]]:
-    """Bull/bear flag: a sharp, single-direction "pole" move followed
-    by a tight, controlled consolidation (the "flag") that only
-    partially retraces the pole, then a breakout continuing the pole's
-    direction. direction="bullish": pole moves up, flag should hold
-    above flag_max_retrace_pct of the pole's gain; direction="bearish":
-    mirror. The pole window sits immediately BEFORE the flag window in
-    time -- pole_bars back for the pole, then flag_bars more recent
-    bars for the flag itself."""
-    snap = ctx.get("timeframes", {}).get(tf_default)
-    close = (snap or {}).get("series", {}).get("close")
-    if close is None:
-        return None
-    idx_now = len(close) - 1 - shift
-    if idx_now < pole_bars + flag_bars:
-        return None
-
-    flag_start = idx_now - flag_bars + 1
-    pole_start = flag_start - pole_bars
-    if pole_start < 0:
-        return None
-
-    pole_open = float(close.iloc[pole_start])
-    pole_close = float(close.iloc[flag_start - 1]) if flag_start > 0 else float(close.iloc[pole_start])
-    if pole_open == 0:
-        return None
-    pole_move_pct = (pole_close - pole_open) / abs(pole_open) * 100.0
-
-    if direction == "bullish":
-        if pole_move_pct < pole_pct:
-            return {"detected": False}
-    else:
-        if pole_move_pct > -pole_pct:
-            return {"detected": False}
-
-    flag_window = close.iloc[flag_start:idx_now + 1]
-    flag_high, flag_low = float(flag_window.max()), float(flag_window.min())
-    pole_range = abs(pole_close - pole_open)
-    if pole_range == 0:
-        return {"detected": False}
-
-    if direction == "bullish":
-        retrace_pct = (pole_close - flag_low) / pole_range * 100.0
-    else:
-        retrace_pct = (flag_high - pole_close) / pole_range * 100.0
-    if retrace_pct > flag_max_retrace_pct:
-        return {"detected": False}  # flag consolidation gave back too much of the pole -- not a controlled pullback
-
-    cur_price = float(close.iloc[idx_now])
-    breakout = (cur_price > flag_high) if direction == "bullish" else (cur_price < flag_low)
-    return {"detected": True, "pole_move_pct": round(pole_move_pct, 1), "retrace_pct": round(retrace_pct, 1), "breakout": bool(breakout)}
+    """Completed-candle flags; the separate signal bar is never in the flag."""
+    from ..services.price_action_patterns import flag_result
+    return flag_result(ctx, direction, pole_pct, pole_bars, flag_bars,
+                       flag_max_retrace_pct, tf_default, shift)
 
 
 def _detect_cup_and_handle(ctx, cup_lookback, handle_bars, handle_max_pct, rim_tolerance_pct, tf_default, shift, bearish=False):
@@ -7111,6 +7079,8 @@ class _Parser:
         if tok.type == "IDENT":
             name = tok.value
             self.pos += 1
+            if name.lower() in {"true", "false"}:
+                return NumberNode(1.0 if name.lower() == "true" else 0.0)
             if self.match("LPAREN"):
                 # Special-case scan(...) so scanner names may contain spaces and other
                 # non-expression text. We accept scan(Name), scan("Name"), or scan('Name').
@@ -7177,6 +7147,7 @@ class _Parser:
 # ================================================================
 
 _LET_RESERVED_NAMES = {
+    "true", "false",
     "close", "open", "high", "low", "volume", "hl2", "hlc3", "ohlc4", "vwap",
     "oi", "pcr", "oi_change", "oi_change_pct", "pcr_change", "pcr_change_pct",
     "beta", "earn_days", "earn_score",
@@ -7396,6 +7367,9 @@ def _required_timeframes(node: Node) -> List[str]:
                 tfs.add(maybe)
         elif isinstance(n, FuncCallNode):
             fname = n.name.lower().strip()
+            if fname in {'cisdthenmss', 'cisdthenmssinfo'}:
+                tf_pos = 1 if fname == 'cisdthenmss' else 2
+                tfs.add(_normalize_tf(n.args[tf_pos].value) if len(n.args)>tf_pos and isinstance(n.args[tf_pos],StringNode) else '1h')
             if fname == 'mtfsweepcisd':
                 from ..services.mtf_sweep_cisd import BIAS_FIELDS
                 field=n.args[0].value.lower() if n.args and isinstance(n.args[0],StringNode) else None
@@ -7680,7 +7654,7 @@ def _price_only_filter(node):
     if isinstance(node, (BinaryNode, CompareNode)):
         return _price_only_filter(node.left) and _price_only_filter(node.right)
     if isinstance(node, FuncCallNode):
-        return node.name.lower().strip() in {"mtfsweepcisd","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+        return node.name.lower().strip() in {"cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
             "rangecompression","atrcompression","volumedryup","strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout",
             "iscupandhandle","is_cup_and_handle","isinvertedcupandhandle","cuphandledeveloping","invertedcuphandledeveloping",
             "strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout",
@@ -7922,6 +7896,7 @@ _COST_TIER_CHEAP_LOOKUP = {
     "sector", "sectoretf", "earningsdays", "earnscore", "beta", "symbol",
 }
 _COST_TIER_INDICATOR = {
+    "cisdthenmss", "cisdthenmssinfo", "isbullflag", "is_bull_flag", "isbearflag", "is_bear_flag",
     "mtfsweepcisd",
     "rsi", "ema", "sma", "macd", "adx", "rsidiff90", "rsidiff90sma",
     "highest", "lowest", "stddev", "average", "atr", "vwap",
@@ -8768,6 +8743,18 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
     if isinstance(node, FuncCallNode):
         fname = node.name.lower().strip()
         args = node.args
+        if fname in {'cisdthenmss', 'cisdthenmssinfo'}:
+            from ..services.price_action_patterns import sequence_value
+            values = [_eval(a, ctx, shift=shift, tf_default=tf_default, stack=stack) for a in args]
+            field = 'match'
+            if fname == 'cisdthenmssinfo':
+                if not values: raise ValueError('CISDThenMSSInfo requires a field')
+                field = values.pop(0)
+            if len(values)>7: raise ValueError('CISDThenMSS accepts at most seven settings')
+            defaults = ['bull', '1h', 20, 5, 0, 2, True]
+            defaults[:len(values)] = values
+            defaults[1] = _normalize_tf(defaults[1])
+            return sequence_value(ctx, field, *defaults, shift=shift)
         if fname == 'mtfsweepcisd':
             from ..services.mtf_sweep_cisd import query_value
             if not args:
@@ -9803,19 +9790,13 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
         if fname in {"isbullflag", "is_bull_flag", "isbearflag", "is_bear_flag"}:
             direction = "bearish" if "bear" in fname else "bullish"
             args2, tf = _split_timeframe_args(list(args), tf_default)
-            def _arg(i, default):
-                if len(args2) > i:
-                    try:
-                        return float(_eval(args2[i], ctx, shift=shift, tf_default=tf, stack=stack))
-                    except Exception:
-                        return default
-                return default
-            pole_pct = _arg(0, 15.0)
-            pole_bars = int(_arg(1, 10))
-            flag_bars = int(_arg(2, 8))
-            flag_max_retrace = _arg(3, 50.0)
-            result = _detect_flag(ctx, direction, pole_pct, max(2, pole_bars), max(2, flag_bars), flag_max_retrace, _normalize_tf(tf), shift)
-            return bool(result.get("detected") and result.get("breakout")) if result else None
+            if len(args2)>4: raise ValueError('IsBullFlag/IsBearFlag accepts four settings and a timeframe')
+            values = [_eval(a, ctx, shift=shift, tf_default=tf, stack=stack) for a in args2]
+            defaults = [15.0, 10, 8, 50.0]
+            defaults[:len(values)] = values
+            result = _detect_flag(ctx, direction, *defaults, _normalize_tf(tf), shift)
+            return bool(result and result.get("detected") and result.get("breakout"))
+
         if fname in {"strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout","strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout"}:
             args2, tf = _split_timeframe_args(list(args), tf_default)
             legacy="strengthhandle" in fname

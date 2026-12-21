@@ -23,6 +23,7 @@ jobs:
       - run: python tests/security_hardening_regression.py
       - run: python tests/data_quality_regression.py
       - run: python tests/mtf_sweep_cisd_regression.py
+      - run: python tests/price_action_patterns_regression.py
       - run: python -m unittest discover -s tests -p test_query_optimizer.py
       - run: python -m unittest discover -s tests -p test_delta_flow.py
       - run: python -m unittest discover -s tests -p test_impulse_cisd.py
