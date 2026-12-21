@@ -22,6 +22,7 @@ LOCK = threading.RLock()
 STATE = {}
 ACTIVE = {}
 SYMBOLS = {"SPY", "QQQ", "IWM", "SPX"}
+MAX_COLLECTORS = 9  # today, next and weekly for each core ETF, all bounded
 
 
 def checkpoint(key, state):
@@ -89,7 +90,7 @@ async def supervise(key, symbol, width, state):
         for attempt in range(6):
             await collect(symbol, width, state, seen)
             now = datetime.now(ET)
-            if not state.get("error") or now.date().isoformat() != state["day"] or now.hour*60+now.minute >= 960:
+            if not state.get("error") or now.date().isoformat() != state["day"] or now.timestamp() >= state.get("session_close_epoch", now.replace(hour=16,minute=0,second=0,microsecond=0).timestamp()):
                 break
             if attempt == 5:
                 break
@@ -115,7 +116,8 @@ async def supervise(key, symbol, width, state):
 
 def model_greeks(spot, strike, iv, timestamp, expiry, kind):
     # European approximation for ETF options; zero carry assumed.
-    end = datetime.fromisoformat(expiry).replace(hour=16, tzinfo=ET).timestamp()
+    from .option_models import _equity_close
+    end = _equity_close(expiry).timestamp()
     seconds = end-timestamp
     if kind not in ('call','put') or not 0.03 <= iv <= 3 or min(spot,strike)<=0 or seconds<60:
         return None
@@ -140,10 +142,12 @@ def start(symbol, width, mode='today', window=900, selection='next'):
         running = ACTIVE.get(key)
         if running is not None and not running.done():
             return True
-        if sum(not task.done() for task in ACTIVE.values()) >= 8:
+        if sum(not task.done() for task in ACTIVE.values()) >= MAX_COLLECTORS:
             raise ValueError('Collector capacity reached; stop an unused subscription')
         now = datetime.now(ET)
-        if now.weekday() >= 5 or not (570 <= now.hour*60+now.minute < 960):
+        from .market_clock import session_bounds
+        bounds = session_bounds(now.date())
+        if not bounds or not bounds[0] <= now < bounds[1]:
             raise ValueError("Collection is restricted to regular session hours ET.")
         if mode == "next" and now.hour*60+now.minute < window:
             raise ValueError("Selected afternoon window has not started")
@@ -156,10 +160,25 @@ def start(symbol, width, mode='today', window=900, selection='next'):
             state = {**previous, "status":"connecting", "error":None, "gap":True}
         state["width"] = width
         state["activation"] = time.time()
+        state["session_close_epoch"] = bounds[1].timestamp()
         STATE[(symbol,mode,selection if mode=="next" else "today")] = state
         feed._ensure_loop()
         ACTIVE[key] = asyncio.run_coroutine_threadsafe(supervise(key, symbol, width, state), feed._loop)
         return True
+
+
+def contract_window(options, spot, width):
+    strikes = sorted({float(o.strike_price) for o in options})
+    selected = set([s for s in strikes if s <= spot][-width:]+[s for s in strikes if s > spot][:width])
+    meta = {}
+    for option in options:
+        if float(option.strike_price) not in selected:
+            continue
+        multiplier = number(getattr(option,'shares_per_contract',None))
+        kind = str(getattr(option.option_type,'value',option.option_type)).upper()
+        if multiplier and multiplier > 0 and kind in ('C','P','CALL','PUT'):
+            meta[option.streamer_symbol] = ('call' if kind in ('C','CALL') else 'put',multiplier,float(option.strike_price))
+    return selected, meta
 
 
 async def collect(symbol, width, state, seen):
@@ -178,19 +197,14 @@ async def collect(symbol, width, state, seen):
         if symbol == "SPX":
             options = [o for o in options if str(o.streamer_symbol).startswith(".SPXW")]
         strikes = sorted({float(o.strike_price) for o in options})
-        selected = set([s for s in strikes if s <= spot][-width:] + [s for s in strikes if s > spot][:width])
-        meta = {}
-        for o in options:
-            if float(o.strike_price) not in selected:
-                continue
-            multiplier = number(getattr(o, "shares_per_contract", None))
-            kind = str(getattr(o.option_type, "value", o.option_type)).upper()
-            if multiplier and kind in ("C", "P", "CALL", "PUT"):
-                meta[o.streamer_symbol] = ("call" if kind in ("C", "CALL") else "put", multiplier, float(o.strike_price))
+        selected, meta = contract_window(options,spot,width)
+        center = min(strikes,key=lambda k:abs(k-spot)) if strikes else spot
         if not meta:
             raise ValueError("No eligible target-expiry contracts with verified multiplier")
         with LOCK:
             state["contracts"] = len(meta)
+            state['strike_range'] = [min(selected),max(selected)]
+            state['subscription_center'] = center
         greeks, underlying = defaultdict(lambda: deque(maxlen=256)), deque(maxlen=2048)
         async with DXLinkStreamer(session) as stream:
             await stream.subscribe(Greeks, list(meta))
@@ -241,7 +255,7 @@ async def collect(symbol, width, state, seen):
                     if datetime.fromtimestamp(t, ET).date().isoformat() != state["day"] or t < state["activation"]:
                         continue
                     dt = datetime.fromtimestamp(t, ET)
-                    if not (state["window"] if state["mode"]=="next" else 570) <= dt.hour*60+dt.minute < 960:
+                    if dt.hour*60+dt.minute < (state['window'] if state['mode']=='next' else 570) or t >= state['session_close_epoch']:
                         continue
                     if getattr(e, "valid_tick", None) is not True:
                         continue
@@ -252,7 +266,7 @@ async def collect(symbol, width, state, seen):
                         continue
                     p = number(e.price)
                     if name == symbol:
-                        if p:
+                        if p and p > 0:
                             underlying.append((t, p))
                             with LOCK:
                                 state["diagnostics"]["underlying_ticks"] = state["diagnostics"].get("underlying_ticks",0)+1
@@ -341,6 +355,33 @@ async def collect(symbol, width, state, seen):
                     for task in done:
                         task.result()
                     clock = time.time()
+                    # Recenter only after a three-listed-strike move. Preserve
+                    # historical totals and disclose uneven activation coverage.
+                    if underlying and strikes:
+                        current_spot = underlying[-1][1]
+                        nearest = min(strikes,key=lambda k:abs(k-current_spot))
+                        if abs(strikes.index(nearest)-strikes.index(center)) >= 3:
+                            next_selected, next_meta = contract_window(options,current_spot,width)
+                            added = sorted(set(next_meta)-set(meta))
+                            removed = sorted(set(meta)-set(next_meta))
+                            if added or removed:
+                                meta.update(next_meta)
+                                if added:
+                                    await stream.subscribe(Greeks,added)
+                                    await stream.subscribe(TimeAndSale,added)
+                                if removed:
+                                    await stream.unsubscribe(Greeks,removed)
+                                    await stream.unsubscribe(TimeAndSale,removed)
+                                    for name in removed:
+                                        meta.pop(name,None)
+                                with LOCK:
+                                    state['coverage_changed'] = True
+                                    state['gap'] = True  # full-session conclusions stay unqualified
+                                    state.setdefault('coverage_changes',[]).append({'at':clock,'added':len(added),'removed':len(removed),'range':[min(next_selected),max(next_selected)]})
+                                    state['strike_range'] = [min(next_selected),max(next_selected)]
+                                    state['subscription_center'] = nearest
+                                    state['contracts'] = len(meta)
+                                center = nearest
                     stale_names = [name for name in meta if clock-greek_received.get(name,state['activation'])>120 and clock-greek_recovery.get(name,0)>180]
                     if stale_names:
                         for name in stale_names:
@@ -353,7 +394,7 @@ async def collect(symbol, width, state, seen):
                         state['diagnostics']['contracts_with_valid_greeks'] = sum(bool(greeks.get(name)) for name in meta)
                         state['diagnostics']['contracts_without_recent_updates'] = sum(clock-greek_received.get(name,0)>120 for name in meta)
                     now = datetime.now(ET)
-                    if now.date().isoformat() != state["day"] or now.hour*60+now.minute >= 960:
+                    if now.date().isoformat() != state["day"] or now.timestamp() >= state.get("session_close_epoch", now.replace(hour=16,minute=0,second=0,microsecond=0).timestamp()):
                         break
             finally:
                 for task in tasks:
@@ -428,7 +469,7 @@ def snapshot(symbol, interval, mode="today", selection="next"):
     overlay(symbol, interval, rows, result)
     from .delta_flow_metrics import enrich
     enrich(rows, interval, result)
-    result.update(rows=rows,coverage="Selected ATM strikes; observed since activation only",
+    result.update(rows=rows,coverage="ATM window recentered; uneven activation coverage, full-session signals unqualified" if result.get("coverage_changed") else "Selected ATM strikes; observed since activation only",
                   stale=not result["last"] or time.time()-result["last"]>15)
     minute_rows, mc, mp = [], 0., 0.
     for t,(p,dc,dp) in bars:
@@ -462,3 +503,4 @@ def recent_net(symbol, now, minutes=5):
             return None
         values = [c+p for t, (_,c,p) in s["bars"].items() if end-60*minutes <= t < end]
         return sum(values) if values else None
+

@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import logging
+import math
 import os
 import re
 import threading
@@ -37,6 +38,19 @@ import time
 from collections import deque
 from typing import Optional, List
 from urllib.parse import quote
+
+
+def _pick_open_interest(*sources):
+    """A verified zero beats an older positive value; unknown stays unknown."""
+    for name,value in sources:
+        try:
+            value=float(value)
+        except (ValueError,TypeError):
+            continue
+        if math.isfinite(value) and value >= 0:
+            return value,name
+    return None,'none'
+
 
 try:
     from tastytrade import Session
@@ -1106,7 +1120,7 @@ class TastytradeFeed:
                                 timeout=5.0,
                             )
                             value = getattr(data, "open_interest", None) if data is not None else None
-                            if value is not None and float(value) > 0:
+                            if value is not None and math.isfinite(float(value)) and float(value) >= 0:
                                 rest_oi_map[option.streamer_symbol] = float(value)
                         except Exception:
                             pass
@@ -1132,18 +1146,10 @@ class TastytradeFeed:
 
                 oi_from_summary = getattr(summary, "open_interest", None) if summary is not None else None
                 oi_from_static = getattr(o, "open_interest", None)
-                if oi_from_summary is not None and float(oi_from_summary) > 0:
-                    oi_final = float(oi_from_summary)
-                    oi_sources_used["summary"] += 1
-                elif rest_oi_map.get(o.streamer_symbol, 0) > 0:
-                    oi_final = rest_oi_map[o.streamer_symbol]
-                    oi_sources_used["rest"] += 1
-                elif oi_from_static is not None and float(oi_from_static or 0) > 0:
-                    oi_final = float(oi_from_static)
-                    oi_sources_used["static_attr"] += 1
-                else:
-                    oi_final = 0.0
-                    oi_sources_used["none"] += 1
+                oi_final, oi_source = _pick_open_interest(('summary',oi_from_summary),
+                    ('rest',rest_oi_map.get(o.streamer_symbol)),('static_attr',oi_from_static))
+                oi_sources_used[oi_source] += 1
+                if oi_final is None:
                     # Diagnostic logging, requested directly: when OI comes
                     # back empty from BOTH sources, dump the raw attribute
                     # names actually present on the live SDK objects for
@@ -1159,7 +1165,7 @@ class TastytradeFeed:
                         diagnostic_logged = True
                         print(f"[tastytrade_feed] {underlying_symbol}: OI unavailable "
                               f"for one contract (static={oi_from_static!r}, "
-                              f"summary={oi_from_summary!r}); using 0.")
+                              f"summary={oi_from_summary!r}); leaving unavailable.")
 
 
                 by_expiry.setdefault(exp_str, []).append({
@@ -1169,7 +1175,7 @@ class TastytradeFeed:
                     "theta": float(g.theta) if g is not None and getattr(g, "theta", None) is not None else None,
                     "vega": float(g.vega) if g is not None and getattr(g, "vega", None) is not None else None,
                     "iv": float(g.volatility) if g is not None and getattr(g, "volatility", None) is not None else None,
-                    "oi": oi_final,
+                    "oi": oi_final, "oi_source": oi_source,
                     "volume": volume_map.get(o.streamer_symbol, 0.0),
                     "day_volume": day_volumes.get(o.streamer_symbol),
                     "bid_time": getattr(quotes.get(o.streamer_symbol), "bid_time", None),
@@ -1373,15 +1379,9 @@ class TastytradeFeed:
 
                 oi_from_summary = getattr(summary, "open_interest", None) if summary is not None else None
                 oi_from_static = getattr(o, "open_interest", None)
-                if oi_from_summary is not None and float(oi_from_summary) > 0:
-                    oi_final = float(oi_from_summary)
-                    oi_sources_used["summary"] += 1
-                elif oi_from_static is not None and float(oi_from_static or 0) > 0:
-                    oi_final = float(oi_from_static)
-                    oi_sources_used["static_attr"] += 1
-                else:
-                    oi_final = 0.0
-                    oi_sources_used["none"] += 1
+                oi_final, oi_source = _pick_open_interest(('summary',oi_from_summary),('static_attr',oi_from_static))
+                oi_sources_used[oi_source] += 1
+                if oi_final is None:
                     if not diagnostic_logged:
                         diagnostic_logged = True
                         try:
@@ -1404,7 +1404,7 @@ class TastytradeFeed:
                     "theta": float(g.theta) if g is not None and getattr(g, "theta", None) is not None else None,
                     "vega": float(g.vega) if g is not None and getattr(g, "vega", None) is not None else None,
                     "iv": float(g.volatility) if g is not None and getattr(g, "volatility", None) is not None else None,
-                    "oi": oi_final,
+                    "oi": oi_final, "oi_source": oi_source,
                     "volume": volume_map.get(o.streamer_symbol, 0.0),
                     "max_print_size": max_print_map.get(o.streamer_symbol, 0.0),
                     "large_print_count": large_print_count.get(o.streamer_symbol, 0),

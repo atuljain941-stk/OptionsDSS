@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from ..config import DB_PATH, _SQLITE_CONNECT
 
-VERSION = 2
+VERSION = 3  # Canonical source-preferred OI/IV observations; old summaries cannot be reused
 CACHE_PATH = Path(DB_PATH).with_name("analytics_cache.db")
 
 def install_revision_tracking(con):
@@ -106,7 +106,7 @@ def _daily_batch(raw, symbols, cutoff, kind, calculate=None, compute=False):
             batch = symbols[offset:offset+32]
             ph = ",".join("?" for _ in batch)
             dates = raw.execute(f"""SELECT DISTINCT o.symbol,o.date,COALESCE(r.revision,0)
-                FROM options o LEFT JOIN analytics_oi_date_revision r
+                FROM options_daily_latest o LEFT JOIN analytics_oi_date_revision r
                 ON r.symbol=o.symbol AND r.date=o.date
                 WHERE o.symbol IN ({ph}) AND o.date>=? AND {condition}""", (*batch,cutoff)).fetchall()
             if iv and any(len(row[1]) != 10 for row in dates):
@@ -128,7 +128,7 @@ def _daily_batch(raw, symbols, cutoff, kind, calculate=None, compute=False):
                 args = [v for key in keys for v in key]
                 if iv:
                     query = f"""SELECT o.symbol,o.date,LOWER(o.type) AS type,o.strike,o.iv,o.oi,{underlying}
-                        FROM options o JOIN wanted w ON w.symbol=o.symbol AND w.dt=o.date
+                        FROM options_daily_latest o JOIN wanted w ON w.symbol=o.symbol AND w.dt=o.date
                         WHERE o.iv>0 ORDER BY o.symbol,o.date,o.strike"""
                 else:
                     query = """SELECT o.symbol,o.date,
@@ -136,7 +136,7 @@ def _daily_batch(raw, symbols, cutoff, kind, calculate=None, compute=False):
                         SUM(CASE WHEN LOWER(o.type) LIKE 'p%' THEN COALESCE(o.oi,0) ELSE 0 END) put_oi,
                         SUM(CASE WHEN LOWER(o.type) LIKE 'c%' THEN COALESCE(o.volume,0) ELSE 0 END) call_vol,
                         SUM(CASE WHEN LOWER(o.type) LIKE 'p%' THEN COALESCE(o.volume,0) ELSE 0 END) put_vol
-                        FROM options o JOIN wanted w ON w.symbol=o.symbol AND w.dt=o.date
+                        FROM options_daily_latest o JOIN wanted w ON w.symbol=o.symbol AND w.dt=o.date
                         WHERE o.expiration>=o.date GROUP BY o.symbol,o.date"""
                 rows = raw.execute(f"WITH wanted(symbol,dt) AS (VALUES {placeholders}) "+query,args)
                 fresh = {}
@@ -199,3 +199,4 @@ def prune_derived_history(today=None):
         return cur.rowcount
     finally:
         con.close()
+

@@ -7,6 +7,9 @@ import sqlite3
 from flask import Blueprint, jsonify, render_template, request
 
 from ..config import DB_PATH
+from ..services.market_clock import market_today, market_now, parse_market_stamp, sqlite_epoch
+from ..services.option_observations import latest_rows
+from ..services.gex_engine import compute as compute_gex
 from ._spot_cache import _fetch as fetch_live_spot
 from ..services.option_models import gex_gamma as _bs_gamma, equity_days_remaining
 
@@ -23,7 +26,7 @@ def _num(value):
 
 def _latest_stamp(symbol):
     with sqlite3.connect(DB_PATH, timeout=10) as con:
-        row = con.execute("SELECT MAX(fetch_ts) FROM options WHERE symbol=?", (symbol.upper(),)).fetchone()
+        row = con.execute(f"SELECT fetch_ts FROM options WHERE symbol=? ORDER BY {sqlite_epoch()} DESC,rowid DESC LIMIT 1", (symbol.upper(),)).fetchone()
     return row[0] if row else None
 
 
@@ -35,14 +38,14 @@ def _stamp_on_or_before(symbol, selected_day):
         return None
     with sqlite3.connect(DB_PATH, timeout=10) as con:
         row = con.execute(
-            "SELECT MAX(fetch_ts) FROM options WHERE symbol=? AND date(fetch_ts) <= ?",
+            f"SELECT fetch_ts FROM options WHERE symbol=? AND date <= ? ORDER BY {sqlite_epoch()} DESC,rowid DESC LIMIT 1",
             (symbol.upper(), selected_day),
         ).fetchone()
     return row[0] if row else None
 
 
 def _prior_business_day():
-    day = date.today() - timedelta(days=1)
+    day = market_today() - timedelta(days=1)
     while day.weekday() >= 5:
         day -= timedelta(days=1)
     return day.isoformat()
@@ -73,39 +76,29 @@ def _stored_spot(symbol):
 
 def _dte(expiration):
     try:
-        return (date.fromisoformat(str(expiration)[:10]) - date.today()).days
+        return (date.fromisoformat(str(expiration)[:10]) - market_today()).days
     except (TypeError, ValueError):
         return None
 
 
 def _saved_rows(symbol, stamp, expiration):
-    sql = """SELECT expiration,type,strike,oi,volume,gamma,iv,underlying
-             FROM options_capture_latest WHERE symbol=? AND fetch_ts=? AND oi>0"""
-    args = [symbol, stamp]
-    if expiration != "all":
-        sql += " AND expiration=?"
-        args.append(expiration)
+    if not stamp:
+        return []
     with sqlite3.connect(DB_PATH, timeout=10) as con:
-        con.row_factory = sqlite3.Row
-        return [dict(row) for row in con.execute(sql, args).fetchall()]
+        return latest_rows(con, symbol, expiration, parse_market_stamp(stamp).date())
 
 
 def _oi_by_stamp(symbol, snapshot_stamp, expiration):
     if not snapshot_stamp:
         return {}
-    sql = "SELECT type,strike,SUM(oi) AS oi FROM options_capture_latest WHERE symbol=? AND fetch_ts=?"
-    args = [symbol, snapshot_stamp]
-    if expiration != "all":
-        sql += " AND expiration=?"
-        args.append(expiration)
-    sql += " GROUP BY type,strike"
-    with sqlite3.connect(DB_PATH, timeout=10) as con:
-        rows = con.execute(sql, args).fetchall()
-    return {
-        (str(kind or "").lower()[:1], _num(strike)): int(_num(oi) or 0)
-        for kind, strike, oi in rows
-        if _num(strike) is not None
-    }
+    result = defaultdict(int)
+    for row in _saved_rows(symbol, snapshot_stamp, expiration):
+        if expiration == 'all' and row.get('expiration','') < market_today().isoformat():
+            continue
+        key = (str(row.get('type') or '').lower()[:1], _num(row.get('strike')))
+        if key[1] is not None:
+            result[key] += int(_num(row.get('oi')) or 0)
+    return dict(result)
 
 
 def _live_option_fields(symbol, expiration):
@@ -152,15 +145,11 @@ def expirations_api():
     stamp = _latest_stamp(symbol)
     if not stamp:
         return jsonify({"symbol": symbol, "fetch_ts": None, "expirations": []})
-    with sqlite3.connect(DB_PATH, timeout=10) as con:
-        rows = con.execute(
-            "SELECT DISTINCT expiration FROM options_capture_latest WHERE symbol=? AND fetch_ts=? AND expiration IS NOT NULL ORDER BY expiration",
-            (symbol, stamp),
-        ).fetchall()
+    rows = sorted({r['expiration'] for r in _saved_rows(symbol,stamp,'all') if r.get('expiration') and r['expiration'] >= market_today().isoformat()})
     return jsonify({
         "symbol": symbol,
         "fetch_ts": stamp,
-        "expirations": [{"value": row[0], "dte": _dte(row[0])} for row in rows],
+        "expirations": [{"value": row, "dte": _dte(row)} for row in rows],
     })
 
 
@@ -170,7 +159,7 @@ def data_api():
     expiration = (request.args.get("expiration") or "all").strip()
     mode = (request.args.get("mode") or "saved").lower()
     oi_from_date = (request.args.get("oi_from") or _prior_business_day()).strip()
-    oi_to_date = (request.args.get("oi_to") or date.today().isoformat()).strip()
+    oi_to_date = (request.args.get("oi_to") or market_today().isoformat()).strip()
     # This is deliberately a *per-side* count. Both saved and intraday
     # views return every available listed strike in the contiguous ATM window:
     # N strikes at/below spot plus N strikes above it.
@@ -200,9 +189,17 @@ def data_api():
     oi_to = _oi_by_stamp(symbol, oi_to_stamp, expiration)
     live_fields, live_note = ({}, None)
     market_source = "saved snapshot"
-    if mode == "intraday":
+    canonical = None
+    if mode == 'intraday' and expiration != 'all':
+        from .spy_strategies import _canonical_gex_input
+        canonical = _canonical_gex_input(symbol,expiration,spot)
+        rows = canonical.get('rows') or rows
+        spot = canonical.get('spot') or spot
+        live_note = canonical.get('live_error')
+        market_source = canonical.get('source') or 'saved fallback'
+    elif mode == 'intraday':
         live_fields, live_note = _live_option_fields(symbol, expiration)
-        market_source = "live IV and volume" if live_fields else "saved fallback"
+        market_source = 'live IV and volume' if live_fields else 'saved fallback'
 
     by_strike = defaultdict(lambda: {
         "call_gex": 0.0, "put_gex": 0.0,
@@ -210,39 +207,31 @@ def data_api():
         "call_oi_change": 0, "put_oi_change": 0,
         "call_volume": 0, "put_volume": 0,
     })
-    for row in rows:
-        strike, saved_gamma, oi = _num(row["strike"]), _num(row["gamma"]), _num(row["oi"])
-        kind = str(row["type"] or "").lower()
-        side = kind[:1]
-        if strike is None or oi is None or side not in {"c", "p"}:
+    valuation_at = parse_market_stamp(canonical["signature"]["valuation_at"]) if canonical else market_now()
+    valued_rows = []
+    for saved in rows:
+        row = dict(saved)
+        side = str(row.get('type') or '').lower()[:1]
+        strike = _num(row.get('strike'))
+        if side not in {'c','p'} or strike is None or not row.get('expiration') or row['expiration'] < market_today().isoformat():
             continue
-
-        live = live_fields.get((side, strike), {}) if mode == "intraday" else {}
-        iv = _num(live.get("iv")) if live else _num(row["iv"])
-        volume = _num(live.get("volume")) if live else _num(row["volume"])
-        # Intraday recomputes gamma from the current spot and the live IV.
-        gamma = None if mode == "intraday" else saved_gamma
-        if gamma is None or gamma <= 0:
-            if iv is None or iv<=0:
-                continue
-            iv_pct = iv*100.0  # Stored Tastytrade/Yahoo IV is decimal, including values above 100%.
-            gamma = _bs_gamma(spot, strike, equity_days_remaining(row["expiration"]), iv_pct)
-        if gamma is None or gamma <= 0:
-            continue
-
-        exposure = abs(gamma) * oi * 100 * spot * spot * 0.01
+        live = live_fields.get((side,strike), {}) if mode == 'intraday' else {}
+        if live.get('iv') is not None:
+            row['iv'] = live['iv']
+        row['volume'] = live.get('volume',row.get('volume'))
+        valued_rows.append(row)
         bucket = by_strike[strike]
-        oi_change = oi_to.get((side, strike), 0) - oi_from.get((side, strike), 0)
-        if side == "c":
-            bucket["call_gex"] += exposure
-            bucket["call_oi"] += int(oi)
-            bucket["call_oi_change"] += oi_change
-            bucket["call_volume"] += int(volume or 0)
-        else:
-            bucket["put_gex"] += exposure
-            bucket["put_oi"] += int(oi)
-            bucket["put_oi_change"] += oi_change
-            bucket["put_volume"] += int(volume or 0)
+        prefix = 'call' if side=='c' else 'put'
+        bucket[prefix+'_oi'] += int(_num(row.get('oi')) or 0)
+        bucket[prefix+'_volume'] += int(_num(row.get('volume')) or 0)
+    gex = compute_gex(valued_rows,spot,asof=valuation_at)
+    for row in gex['gamma_by_strike']:
+        by_strike[row['strike']]['call_gex'] = row['call']
+        by_strike[row['strike']]['put_gex'] = row['put']
+    # Aggregate the two date snapshots once per strike, not once per expiry.
+    for strike,bucket in by_strike.items():
+        for side,prefix in (('c','call'),('p','put')):
+            bucket[prefix+'_oi_change'] = oi_to.get((side,strike),0)-oi_from.get((side,strike),0) if (side,strike) in oi_from and (side,strike) in oi_to else None
 
     ordered = sorted(by_strike)
     if not ordered:
@@ -283,9 +272,9 @@ def data_api():
     total_call = sum(v["call_gex"] for v in by_strike.values())
     total_put = sum(v["put_gex"] for v in by_strike.values())
     gross, net = total_call + total_put, total_call - total_put
-    pin = max(by_strike, key=lambda k: by_strike[k]["call_gex"] + by_strike[k]["put_gex"])
-    call_wall = max(by_strike, key=lambda k: by_strike[k]["call_gex"])
-    put_wall = max(by_strike, key=lambda k: by_strike[k]["put_gex"])
+    pin = gex.get("pin_strike")
+    call_wall = max(by_strike, key=lambda k: by_strike[k]["call_gex"]) if total_call else None
+    put_wall = max(by_strike, key=lambda k: by_strike[k]["put_gex"]) if total_put else None
     return jsonify({
         "symbol": symbol,
         "expiration": expiration,
@@ -297,7 +286,14 @@ def data_api():
             "to_fetch_ts": oi_to_stamp,
         },
         "mode": mode,
+        "gamma_method": "Current spot/time model from contract IV; saved mode retains saved IV",
         "market_source": market_source,
+        "valuation_at": valuation_at.isoformat(),
+        "engine_version": gex["engine_version"], "input_hash": gex["input_hash"],
+        "model_quality": gex["model_quality"], "model_assumption": gex["assumption"],
+        "snapshot_sources": sorted({str(r.get("data_source") or "legacy") for r in valued_rows}),
+        "snapshot_dates": sorted({str(r.get("date")) for r in valued_rows}),
+        "expiry_snapshots": {r["expiration"]: r.get("fetch_ts") for r in valued_rows},
         "live_note": live_note,
         "spot": spot,
         "spot_source": spot_source,
@@ -309,10 +305,13 @@ def data_api():
             "abs_gex": gross,
             "call_gex": total_call,
             "put_gex": total_put,
-            "gex_ratio": (total_call / total_put) if total_put else None,
-            "sentiment": (total_call / gross * 100) if gross else 50,
-            "regime": "Positive gamma / mean-reversion tendency" if net >= 0 else "Negative gamma / trend-amplification tendency",
+            "gex_ratio": gex["gex_ratio"],
+            "call_put_gex_ratio": (total_call / total_put) if total_put else None,
+            "gamma_flip": gex["gamma_flip"],
+            "sentiment": (total_call / gross * 100) if gross else None,
+            "regime": "Unqualified model inputs" if gex["model_quality"] != "OK" else "Positive gamma / mean-reversion tendency" if net > 0 else "Negative gamma / trend-amplification tendency" if net < 0 else "Balanced model gamma",
             "max_gamma_strike": pin,
+            "wall_method": "Largest call/put model gamma exposure; scored OI support/resistance is a separate measure",
             "call_wall": call_wall,
             "put_wall": put_wall,
         },

@@ -4,202 +4,47 @@
 from flask import Blueprint, jsonify, request, Response, render_template_string
 import math, os, sqlite3
 from datetime import date, datetime, timedelta
+from ..services.market_clock import market_today, session_bounds
+from ..services.option_models import equity_days_remaining
+from ..services.gex_engine import iv_percent
 
 gex_pine_bp = Blueprint("gex_pine", __name__, url_prefix="/gex")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-@gex_pine_bp.route("/pine")
+@gex_pine_bp.route('/pine')
 def gex_pine_export():
+    """Legacy 22-field CSV, now sourced from the same canonical overview.
+    Missing price levels use -1 in CSV only; no artificial gamma flip.
     """
-    Returns 22 comma-separated floats for Pine Script.
-    CSV order:
-      0=spot 1=gamma_flip 2=pin 3=max_pain
-      4=sigma_high 5=sigma_low
-      6-8=call_walls(1-3) 9-11=put_walls(1-3)
-      12=total_gex 13=gross_gex 14=gex_ratio
-      15=pcr 16=iv_atm 17=dte 18=score 19=confidence
-      20=breakout 21=breakdown
-    Price levels default to -1 if unavailable.
-    GEX values default to 0.
-
-    breakout/breakdown (V105) use the same formula as the app's own
-    Daily Plan / Key Levels panel (spy_strategies._build_trade_plan):
-    breakout = spot + 0.4*sigma_1d, breakdown = spot - 0.5*sigma_1d.
-    These were missing from this export entirely before V105, which is
-    why the TradingView chart never had BREAKOUT/BREAKDOWN lines even
-    though the in-app Key Levels panel always showed them.
-    """
-    from .spy_strategies import (
-        _compute_ta, _future_exps, _oi_rows, _compute_gex,
-        _walls, _score_gex_walls, _five_factor_score, _pick_exp, _finite_number,
-        compute_gex_reliability,
-    )
-    import yfinance as yf
-
-    sym = (request.args.get("symbol") or "SPY").upper()
-    sel_expiry = request.args.get("expiry", "")
-    want_json = request.args.get("fmt", "") == "json"
-
-    def _s(v, default=-1):
-        try:
-            f = float(v)
-            return round(f, 4) if (f is not None and math.isfinite(f)) else default
-        except Exception:
-            return default
-
+    symbol=(request.args.get('symbol') or 'SPY').upper()
+    expiry=request.args.get('expiry') or None
     try:
-        ta = _compute_ta(sym) or {}
-        spot_snapshot = None
-        try:
-            from ..services.market import get_spot_snapshot
-            spot_snapshot = get_spot_snapshot(sym)
-        except Exception:
-            spot_snapshot = None
-
-        spot = _s((spot_snapshot or {}).get("price"), -1)
-        if spot <= 0:
-            spot = _s(ta.get("price"), -1)
-        if spot <= 0:
-            err = {"error": "Could not fetch spot price for " + sym}
-            return (jsonify(err), 500) if want_json else Response("-1," * 21 + "-1", mimetype="text/plain")
-
-        # Keep all GEX/expected-move calculations anchored to the freshest available
-        # market price.  Before the open this will usually be the latest premarket
-        # yfinance bar; during RTH it is the latest regular intraday bar; after the
-        # close it can be the latest after-hours bar.
-        ta["price"] = spot
-
-        iv_atm = _s(ta.get("iv_est", 20.0), 20.0)
-        exps = _future_exps(sym) or []
-
-        if sel_expiry and sel_expiry in exps:
-            exp = sel_expiry
-            dte = max(1, (datetime.strptime(exp, "%Y-%m-%d").date() - date.today()).days)
-        else:
-            exp, dte = _pick_exp(exps, 0, 5, 0) if exps else (None, 0)
-
-        if not exp:
-            try:
-                exps2 = list(yf.Ticker(sym).options[:4])
-                exp = exps2[0] if exps2 else None
-                if exp:
-                    dte = max(1, (datetime.strptime(exp, "%Y-%m-%d").date() - date.today()).days)
-            except Exception:
-                pass
-
-        rows = _oi_rows(sym, exp) if exp else []
-        gex = _compute_gex(rows, spot, max(1, dte or 1), iv_atm) if rows else {}
-        sigma_1d = round(spot * (iv_atm / 100) / math.sqrt(252), 2) if spot > 0 else 0
-        sigma_h  = round(spot + sigma_1d, 2)
-        sigma_l  = round(spot - sigma_1d, 2)
-        walls_data = _walls(rows, spot) if rows else {}
-        wall_strength = _score_gex_walls(rows, spot, gex, side=5) if rows else {
-            "top_put_walls": [], "top_call_walls": [], "score": 0, "summary": "No OI rows"
-        }
-        walls_data = dict(walls_data or {})
-        if wall_strength.get("top_put_walls"):
-            walls_data["top_put_walls"] = [(w["strike"], w["oi"]) for w in wall_strength["top_put_walls"]]
-        if wall_strength.get("top_call_walls"):
-            walls_data["top_call_walls"] = [(w["strike"], w["oi"]) for w in wall_strength["top_call_walls"]]
-
-        gamma_flip = _s(gex.get("gamma_flip"), -1)
-        pin_strike = _s(gex.get("pin_strike"), -1)
-        max_pain   = _s(gex.get("max_pain"),   -1)
-        total_gex  = _s(gex.get("total_gex"),   0)
-        gross_gex  = _s(gex.get("gross_gex"),   0)
-        gex_ratio  = _s(gex.get("gex_ratio"),   0)
-        # V105: same formula as spy_strategies._build_trade_plan, so the
-        # app's own Daily Plan panel and this Pine export always agree.
-        breakout   = _s(round(spot + sigma_1d * 0.4, 2), -1) if spot > 0 else -1
-        breakdown  = _s(round(spot - sigma_1d * 0.5, 2), -1) if spot > 0 else -1
-
-        def _wall_strikes(key, n=3):
-            items = walls_data.get(key) or []
-            out = []
-            for item in items[:n]:
-                if isinstance(item, (list, tuple)) and len(item) >= 1:
-                    out.append(_s(item[0], -1))
-                elif isinstance(item, dict):
-                    out.append(_s(item.get("strike", -1), -1))
-                else:
-                    out.append(_s(item, -1))
-            while len(out) < n:
-                out.append(-1)
-            return out
-
-        cw = _wall_strikes("top_call_walls", 3)
-        pw = _wall_strikes("top_put_walls",  3)
-
-        all_rows = []
-        for e in (exps or [])[:5]:
-            all_rows.extend(_oi_rows(sym, e))
-        total_calls = sum(int(r.get("oi") or 0) for r in all_rows if r.get("type") == "call")
-        total_puts  = sum(int(r.get("oi") or 0) for r in all_rows if r.get("type") == "put")
-        pcr = round(total_puts / max(1, total_calls), 3)
-
-        score, confidence, regime, _ = _five_factor_score(
-            gex.get("total_gex", 0), pcr, 0, spot,
-            gex.get("pin_strike", spot), gex.get("gamma_flip", spot), rows,
-            gex_ratio=gex.get("gex_ratio"), max_pain=gex.get("max_pain"),
-        )
-        reliability = compute_gex_reliability(sym, spot, gex.get("total_gex", 0), iv_atm, dte or 1)
-        if (wall_strength or {}).get("score", 0) >= 75:
-            confidence = min(95, confidence + 5)
-
-        values = [
-            spot, gamma_flip, pin_strike, max_pain,
-            sigma_h, sigma_l,
-            cw[0], cw[1], cw[2],
-            pw[0], pw[1], pw[2],
-            total_gex, gross_gex, gex_ratio,
-            pcr, iv_atm, dte or 0, score, confidence,
-            breakout, breakdown,
-        ]
-        csv_str = ",".join(str(v) for v in values)
-
-        if want_json:
-            return jsonify({
-                "symbol": sym, "expiry": exp, "dte": dte,
-                "updated": datetime.now().strftime("%H:%M:%S"),
-                "spot": spot,
-                "spot_source": (spot_snapshot or {}).get("source") or "daily_close",
-                "spot_time": (spot_snapshot or {}).get("timestamp"),
-                "spot_prev_close": (spot_snapshot or {}).get("prev_close"),
-                "spot_change_pct": (spot_snapshot or {}).get("change_pct"),
-                "gamma_flip": gamma_flip, "pin_strike": pin_strike,
-                "max_pain": max_pain, "sigma_high": sigma_h, "sigma_low": sigma_l,
-                "breakout": breakout, "breakdown": breakdown,
-                "call_walls": cw, "put_walls": pw,
-                "call_wall_details": (wall_strength or {}).get("top_call_walls", [])[:3],
-                "put_wall_details": (wall_strength or {}).get("top_put_walls", [])[:3],
-                "wall_method": (wall_strength or {}).get("method"),
-                "total_gex": total_gex, "gross_gex": gross_gex, "gex_ratio": gex_ratio,
-                "pcr": pcr, "iv_atm": iv_atm, "score": score, "confidence": confidence,
-                "regime": regime,
-                "wall_strength": wall_strength,
-                "significant_walls": wall_strength,
-                "vix_overlay": {
-                    "vix": (reliability or {}).get("vix"),
-                    "note": "VIX is a risk/reliability overlay; wall ranking uses OI, OI change, proximity/Z-score, and GEX.",
-                    "reliability_score": (reliability or {}).get("score"),
-                    "trade_ok": (reliability or {}).get("trade_ok"),
-                },
-                "csv": csv_str,
-            })
-
-        return Response(
-            csv_str, mimetype="text/plain",
-            headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-cache"},
-        )
-
-    except Exception as e:
-        import traceback
-        tb = traceback.format_exc()
-        if want_json:
-            return jsonify({"error": str(e), "trace": tb[:600]}), 500
-        return Response("# error: " + str(e), mimetype="text/plain", status=500)
+        row=_market_overview_row(symbol,expiry)
+        spot=row['spot'];iv=row['iv_atm']
+        sigma=spot*(iv/100)/math.sqrt(365) if iv else None
+        strength=row.get('wall_strength') or {}
+        call_details=strength.get('top_call_walls') or []
+        put_details=strength.get('top_put_walls') or []
+        cw=[v['strike'] for v in call_details[:3]];pw=[v['strike'] for v in put_details[:3]]
+        cw+=([-1]*(3-len(cw)));pw+=([-1]*(3-len(pw)))
+        breakout=round(spot+.4*sigma,2) if sigma else None
+        breakdown=round(spot-.5*sigma,2) if sigma else None
+        values=[spot,row.get('gamma_flip'),row.get('pin'),row.get('max_pain'),
+                spot+sigma if sigma else None,spot-sigma if sigma else None,*cw,*pw,
+                row.get('net_gex'),row.get('gross_gex'),row.get('gex_ratio'),row.get('pcr'),iv,row.get('dte'),
+                row.get('score'),row.get('confidence'),breakout,breakdown]
+        csv=','.join(str(round(float(v),4) if v is not None else -1) for v in values)
+        if request.args.get('fmt')=='json':
+            return jsonify({**row,'total_gex':row.get('net_gex'),'pin_strike':row.get('pin'),
+                'call_walls':cw,'put_walls':pw,'call_wall_details':call_details[:3],'put_wall_details':put_details[:3],
+                'wall_method':strength.get('method'),'significant_walls':strength,
+                'sigma_high':spot+sigma if sigma else None,'sigma_low':spot-sigma if sigma else None,
+                'breakout':breakout,'breakdown':breakdown,'csv':csv})
+        return Response(csv,mimetype='text/plain',headers={'Access-Control-Allow-Origin':'*','Cache-Control':'no-cache'})
+    except (ValueError,RuntimeError,sqlite3.Error) as exc:
+        return jsonify(error=str(exc)),422
 
 
 def _render_gex_live_dashboard(sym: str, req_path: str, api_base: str):
@@ -250,7 +95,7 @@ def _saved_volume_snapshot(symbol, expiry):
     try:
         from ..config import DB_PATH
         con = sqlite3.connect(DB_PATH)
-        row = con.execute("SELECT MAX(date) FROM options WHERE symbol=? AND expiration=?", (symbol, expiry)).fetchone()
+        row = con.execute("SELECT MAX(date) FROM options_daily_latest WHERE symbol=? AND expiration=?", (symbol, expiry)).fetchone()
         saved_date = row[0] if row else None
         if not saved_date:
             con.close()
@@ -258,7 +103,7 @@ def _saved_volume_snapshot(symbol, expiry):
         totals = con.execute(
             """SELECT SUM(CASE WHEN lower(type)='call' THEN COALESCE(volume, 0) ELSE 0 END),
                       SUM(CASE WHEN lower(type)='put' THEN COALESCE(volume, 0) ELSE 0 END)
-                 FROM options WHERE symbol=? AND expiration=? AND date=?""",
+                 FROM options_daily_latest WHERE symbol=? AND expiration=? AND date=?""",
             (symbol, expiry, saved_date),
         ).fetchone()
         con.close()
@@ -393,11 +238,13 @@ def _theta_clock(rows, spot, dte, now_et, net_gex, pin, put_wall, call_wall, liv
     if dte != 0:
         return {"available": False, "note": "Theta Clock is shown only for the current 0DTE expiry."}
 
-    session_open = 9 * 60 + 30
-    session_close = 16 * 60
-    clock_minutes = now_et.hour * 60 + now_et.minute
-    remaining = max(0, min(390, session_close - max(session_open, clock_minutes)))
-    elapsed = max(0, min(390, clock_minutes - session_open))
+    bounds = session_bounds(now_et.date())
+    if not bounds:
+        return {"available": False, "note": "No regular equity session today."}
+    opened, closed = bounds
+    session_minutes = (closed-opened).total_seconds()/60
+    remaining = max(0., (closed-max(opened,now_et)).total_seconds()/60)
+    elapsed = max(0., min(session_minutes,(now_et-opened).total_seconds()/60))
     if remaining <= 0:
         return {"available": False, "note": "Regular session is closed; no 0DTE time remains."}
 
@@ -410,17 +257,19 @@ def _theta_clock(rows, spot, dte, now_et, net_gex, pin, put_wall, call_wall, liv
     for row in atm_rows:
         value = _number(row.get("iv"))
         if value and value > 0:
-            ivs.append(value * 100.0 if value <= 3 else value)
-    iv_pct = sum(ivs) / len(ivs) if ivs else 20.0
-    years_left = remaining / (252.0 * 390.0)
-    full_session_years = 1.0 / 252.0
+            ivs.append(iv_percent(row))
+    if not ivs:
+        return {"available": False, "note": "Observed ATM IV unavailable."}
+    iv_pct = sum(ivs) / len(ivs)
+    years_left = remaining / (365.0 * 1440.0)
+    full_session_years = session_minutes / (365.0 * 1440.0)
     call_iv = next((_number(row.get("iv")) for row in atm_rows if row.get("type") == "call"), None)
     put_iv = next((_number(row.get("iv")) for row in atm_rows if row.get("type") == "put"), None)
-    call_iv = (call_iv * 100.0 if call_iv and call_iv <= 3 else call_iv) or iv_pct
-    put_iv = (put_iv * 100.0 if put_iv and put_iv <= 3 else put_iv) or iv_pct
+    call_iv = (call_iv * 100.0 if call_iv else None) or iv_pct
+    put_iv = (put_iv * 100.0 if put_iv else None) or iv_pct
     live_straddle_model = _bs_option_value(spot, atm, years_left, call_iv, "call") + _bs_option_value(spot, atm, years_left, put_iv, "put")
     open_straddle_model = _bs_option_value(spot, atm, full_session_years, call_iv, "call") + _bs_option_value(spot, atm, full_session_years, put_iv, "put")
-    daily_em = spot * (iv_pct / 100.0) / math.sqrt(252.0)
+    daily_em = spot * (iv_pct / 100.0) / math.sqrt(365.0)
     remaining_em = spot * (iv_pct / 100.0) * math.sqrt(years_left)
     positive_gamma = (net_gex or 0) > 0
     inside_walls = bool(put_wall and call_wall and put_wall <= spot <= call_wall)
@@ -508,7 +357,7 @@ def _theta_clock(rows, spot, dte, now_et, net_gex, pin, put_wall, call_wall, liv
 def _market_overview_row(symbol, target_expiry=None):
     """Saved GEX/OI plus request-time 0DTE chain and tomorrow-expiry volume."""
     from .spy_strategies import (
-        _compute_ta, _compute_gex, _score_gex_walls, _five_factor_score,
+        _compute_ta, _compute_gex, _score_gex_walls, _five_factor_score, _walls, _oi_change_filter_context,
         _bs_gamma, _compute_skew_rr, _vix_context, _canonical_gex_input,
         _future_exps,
     )
@@ -564,12 +413,14 @@ def _market_overview_row(symbol, target_expiry=None):
         item["type"] = side
         normalized.append(item)
     rows = normalized
-    gex = _compute_gex(rows, spot, max(1, dte), iv_atm) if rows else {}
-    wall_strength = _score_gex_walls(rows, spot, gex, side=5) if rows else {}
+    gex = _compute_gex(rows, spot, equity_days_remaining(expiry), iv_atm) if rows else {}
+    sigma_1d = spot*(iv_atm/100)/math.sqrt(365) if iv_atm else 0.
+    wall_strength = _walls(rows,spot,gex_info=gex,sigma_1d=sigma_1d,
+                           oi_change_filter=_oi_change_filter_context(symbol,rows,expiry=expiry,source='canonical_gex_input')) if rows else {}
     calls_oi = sum(int(row.get("oi") or 0) for row in rows if row["type"] == "call")
     puts_oi = sum(int(row.get("oi") or 0) for row in rows if row["type"] == "put")
     oi_pcr = round(puts_oi / max(calls_oi, 1), 3)
-    skew_rr = _compute_skew_rr(rows, spot, max(1, dte), iv_atm)
+    skew_rr = _compute_skew_rr(rows, spot, equity_days_remaining(expiry), iv_atm)
     vix_ctx = _vix_context()
     score, confidence, regime, _ = _five_factor_score(
         gex.get("total_gex", 0), oi_pcr, skew_rr, spot,
@@ -579,28 +430,15 @@ def _market_overview_row(symbol, target_expiry=None):
         gex_strength_pct=gex.get("net_gex_share_pct"),
     )
     gex_input_signature = canonical_input.get("signature") or {}
-    if gex_input_signature.get("gex_quality") != "OK":
+    if gex.get('model_quality') != 'OK':
+        gex_input_signature = {**gex_input_signature,'gex_quality':gex.get('model_quality') or 'UNAVAILABLE'}
+    if gex_input_signature.get("gex_quality") != "OK" or gex.get("model_quality") != "OK":
         score, confidence, regime = 0, min(confidence, 30), "UNQUALIFIED GEX SNAPSHOT"
     top_puts, top_calls = wall_strength.get("top_put_walls") or [], wall_strength.get("top_call_walls") or []
-    put_wall = _number(top_puts[0].get("strike")) if top_puts else None
-    call_wall = _number(top_calls[0].get("strike")) if top_calls else None
+    put_wall = _number(wall_strength.get("support"))
+    call_wall = _number(wall_strength.get("resistance"))
 
-    gamma_by_strike = {}
-    for option in rows:
-        strike, oi = _number(option.get("strike")), _number(option.get("oi"), 0)
-        if strike is None or not oi:
-            continue
-        gamma = _number(option.get("gamma"))
-        if gamma is None or gamma <= 0:
-            strike_iv = _number(option.get("iv"), iv_atm) or iv_atm
-            gamma = _bs_gamma(spot, strike, max(1, dte), strike_iv * 100 if strike_iv <= 3 else strike_iv)
-        if gamma is None or gamma <= 0:
-            continue
-        exposure = abs(gamma * oi * 100 * spot * spot * 0.01)
-        item = gamma_by_strike.setdefault(strike, {"strike": strike, "call": 0.0, "put": 0.0})
-        # Preserve put magnitude as a positive number in data. The renderer
-        # alone applies the negative sign, preventing accidental double signs.
-        item[option["type"]] += exposure
+    gamma_by_strike = {r['strike']:dict(r) for r in gex.get('gamma_by_strike',[])}
     gamma_by_strike = sorted(gamma_by_strike.values(), key=lambda item: abs(item["strike"] - spot))[:36]
     gamma_by_strike.sort(key=lambda item: item["strike"])
     gamma_totals = {"call": round(sum(item["call"] for item in gamma_by_strike), 2), "put": round(sum(item["put"] for item in gamma_by_strike), 2)}
@@ -613,7 +451,10 @@ def _market_overview_row(symbol, target_expiry=None):
     return {
         "symbol": symbol, "expiry": expiry, "dte": dte,
         "chain_source": source, "spot": spot,
+        "confidence_kind":"heuristic_score_not_calibrated_probability",
         "chain_asof": canonical_input.get("fetched_at"),
+        "engine_version": gex.get("engine_version"), "input_hash": gex.get("input_hash"),
+        "model_quality": gex.get("model_quality"), "model_assumption": gex.get("assumption"),
         "gex_input": gex_input_signature,
         "gex_quality": gex_input_signature.get("gex_quality"),
         "gex_input_cache_age_seconds": canonical_input.get("cache_age_seconds"),
@@ -621,6 +462,8 @@ def _market_overview_row(symbol, target_expiry=None):
         "spot_source": spot_snapshot.get("source") or "technical fallback",
         "regime": regime, "score": score, "confidence": confidence,
         "net_gex": _number(gex.get("total_gex"), 0),
+        "gross_gex": gex.get('gross_gex'), "gex_ratio": gex.get('gex_ratio'),
+        "wall_strength": wall_strength,
         "gex_strength": _number(gex.get("regime_strength"), 0),
         "gex_strength_label": gex.get("regime_strength_label"),
         "net_gex_share_pct": _number(gex.get("net_gex_share_pct"), 0),
@@ -741,7 +584,7 @@ function gammaChart(x){var data=x.gamma_by_strike||[];if(!data.length)return '<p
 function levels(items,side){return(items||[]).map(function(x){return '$'+n(x.strike)+' ('+n(x[side+'_volume'])+')'}).join(', ')||'—'}
 function tomorrow(x){var f=x.tomorrow_flow||{};if(!f.available)return '<div class=flow><b>Tomorrow view</b><p class=muted>'+((f.error)||'Tomorrow expiry unavailable.')+'</p></div>';return '<div class=flow><b>Tomorrow view — '+f.expiry+' (today\'s volume)</b><p>'+f.commentary+'</p><p class=muted>Top calls: '+levels(f.top_calls,'call')+'<br>Top puts: '+levels(f.top_puts,'put')+'<br>Tomorrow-expiry P/C volume: '+n(f.put_call_volume_ratio)+'</p></div>'}
 function thetaClock(x){var t=x.theta_clock||{};if(!t.available)return '<div class=clock><b>0DTE Theta Clock</b><p class=muted>'+((t.note)||'Unavailable.')+'</p></div>';function d(v){return v==null?'—':(v.dollars>=0?'+':'')+n(v.dollars)+' ('+n(v.remaining_em)+'× remaining EM)'}var c=t.trade_commentary||{};var commentary=c.label?'<div class=trade-commentary><b>Trade commentary — '+c.label+'</b><p><b>Strategy:</b> '+c.strategy+'</p><p><b>Trigger:</b> '+c.trigger+'</p><p><b>Invalidation:</b> '+c.invalidation+'</p><p class=muted>'+c.risk+'</p></div>':'';return '<div class=clock><b>0DTE Theta Clock — '+n(t.minutes_remaining)+' min remaining</b>'+row('ATM / ATM IV',n(t.atm_strike)+' / '+n(t.atm_iv_pct)+'%')+row('Daily / remaining EM',n(t.daily_expected_move)+' / '+n(t.remaining_expected_move))+row('Half-EM shelves',n(t.half_shelves.lower)+' / '+n(t.half_shelves.upper))+row('ATM straddle model now',n(t.model_atm_straddle))+row('Model time value spent',n(t.model_time_value_spent))+row('Pin distance',d(t.pin_distance))+row('Put / call wall distance',d(t.put_wall_distance)+' / '+d(t.call_wall_distance))+'<p><b>Posture:</b> '+t.posture+'</p>'+commentary+'<p class=muted>'+t.note+'</p></div>'}
-function card(x){var l=x.live_volume||{},s=x.saved_volume||{},g=x.gamma_totals||{},q=x.gex_input||{},dc=(l.call_volume||0)-(s.call_volume||0),dp=(l.put_volume||0)-(s.put_volume||0),klass=(x.regime||'').toLowerCase().includes('positive')?'good':'bad',quality=x.gex_quality||'UNKNOWN',netText=n(x.net_gex)+(quality==='OK'?' ('+n(x.net_gex_share_pct)+'% of gross)':' (unqualified)');return '<section class=card><h2>'+x.symbol+' <small class=muted>'+x.expiry+' • '+x.dte+' DTE</small></h2><p class=muted>Chain: '+x.chain_source+'</p>'+row('GEX snapshot quality',quality)+(quality==='OK'?'':row('Call / put OI balance',n(q.oi_balance_pct)+'%'))+row('Regime',x.regime,klass)+row('Live spot',n(x.spot))+row('Price location',x.location)+row('Net GEX',netText)+row('Gamma flip',n(x.gamma_flip))+row('Balance pin',n(x.pin))+row('Max pain',n(x.max_pain))+row('Put / call wall',n(x.put_wall)+' / '+n(x.call_wall))+row('Live call / put volume',n(l.call_volume)+' / '+n(l.put_volume))+row('Live put/call volume',n(x.live_pcv))+row('Chart call / put gamma',n(g.call)+' / '+n(g.put))+row('Volume vs saved','C '+(dc>=0?'+':'')+n(dc)+' • P '+(dp>=0?'+':'')+n(dp))+'<p><b>Read:</b> '+x.trade_read+'</p>'+thetaClock(x)+tomorrow(x)+gammaChart(x)+'</section>'}
+function card(x){var l=x.live_volume||{},s=x.saved_volume||{},g=x.gamma_totals||{},q=x.gex_input||{},dc=(l.call_volume||0)-(s.call_volume||0),dp=(l.put_volume||0)-(s.put_volume||0),klass=(x.regime||'').toLowerCase().includes('positive')?'good':'bad',quality=x.gex_quality||'UNKNOWN',netText=n(x.net_gex)+(quality==='OK'?' ('+n(x.net_gex_share_pct)+'% of gross)':' (unqualified)');return '<section class=card><h2>'+x.symbol+' <small class=muted>'+x.expiry+' • '+x.dte+' DTE</small></h2><p class=muted>Chain: '+x.chain_source+'</p>'+row('GEX snapshot quality',quality)+(quality==='OK'?'':row('Call / put OI balance',n(q.oi_balance_pct)+'%'))+row('Regime',x.regime,klass)+row('Live spot',n(x.spot))+row('Price location',x.location)+row('Net GEX',netText)+row('Gamma flip',n(x.gamma_flip))+row('Balance pin',n(x.pin))+row('Max pain',n(x.max_pain))+row('Scored OI put / call level',n(x.put_wall)+' / '+n(x.call_wall))+row('Live call / put volume',n(l.call_volume)+' / '+n(l.put_volume))+row('Live put/call volume',n(x.live_pcv))+row('Chart call / put gamma',n(g.call)+' / '+n(g.put))+row('Volume vs saved','C '+(dc>=0?'+':'')+n(dc)+' • P '+(dp>=0?'+':'')+n(dp))+'<p><b>Read:</b> '+x.trade_read+'</p>'+thetaClock(x)+tomorrow(x)+gammaChart(x)+'</section>'}
 function draw(){grid.innerHTML=overviewRows.map(card).join('')||'<p>No GEX data is available.</p>'}document.querySelectorAll('[data-mode]').forEach(function(b){b.onclick=function(){mode=b.dataset.mode;document.querySelectorAll('[data-mode]').forEach(function(x){x.classList.toggle('active',x===b)});draw()}});async function load(){statusEl.textContent='Loading live 0DTE GEX and tomorrow-expiry volume…';diagnostic('requesting /gex/market-overview?format=json');try{var r=await gexFetch('/gex/market-overview?format=json',{cache:'no-store'}),raw=await r.text();if(!r.ok)throw new Error('HTTP '+r.status+': '+raw.slice(0,180));var d=JSON.parse(raw);overviewRows=d.results||[];window.gexOverviewUpdated=Date.now();draw();var apiErrors=(d.errors||[]).map(function(e){return e.symbol+': '+e.error}).join(' | ');statusEl.textContent='Updated '+d.updated+(apiErrors?' • '+apiErrors:'');diagnostic('API responded: '+overviewRows.length+' card(s)'+(apiErrors?'; errors: '+apiErrors:'; no API errors.'))}catch(e){statusEl.textContent='Could not load overview: '+e.message;diagnostic('API request failed — '+e.message);throw e}}gexRefresh.register('overview','Market Overview',load);intervalSelect.onchange=()=>gexRefresh.setOverride('overview',intervalSelect.value);refreshButton.onclick=()=>gexRefresh.request('overview');gexRefresh.request('overview');
 """
 
@@ -878,3 +721,4 @@ _DELTA_FLOW_SCRIPT = r"""
 
 })();
 """
+

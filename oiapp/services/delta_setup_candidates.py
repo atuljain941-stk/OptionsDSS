@@ -54,5 +54,6 @@ def candidates(snapshot, now, interval=2):
         room=min(abs(w-p) for w in ahead)/risk if ahead else None
         for kind,hit in (("reversal",reversal),("continuation",continuation),("gamma breakout" if sign==1 else "gamma breakdown",bool(crossed) and sign*(c["ema13"]-c["ema50"])>0)):
             if hit:
-                out.append({"setup":side+" "+kind,"direction":side,"bar":f["bar"],"entry":p,"stop":stop,"target":p+sign*risk,"price_baseline":kind in ("reversal","continuation"),"flow_pass":flow,"gamma_pass":gamma_ok and room is not None and room>=1,"gamma_room_r":room,"provider_coverage":provider})
+                out.append({"setup":side+" "+kind,"direction":side,"bar":f["bar"],"entry":p,"stop":stop,"target":p+sign*risk,"price_baseline":kind in ("reversal","continuation"),"flow_pass":flow,"gamma_pass":gamma_ok,"rr_warning":"Limited gamma room" if room is not None and room<1 else None,"gamma_room_r":room,"provider_coverage":provider})
     return out
+

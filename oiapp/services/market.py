@@ -194,11 +194,21 @@ def get_spot_snapshot(symbol: str):
     snap=feed.get_snapshot(sanitize_symbol(symbol))
     if snap.get('status')!='live':
         return None
-    price=next((snap.get(k) for k in ('last','mid','mark') if snap.get(k) is not None),None)
-    price=_finite_float(price)
+    bid,ask=_finite_float(snap.get('bid')),_finite_float(snap.get('ask'))
+    price_field='mid' if bid is not None and ask is not None and 0<bid<=ask else 'mark' if _finite_float(snap.get('mark')) else 'last'
+    price=(bid+ask)/2 if price_field=='mid' else _finite_float(snap.get(price_field))
     if price is None or price<=0:
         return None
-    return dict(symbol=symbol,price=float(price),source='tastytrade',timestamp=snap.get('updated_at'),prev_close=None,change_pct=None)
+    from .market_clock import market_now, parse_market_stamp
+    stamp = snap.get('updated_at')
+    try:
+        age = (market_now()-parse_market_stamp(stamp)).total_seconds() if stamp else None
+    except (ValueError,TypeError):
+        age = None
+    return dict(symbol=symbol,price=float(price),source='tastytrade',price_field=price_field,timestamp=stamp,
+                age_seconds=age,stale=age is None or age < -5 or age > 120,
+                freshness='verified' if age is not None and -5 <= age <= 120 else 'stale_or_unverified',
+                prev_close=None,change_pct=None)
 
 
 def get_spot(symbol: str):

@@ -1,5 +1,5 @@
 """
-Shared spot-price cache — fetches from yfinance with a 5-min TTL.
+Shared current-quote cache with explicit provider freshness checks.
 All scanners and strategy import from here so there's one cache,
 not N separate calls per symbol per request.
 """
@@ -8,7 +8,7 @@ import threading
 
 _cache: dict[str, tuple[float, float]] = {}   # symbol -> (price, fetched_at)
 _lock  = threading.Lock()
-TTL    = 300   # seconds before a refresh
+TTL    = 15   # seconds before a refresh
 
 
 def get_spot(symbol: str) -> float | None:
@@ -20,7 +20,7 @@ def get_spot(symbol: str) -> float | None:
             if now - fetched_at < TTL:
                 return price
 
-    # Outside lock: do the slow yfinance call
+    # Refresh from the configured Tastytrade quote adapter outside the lock.
     price = _fetch(symbol)
 
     with _lock:
@@ -44,29 +44,9 @@ def get_spot_and_prev(symbol: str) -> tuple[float | None, float | None]:
 
 
 def _fetch(symbol: str) -> float | None:
+    from ..services.market import get_spot_snapshot
     try:
-        import yfinance as yf
-        import signal
-
-        def _alarm(s, f):
-            raise TimeoutError()
-
-        # SIGALRM only works on Unix; skip gracefully on Windows
-        try:
-            signal.signal(signal.SIGALRM, _alarm)
-            signal.alarm(6)
-        except (AttributeError, OSError):
-            pass
-
-        try:
-            df = yf.Ticker(symbol).history(period="1d")
-            result = float(df["Close"].iloc[-1]) if not df.empty else None
-        finally:
-            try:
-                signal.alarm(0)
-            except (AttributeError, OSError):
-                pass
-
-        return result
-    except Exception:
+        snapshot = get_spot_snapshot(symbol) or {}
+        return float(snapshot['price']) if snapshot.get('price') and not snapshot.get('stale',True) else None
+    except (ValueError,TypeError,KeyError,RuntimeError):
         return None
