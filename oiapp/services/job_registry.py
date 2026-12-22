@@ -276,6 +276,10 @@ def paused_etf(rows):
 
 
 def enabled_from_rows(key, rows):
+    # MRT Live is explicitly controlled on its own page. Require a saved ON
+    # row (missing rows stay OFF), without resuming any globally paused job.
+    if key == "mrt_live":
+        return key in rows and bool(rows[key]["enabled"])
     paused = _GLOBAL_PAUSE_KEY not in rows or bool(rows[_GLOBAL_PAUSE_KEY]["enabled"])
     if paused and key != "premarket_context_plan":
         if key != "etf_execution" or not paused_etf(rows) or key not in rows:
@@ -287,12 +291,10 @@ def enabled_from_rows(key, rows):
 
 
 def is_globally_paused() -> bool:
-    """When true, is_enabled() returns False for every job regardless of
-    each job's own individual enabled/disabled state -- a single master
-    switch for 'pause all background processing' (e.g. during active
-    trading hours when you want the app maximally responsive), without
-    overwriting anyone's per-job preferences. Turning this back off
-    restores every job to whatever its own individual setting already was.
+    """Whether ordinary background jobs are globally paused. MRT Live follows
+    its explicitly saved page switch independently. The existing premarket
+    and opt-in ETF exceptions also keep their established behavior. Turning
+    the global pause off restores other jobs' individual preferences.
 
     Defaults to PAUSED (True) when no explicit preference has been saved
     yet -- background processes do not run out of the box; you opt in by

@@ -16,7 +16,12 @@ from werkzeug.serving import make_server
 def run(out):
     out.mkdir(parents=True, exist_ok=True)
     fixture.monitor.install()
-    fixture.registry.set_global_pause(False)
+    fixture.registry.set_global_pause(True)
+    fixture.registry.set_enabled("momentum_radar", True)
+
+    def assert_isolated():
+        assert fixture.registry.is_globally_paused()
+        assert not fixture.registry.is_enabled("momentum_radar")
     app = Flask(__name__, template_folder=str(fixture.ROOT/"templates"),
                 static_folder=str(fixture.ROOT/"oiapp/static"), static_url_path="/static")
     app.register_blueprint(importlib.import_module(fixture.PKG+".scanners.mrt_monitor").bp)
@@ -43,8 +48,12 @@ def run(out):
             assert page.locator('[data-tf="4h"]').is_checked()
             page.locator("#monitoring").check()
             page.wait_for_function("document.querySelector('#runtime').textContent==='Monitoring enabled'")
+            assert page.locator("#backgroundStatus").inner_text() == "Other background jobs paused"
+            assert_isolated()
             page.reload()
             page.wait_for_function("document.querySelector('#monitoring').checked")
+            assert fixture.monitor.view()["running"]
+            assert_isolated()
             assert not page.locator("#telegram").is_checked()
             page.locator("#telegram").check()
             page.wait_for_function("document.querySelector('#message').textContent==='Settings saved.'")
@@ -84,12 +93,15 @@ def run(out):
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.locator("#monitoring").uncheck()
             page.wait_for_function("document.querySelector('#runtime').textContent==='Monitoring OFF'")
+            assert not fixture.registry.is_enabled(fixture.monitor.KEY)
+            assert_isolated()
             page.reload()
             page.wait_for_function("document.querySelector('#runtime').textContent==='Monitoring OFF'")
             assert not page.locator("#telegram").is_checked()
             assert not errors, errors
             results.append(dict(chromium=browser.version, errors=errors, persistent_switches=True,
-                                saved_symbols=True, alert_filter=True, live_provider_verified=False))
+                                saved_symbols=True, alert_filter=True, global_pause_preserved=True,
+                                unrelated_job_stayed_paused=True, live_provider_verified=False))
             browser.close()
     except BaseException as exc:
         if "page" in locals() and not page.is_closed():
