@@ -484,6 +484,7 @@ class Candles(unittest.TestCase):
         stock = dict(symbol="SPY", calendar="NYSE", session="extended")
         self.assertEqual(data.session_mode(stock, "1d"), "regular")
         self.assertEqual(data.session_mode(stock, "15m"), "extended")
+        self.assertEqual(data.session_mode(dict(symbol="SPY", calendar="NYSE"), "15m"), "regular")
 
     def test_provider_session_flags_cache_isolation_and_forming_prices(self):
         regular = self.cal()

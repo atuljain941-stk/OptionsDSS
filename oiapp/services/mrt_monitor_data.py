@@ -23,7 +23,7 @@ def session_mode(item, tf=None):
     if item["symbol"].startswith("/"):
         return "futures"
     # Standard daily/weekly stock candles use the regular-session close.
-    return "regular" if tf in ("1d", "1w") else item.get("session", "extended")
+    return "regular" if tf in ("1d", "1w") else item.get("session", "regular")
 
 
 def base_interval(tf):
