@@ -8,8 +8,9 @@ monitor is independent of the older Radar reversal/option monitor.
    import. Per-symbol switches preserve disabled symbols in the monitor list.
 2. Start with the default **1H → 5M**, RSIDiff90 ±20. Optional signed close–EMA13
    and EMA13–EMA50 stretch filters support ATR or percent, either/both.
-3. Save, then enable Monitoring. Enable Telegram separately if desired. The
-   shared Scheduler Hub must also be unpaused; this page never resumes other jobs.
+3. Save, then enable Monitoring on this page. Enable Telegram separately if
+   desired. Leave the global background-process pause ON: MRT Live runs from its
+   own saved switch, and other paused jobs remain paused.
 4. Leave the backend running. Closing the browser does not stop monitoring.
 
 ## Signals
@@ -68,6 +69,11 @@ application-DB write lock during network I/O. Saved settings use revisions to
 reject stale browser writes.
 
 Monitoring starts OFF on first installation and restores its saved state.
+Its page switch controls only MRT Live, independently of the global pause. The
+existing bounded dispatcher and cross-process lock still prevent duplicate work;
+no extra polling thread or browser-dependent worker is started. Turning Monitoring
+OFF stops new MRT work and suppresses queued delivery; an in-flight provider read
+may finish, but its results are discarded if the saved settings changed.
 Disabling Telegram keeps on-screen logging and cancels queued notifications;
 reenabling does not replay the quiet period. Notifications are atomically claimed,
 deduplicated and expire 120 seconds after the event candle. Recovery transitions
@@ -88,6 +94,7 @@ passing them does not establish strategy profitability or verify live credential
 The regression suite also checks mixed microsecond/nanosecond candle and calendar
 timestamps, including pandas 3 constructor defaults. Browser checks cover both
 master switches across reloads, expanded settings, the opportunity table, alert
-history/filtering, and desktop/mobile page widths. See PR #198's current checks
+history/filtering, desktop/mobile page widths, and page-controlled MRT operation
+with other background jobs paused. See the current PR's checks
 and screenshot artifacts for results on the published commit. No live broker
 credentials are used by these tests.

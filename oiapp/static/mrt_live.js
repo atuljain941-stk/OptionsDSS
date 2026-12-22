@@ -38,8 +38,9 @@
   }
   function render(data) {
     latest=data;
-    $('runtime').textContent=data.config.enabled?(data.running?'Monitoring enabled':data.paused?'Scheduler paused':'Scheduler disabled'):'Monitoring OFF';
+    $('runtime').textContent=data.config.enabled?(data.running?'Monitoring enabled':'Monitoring stopped'):'Monitoring OFF';
     $('runtime').className='badge '+(data.running?'bull':data.config.enabled?'warn':'');
+    $('backgroundStatus').textContent=data.paused?'Other background jobs paused':'';
     const active=data.setups.filter(p=>!terminal(p));
     $('counts').textContent=`${data.config.symbols.filter(s=>s.enabled).length} symbols · ${active.length} active setups`;
     const map=new Map(data.health.map(h=>[`${h.symbol}|${h.tf}`,h])); let rows=[];

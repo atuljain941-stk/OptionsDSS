@@ -318,6 +318,8 @@ def tick():
         deadline = monotonic()+10
         checked = 0
         for offset in range(len(pairs)):
+            if not job_registry.is_enabled(KEY):
+                break
             item, tf = pairs[_cursor % len(pairs)]
             _cursor += 1
             try:

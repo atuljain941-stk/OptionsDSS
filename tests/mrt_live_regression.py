@@ -12,7 +12,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import numpy as np
 import pandas as pd
@@ -160,6 +160,8 @@ class Persistence(unittest.TestCase):
         registry.set_global_pause(False)
 
     def setUp(self):
+        registry.set_global_pause(False)
+        self.addCleanup(registry.set_global_pause, False)
         days = pd.bdate_range(end=NOW.date(), periods=20)
         cal = pd.DataFrame(dict(market_open=days.tz_localize("UTC")+pd.Timedelta(hours=14, minutes=30),
                                 market_close=days.tz_localize("UTC")+pd.Timedelta(hours=21)), index=days)
@@ -249,13 +251,72 @@ class Persistence(unittest.TestCase):
         with monitor.db() as c:
             self.assertEqual(c.execute("SELECT status FROM alert_outbox").fetchone()[0], "failed")
 
-    def test_global_pause_is_honored(self):
-        self.enable()
+    def test_page_switch_runs_mrt_while_other_jobs_remain_paused(self):
         registry.set_global_pause(True)
-        self.addCleanup(registry.set_global_pause, False)
-        with patch.object(data, "load") as load:
+        for key in ("momentum_radar", "reversal_monitor", "background_refresh"):
+            registry.set_enabled(key, True)
+        with monitor.db() as c:
+            before = list(c.execute("SELECT * FROM scheduled_jobs_state WHERE job_key<>? ORDER BY job_key", (monitor.KEY,)))
+        cfg = self.enable()
+        status = monitor.view()
+        self.assertTrue(status["running"])
+        self.assertTrue(status["paused"])
+        self.assertTrue(registry.is_globally_paused())
+        self.assertTrue(registry.is_enabled(monitor.KEY))
+        for key in ("momentum_radar", "reversal_monitor", "background_refresh"):
+            self.assertFalse(registry.is_enabled(key))
+        with patch.object(data, "in_session", return_value=True), patch.object(monitor, "pair") as pair:
             monitor.tick()
-        load.assert_not_called()
+        self.assertEqual(pair.call_count, len(cfg["symbols"]))
+        monitor.install()  # saved ON preference survives restart registration
+        self.assertTrue(monitor.view()["running"])
+        with monitor.db() as c:
+            after = list(c.execute("SELECT * FROM scheduled_jobs_state WHERE job_key<>? ORDER BY job_key", (monitor.KEY,)))
+        self.assertEqual(before, after)
+        monitor.save(dict(cfg, enabled=False))
+        with patch.object(monitor, "pair") as pair:
+            monitor.tick()
+        pair.assert_not_called()
+        self.assertTrue(registry.is_globally_paused())
+
+    def test_mrt_requires_explicit_on_row_with_or_without_global_pause(self):
+        for pause in (None, False, True):
+            for enabled in (None, False, True):
+                rows = {}
+                if pause is not None:
+                    rows[registry._GLOBAL_PAUSE_KEY] = dict(enabled=int(pause))
+                if enabled is not None:
+                    rows[monitor.KEY] = dict(enabled=int(enabled))
+                self.assertEqual(registry.enabled_from_rows(monitor.KEY, rows), enabled is True)
+
+    def test_real_dispatcher_admits_only_mrt_under_global_pause(self):
+        registry.set_global_pause(True)
+        self.enable()
+        registry.set_enabled("momentum_radar", True)
+        path = ROOT/"oiapp/services/unified_scheduler.py"
+        spec = importlib.util.spec_from_file_location(PKG+".services.mrt_dispatch_test", path)
+        dispatcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dispatcher)
+        executor = MagicMock()
+        for key in (monitor.KEY, "momentum_radar"):
+            dispatcher._jobs[key] = dict(fn=MagicMock(), ready=None, interval_seconds=15,
+                                         low_priority=False, last_run=0, running=False)
+        self.addCleanup(registry.mark_finished, monitor.KEY)
+        with patch.object(dispatcher, "_get_executor", return_value=executor):
+            dispatcher._dispatch_once(NOW.timestamp())
+        self.assertEqual(executor.submit.call_count, 1)
+        self.assertEqual(executor.submit.call_args.args[1], monitor.KEY)
+        self.assertFalse(dispatcher._jobs["momentum_radar"]["running"])
+
+    def test_off_during_tick_stops_before_the_next_symbol(self):
+        registry.set_global_pause(True)
+        cfg = self.enable()
+        def stop(*args):
+            monitor.save(dict(cfg, enabled=False))
+        with patch.object(data, "in_session", return_value=True), patch.object(monitor, "pair", side_effect=stop) as pair:
+            monitor.tick()
+        self.assertEqual(pair.call_count, 1)
+        self.assertTrue(registry.is_globally_paused())
 
     def test_price_only_candidate_does_not_fetch_options_or_all_lower_frames(self):
         cfg = self.enable()
