@@ -13,6 +13,7 @@ import pandas as pd
 from .delta_flow import ET
 from .mrt_bars import schedule_for
 from .yf_session import yf
+from . import alert_source_policy
 
 _active = ContextVar("scan_prices", default=None)
 _cache = OrderedDict()
@@ -30,6 +31,8 @@ def scoped(fn):
             result = fn(*args, **kwargs)
             if isinstance(result,dict) and _active.get():
                 result.setdefault("prices", summary())
+                if alert_source_policy.current():
+                    result.setdefault('price_errors', dict(list(_active.get().get('errors', {}).items())[:32]))
             return result
         finally:
             _active.reset(token)
@@ -45,6 +48,16 @@ def summary():
     return {k:state.get(k,0) for k in ("cached","refreshed","unavailable")}
 
 
+def failure_message(benchmark=None):
+    state = _active.get() or {}
+    errors = state.get('errors', {})
+    detail = '; '.join(s+': '+reason for s, reason in list(errors.items())[:8])
+    lead = 'Fresh market data unavailable'
+    if benchmark and benchmark not in state.get('items', {}):
+        lead += ' for benchmark '+benchmark
+    return lead+('. '+detail if detail else '. Check provider connectivity and completed candle coverage.')
+
+
 def quote(symbol):
     if not active():
         return None
@@ -55,15 +68,19 @@ def quote(symbol):
 
 
 def _download(symbols):
-    return yf.download(symbols, period="1mo", interval="1h", group_by="ticker",
-                       auto_adjust=False, progress=False, threads=4, prepost=False,
+    cfg = alert_source_policy.current()
+    extended = cfg.get('candle_session') == 'extended'
+    return yf.download(symbols, period='60d' if extended else '6mo' if cfg.get('refresh_before_run') else '1mo',
+                       interval='30m' if extended else '1h', group_by="ticker",
+                       auto_adjust=False, progress=False, threads=4, prepost=extended,
                        ignore_tz=False, timeout=7)
 
 
 def _sessions(now):
     end = now.date()
-    cal = schedule_for((end-timedelta(days=45)).year,str(end))
-    return cal.loc[cal.market_open<=now].tail(24)
+    wide = bool(alert_source_policy.current())
+    cal = schedule_for((end-timedelta(days=260 if wide else 45)).year,str(end))
+    return cal.loc[cal.market_open<=now].tail(150 if wide else 24)
 
 
 def _parse(frame, cal, now):
@@ -122,6 +139,82 @@ def _parse(frame, cal, now):
                        "observed":now.isoformat(),"partial":bool(partial)})
 
 
+def _extended_calendar(now):
+    from .mrt_monitor_data import calendar
+    return calendar('NYSE', str((now-timedelta(days=100)).date()), str(now.date()), True)
+
+
+def _aggregate(frame, cal, now, width=60, unit=30):
+    """Aggregate exact session buckets; reject missing base candles."""
+    idx = pd.DatetimeIndex(frame.index).tz_convert('UTC')
+    days = pd.DatetimeIndex(idx.tz_convert(ET).date)
+    opened = pd.DatetimeIndex(days.map(cal.market_open))
+    closed = pd.DatetimeIndex(days.map(cal.market_close))
+    span, step = pd.Timedelta(minutes=width), pd.Timedelta(minutes=unit)
+    left = opened+((idx-opened)//span)*span
+    right = (left+span).where(left+span <= closed, closed)
+    valid = (idx>=opened)&(idx<closed)&(idx<=now)&((idx-opened)%step==pd.Timedelta(0))
+    work = frame.loc[valid].copy()
+    work['_left'], work['_right'] = left[valid], right[valid]
+    grouped = work.groupby('_left')
+    out = grouped.agg(AGG)
+    ends = grouped._right.first()
+    count = grouped.size()
+    expected = ((ends-out.index)/step).apply(math.ceil)
+    return out.loc[(ends<=now)&count.eq(expected)]
+
+
+def _parse_extended(frame, cal, now):
+    frame = frame[COLS].apply(pd.to_numeric, errors='coerce').dropna().sort_index()
+    frame.index = pd.DatetimeIndex(frame.index).tz_convert(ET)
+    valid = ((frame[COLS[:4]]>0)&(frame[COLS[:4]]<float('inf'))).all(axis=1)
+    valid &= (frame.Volume>=0)&(frame.Volume<float('inf'))
+    frame = frame.loc[valid & ~frame.index.duplicated(keep='last')]
+    extended = _extended_calendar(now)
+    eligible = extended.loc[extended.market_open<=now]
+    if eligible.empty or frame.empty:
+        raise ValueError('No extended-session candles')
+    row = eligible.iloc[-1]
+    frame = frame.loc[frame.index<=now]
+    last = frame.index[-1]
+    asof = min(last+pd.Timedelta(minutes=30), row.market_close, now)
+    if last<row.market_open or min(now,row.market_close)-asof>TTL:
+        raise ValueError('Stale extended-session quote')
+    hourly = _aggregate(frame, extended, now)
+    expected = max((min(r.market_close, r.market_open+((min(now,r.market_close)-r.market_open)//pd.Timedelta(hours=1))*pd.Timedelta(hours=1))-pd.Timedelta(hours=1)
+                    for _, r in eligible.iterrows() if min(now,r.market_close)-r.market_open>=pd.Timedelta(hours=1)), default=None)
+    if hourly.empty or expected not in hourly.index:
+        raise ValueError('Missing most recent completed extended hourly candle')
+    # Daily/weekly stock candles retain regular-session semantics.
+    days = pd.DatetimeIndex(frame.index.date)
+    opens, closes = pd.DatetimeIndex(days.map(cal.market_open)), pd.DatetimeIndex(days.map(cal.market_close))
+    regular = frame.loc[(frame.index>=opens)&(frame.index<closes)]
+    closed = regular.loc[regular.index+pd.Timedelta(minutes=30)<=now]
+    groups = closed.groupby(pd.DatetimeIndex(closed.index.date))
+    daily = groups.agg(AGG)
+    previous = cal.loc[cal.market_close<=now]
+    counts = ((previous.market_close-previous.market_open)/pd.Timedelta(minutes=30)).apply(math.ceil)
+    daily = daily.loc[groups.size().eq(counts.reindex(daily.index))]
+    if previous.empty or previous.index[-1] not in daily.index:
+        raise ValueError('Incomplete prior regular session for daily indicators')
+    current = None
+    live = cal.loc[(cal.market_open<=now)&(cal.market_close>now)]
+    if not live.empty:
+        today = regular.loc[regular.index>=live.iloc[-1].market_open]
+        if not today.empty:
+            current = today.groupby(pd.DatetimeIndex(today.index.date)).agg(AGG)
+    return dict(hourly=hourly, daily=daily, current=current, asof=asof, session=row.market_close,
+                calendar=extended, now=now,
+                quote=dict(price=float(frame.Close.iloc[-1]),bar_start=last.isoformat(),
+                           observed=now.isoformat(),partial=bool(last+pd.Timedelta(minutes=30)>now)))
+
+
+def completed_intraday(symbol, tf):
+    item = _active.get()['items'][symbol.upper()]
+    hourly = item['hourly'].copy()
+    return _aggregate(hourly, item['calendar'], item['now'], width=int(tf[0])*60, unit=60)
+
+
 def prepare(symbols, now=None, budget=90):
     """Share successful batches across sources. Never fall back to stale data."""
     state = _active.get()
@@ -130,46 +223,56 @@ def prepare(symbols, now=None, budget=90):
     now = pd.Timestamp(now or datetime.now(ET)).tz_convert(ET)
     symbols = list(dict.fromkeys(s.upper() for s in symbols))
     items = {}
-    state.update(items=items,cached=0,refreshed=0,unavailable=len(symbols))
+    errors = {}
+    state.update(items=items,cached=0,refreshed=0,unavailable=len(symbols),errors=errors)
+    policy = alert_source_policy.current()
+    extended = policy.get('candle_session') == 'extended'
+    force = policy.get('refresh_before_run', False)
     if not symbols:
         return []
     cal = _sessions(now)
     close = cal.iloc[-1].market_close
     deadline = monotonic()+min(90,budget)
     if not _lock.acquire(timeout=5):
+        errors.update({s:'Price refresh busy; retry next run' for s in symbols})
         return []
     try:
         missing = []
         for sym in symbols:
-            item = _cache.get(sym)
-            if (item and item["session"]==close and
+            cache_key = (sym, 'extended') if extended else sym
+            item = _cache.get(cache_key)
+            if (not force and item and not extended and item["session"]==close and
                     pd.Timedelta(0)<=min(now,close)-item["asof"]<=TTL and
                     not (item["asof"]<close<=now) and
                     not (item["asof"]<cal.iloc[-1].market_open+pd.Timedelta(hours=1)<=now)):
                 items[sym] = item
-                _cache.move_to_end(sym)
+                _cache.move_to_end(cache_key)
             else:
                 missing.append(sym)
         state["cached"] = len(items)
         for start in range(0,len(missing),32):
             if monotonic()>deadline:
+                errors.update({s:'Refresh time budget exceeded' for s in missing[start:]})
                 break
             batch = missing[start:start+32]
             try:
                 data = _download(batch)
-            except Exception:
+            except Exception as exc:
                 logging.getLogger(__name__).warning("Scanner price batch unavailable",exc_info=True)
+                errors.update({s:'Provider request failed: '+type(exc).__name__ for s in batch})
                 continue
             for sym in batch:
                 try:
                     df = data[sym] if isinstance(data.columns,pd.MultiIndex) else data
                     if df is data and len(batch)!=1:
-                        continue
-                    items[sym] = _cache[sym] = _parse(df,cal,now)
-                    _cache.move_to_end(sym)
+                        raise ValueError("Provider returned no per-symbol candles")
+                    cache_key = (sym, 'extended') if extended else sym
+                    items[sym] = _cache[cache_key] = (_parse_extended if extended else _parse)(df,cal,now)
+                    _cache.move_to_end(cache_key)
                     if len(_cache)>1800:
                         _cache.popitem(last=False)
-                except (KeyError,ValueError,TypeError,IndexError,AttributeError):
+                except (KeyError,ValueError,TypeError,IndexError,AttributeError) as exc:
+                    errors[sym] = str(exc)[:180] or type(exc).__name__
                     continue
         state.update(refreshed=len(items)-state["cached"],unavailable=len(symbols)-len(items))
         return [s for s in symbols if s in items]
@@ -183,6 +286,8 @@ def merge(symbol,raw,intraday):
     quote(symbol)
     item = _active.get()["items"][symbol.upper()]
     tail = item["hourly" if intraday else "daily"].copy()
+    if intraday and alert_source_policy.current().get('candle_session') == 'extended':
+        return tail  # Never seed an extended EMA with regular-only history.
     if intraday:
         tail.index = tail.index.tz_convert(ET).tz_localize(None)
     if raw is None or raw.empty:

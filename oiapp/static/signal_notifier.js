@@ -195,7 +195,10 @@ function fmtSourceMeta(s) {
     parts.push(wl ? `watchlist: ${wl.name}` : 'watchlist: all with options OI');
     parts.push(`min confidence ${s.min_confidence ?? 40}%`);
   }
-  if (s.last_run_at) parts.push(`last run: ${s.last_run_at}`);
+  parts.push(s.refresh_before_run !== 0 ? 'refresh before run' : 'reuse fresh cache');
+  parts.push(({regular:'regular hours ET',extended:'extended hours ET',always:'any time'})[s.run_session||'always']);
+  parts.push((s.candle_session||'regular')+' intraday candles');
+  if (s.last_run_at) parts.push(`last run (UTC): ${s.last_run_at}`);
   if (s.last_error) parts.push(`⚠ ${s.last_error}`);
   return parts;
 }
@@ -440,6 +443,9 @@ function openSourceModal(source = null) {
   $('sn-modal-title-text').textContent = source ? 'Edit alert source' : 'Add alert source';
   $('sn-f-label').value = source?.label || '';
   $('sn-f-enabled').checked = source ? !!source.enabled : true;
+  $('sn-f-refresh-prices').checked = source?.refresh_before_run !== 0;
+  $('sn-f-run-session').value = source ? (source.run_session || 'always') : 'regular';
+  $('sn-f-candle-session').value = source?.candle_session || 'regular';
   $('sn-f-interval').value = Math.max(1, Math.round((source?.interval_sec || 900) / 60));
   $('sn-f-schedule-kind').value = source?.schedule_kind === 'time' ? 'time' : 'interval';
   state.sourceFormScheduleTimes = Array.isArray(source?.schedule_times) ? [...source.schedule_times] : [];
@@ -509,6 +515,9 @@ function buildSourcePayload() {
     kind,
     label: $('sn-f-label').value.trim(),
     enabled: $('sn-f-enabled').checked,
+    refresh_before_run: $('sn-f-refresh-prices').checked,
+    run_session: $('sn-f-run-session').value,
+    candle_session: $('sn-f-candle-session').value,
     interval_sec: Math.max(60, (parseInt($('sn-f-interval').value || '15', 10) || 15) * 60),
     schedule_kind: $('sn-f-schedule-kind').value === 'time' ? 'time' : 'interval',
     schedule_times: state.sourceFormScheduleTimes || [],
@@ -812,7 +821,9 @@ function bindEvents() {
         });
         if (result.ok) {
           const prices=result.prices;
-          const info=prices?'\n'+prices.cached+' reused · '+prices.refreshed+' refreshed · '+prices.unavailable+' unavailable':'';
+          const policy=result.data_policy;
+          const failures=Object.entries(result.price_errors||{}).slice(0,5).map(([symbol,reason])=>symbol+': '+reason).join('\n');
+          const info=(prices?'\n'+prices.cached+' reused · '+prices.refreshed+' refreshed · '+prices.unavailable+' unavailable':'')+(policy?'\nRun window: '+policy.run_session+' · Intraday candles: '+policy.candle_session:'')+(failures?'\n'+failures:'');
           if(result.preview){
             alert('Preview · '+result.candidates+' candidates · no Telegram sent'+info+'\n'+(result.alerts||[]).map(a=>a.message).join('\n\n'));
           }else alert(`Dry run: ${result.candidates} candidate(s), ${result.sent} would be sent (${result.skipped_duplicate||0} already alerted today).${info}`);
@@ -1109,4 +1120,3 @@ async function loadPatternPicker(source){
     $('sn-pattern-choices').innerHTML=(d.patterns||[]).map(p=>'<label style="display:block"><input type="checkbox" class="sn-pattern-choice" value="'+esc(p.key)+'" '+((cfg.patterns||[]).includes(p.key)?'checked':'')+'> '+esc(p.label)+' ('+esc(p.category)+')</label>').join('');
   }catch(e){showModalError('Pattern picker: '+e.message)}
 }
-

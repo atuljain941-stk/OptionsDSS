@@ -3197,6 +3197,9 @@ def _prepare_snapshot_cached(df: pd.DataFrame, bench_df: Optional[pd.DataFrame],
     symbol_u = symbol.upper().strip()
     as_of_date = pd.Timestamp(df.index[-1]).strftime("%Y-%m-%d")
     from ..services import scan_prices
+    from ..services.alert_source_policy import current as _source_policy
+    if _source_policy().get('refresh_before_run'):
+        return _prepare_snapshot(df, bench_df, tf, symbol=symbol)
     if tf in ("1h", "2h", "4h") or scan_prices.active():
         # The old date-only key served the first snapshot all day. Include
         # actual bar identity, length and last-bar revisions, plus benchmark.
