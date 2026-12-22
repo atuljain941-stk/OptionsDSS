@@ -3,7 +3,7 @@ Run: python -m playwright install --with-deps chromium
      python tests/visual/check_trading_ui.py --out visual-results
 Never contacts a market provider, Telegram, credentials or a production database.
 """
-import argparse,ast,json,math,re,threading,urllib.request
+import argparse,ast,json,math,re,threading,time,urllib.request
 from datetime import datetime,timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +17,7 @@ DAY=datetime.now(ZoneInfo('America/New_York')).date().isoformat()
 SYMS=['SPY','QQQ','IWM'];PRICES=[730,675,267]
 SECTORS=['XLK','XLF','XLV','XLY','XLP','XLE','XLI','XLB','XLRE','XLU','XLC']
 source=ast.parse((ROOT/'oiapp/scanners/gex_pine_export.py').read_text())
-constants={n.targets[0].id:ast.literal_eval(n.value) for n in source.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id in ('_MARKET_OVERVIEW_TEMPLATE','_DELTA_FLOW_SCRIPT')}
+constants={n.targets[0].id:ast.literal_eval(n.value) for n in source.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id in ('_MARKET_OVERVIEW_TEMPLATE','_MARKET_OVERVIEW_SCRIPT','_DELTA_FLOW_SCRIPT')}
 DATA=dict(date=DAY,member_count=223,watchlists=[dict(id=1,name='Options Watchlist')],watchlist=1,default_watchlist=1,markets=[dict(symbol=s,close=PRICES[i] if i<3 else 25,d1=1.15,d5=3.13,as_of=DAY) for i,s in enumerate(SYMS+['^VIX','^TNX','DX-Y.NYB','CL=F'])],sectors=[dict(symbol=s,name=s+' sector',quadrant=i%4+1,quad_label=['BULLISH','RECOVERING','EXTENDED','BEARISH'][i%4],d5=2,rsi_diff=10,as_of=DAY,leaders=[dict(symbol=x,relative5=2) for x in ['AAA','BBB','CCC']]) for i,s in enumerate(SECTORS)],plan=None,errors={},past_earnings=[],upcoming_earnings=[],focus=[],previous_earnings=[],previous_session=DAY)
 MONITOR=dict(now=datetime.now().timestamp(),symbols=SYMS,enabled=False,selected=False,telegram=False,mode='classic',alerts=[],rows=[dict(symbol=s,state='Watch',price=p,reason='Near OR low · wait for reaction',anchor=p-.16,support=p-.16,resistance=p+.5,daily=1,weekly=-1,hour=1,quarter=-1,rsidiff90={tf:dict(value=-2.72) for tf in ['2m','15m','1h','2h','4h']}) for s,p in zip(SYMS,PRICES)])
 def gamma(symbol):
@@ -26,7 +26,6 @@ def gamma(symbol):
 def flow(symbol):
  p=PRICES[SYMS.index(symbol)]
  return dict(symbol=symbol,expiry=DAY,status='collecting',seen=100,classified=97,rows=[dict(time=DAY+f'T{9+(30+2*i)//60:02d}:{(30+2*i)%60:02d}:00-05:00',price=p+math.sin(i/5),ema13=p+.3*math.sin(i/7),ema50=p,call=-i*1e6,put=-i*.7e6) for i in range(60)],assessment=dict(status='No qualified reversal',levels=[]),momentum=[],opportunity={})
-BOOT='''var overviewRows=[],gexFetch=(...args)=>fetch(...args);window.gexRefresh=(()=>{const jobs=new Map();return{register:(k,l,fn)=>jobs.set(k,fn),value:()=>"0",setOverride:()=>{},request:(key,fn)=>(fn||jobs.get(key))?.()}})();'''
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def do_GET(self):
@@ -39,14 +38,80 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/momentum-radar/etfs':body=MONITOR
   elif path=='/momentum-radar/session':body=dict(rows=[],date=DAY)
   elif path=='/gex/':kind='text/html';body=constants['_MARKET_OVERVIEW_TEMPLATE'].replace('https://cdn.plot.ly/plotly-2.35.2.min.js','/plotly.js')
-  elif path=='/gex/market-overview.js':kind='application/javascript';body=BOOT
+  elif path=='/gex/market-overview.js':kind='application/javascript';body=constants['_MARKET_OVERVIEW_SCRIPT']
   elif path=='/gex/delta-flow.js':kind='application/javascript';body=constants['_DELTA_FLOW_SCRIPT']
-  elif path=='/gex/market-overview':body=dict(results=[gamma(s) for s in SYMS],errors=[])
-  elif path=='/gex-analysis/api/delta-flow':body=flow(query.get('symbol',['SPY'])[0])
+  elif path=='/gex/market-overview':body=dict(results=[dict(gamma(s),expiry=query.get('expiry',[DAY])[0]) for s in SYMS],errors=[],pending=False,snapshot_at=time.time(),updated=DAY)
+  elif path=='/gex-analysis/api/delta-flow':
+   body=flow(query.get('symbol',['SPY'])[0]);body['status']=query.get('flow_mode',['today'])[0]+' collecting'
+   if query.get('flow_mode')==['next']:body['expiry']=(datetime.fromisoformat(DAY)+timedelta(days=1)).date().isoformat()
   elif path=='/plotly.js':kind='application/javascript';body=PLOTLY.read_text()
   else:status=404;body=dict(error='No fixture for '+path)
   if not isinstance(body,str):body=json.dumps(body)
   self.send_response(status);self.send_header('Content-Type',kind+'; charset=utf-8');self.end_headers();self.wfile.write(body.encode())
+ def do_POST(self):
+  self.rfile.read(int(self.headers.get('Content-Length',0)))
+  self.do_GET()
+
+def fault_checks(browser,url,out,results):
+ """Use unmodified production scripts, real Plotly and deliberately broken APIs."""
+ page=browser.new_page(viewport=dict(width=1366,height=900));errors=[]
+ page.on('pageerror',lambda e:errors.append(str(e)))
+ # Both the initial overview and optional gamma API never return. Neither may
+ # hold up healthy flow symbols, even when SPY also fails.
+ blocked=[]
+ page.route('**/gex/market-overview?*',lambda route:blocked.append(route))
+ def fail_spy(route):
+  if parse_qs(urlparse(route.request.url).query).get('symbol')==['SPY']:
+   route.fulfill(status=503,json={'error':'fixture SPY unavailable'})
+  else:route.continue_()
+ page.route('**/gex-analysis/api/delta-flow?*',fail_spy)
+ page.goto(url+'/gex/')
+ page.wait_for_function("gexRefresh.state().running.includes('overview')")
+ page.locator('#flow-tab').click()
+ page.wait_for_function("document.querySelector('#df-all-plot-QQQ')?.data?.[0]?.y?.length===60 && document.querySelector('#df-all-plot-IWM')?.data?.[0]?.y?.length===60")
+ page.wait_for_function("document.querySelector('#df-all-title-SPY').textContent.includes('Unavailable')")
+ assert page.locator('#flow-panel').is_visible()
+ page.screenshot(path=str(out/'gex-stalled-overview-partial-flow.png'),full_page=True)
+ page.select_option('#df-interval','5')
+ page.locator('#next-flow-tab').click()
+ page.wait_for_function("document.querySelector('#df-all-title-QQQ').textContent.includes('next collecting')")
+ assert page.locator('#df-interval').input_value()=='2'
+ page.screenshot(path=str(out/'gex-forward-stalled-overlay.png'),full_page=True)
+ page.locator('#flow-tab').click()
+ assert page.locator('#df-interval').input_value()=='5'
+ page.wait_for_function("document.querySelector('#df-all-title-QQQ').textContent.includes('today collecting')")
+ page.locator('#gex-tab').click();assert page.locator('#gex-panel').is_visible()
+ # A hard browser timeout must cover headers AND reading a never-ending body.
+ bounded=page.evaluate("""async()=>{
+ const saved=window.fetch;window.fetch=async(url,init)=>new Response(new ReadableStream({start(c){init.signal.addEventListener('abort',()=>c.error(new DOMException('aborted','AbortError')));}}));
+ const start=performance.now();let message='';try{await gexFetch('/stalled-body',{timeoutMs:120});}catch(e){message=e.message;}finally{window.fetch=saved;}
+ return {elapsed:performance.now()-start,message};
+ }""")
+ assert 'timed out' in bounded['message'] and bounded['elapsed']<2000,bounded
+ # Flooding manual requests may keep one latest pending read, never a queue
+ # proportional to clicks. Changing tabs cancels the old view's read.
+ page.evaluate("""()=>{gexRefresh.register('blocked','Blocked',signal=>new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true})));gexRefresh.setActive('blocked');for(let i=0;i<200;i++)gexRefresh.request('blocked');}""")
+ page.wait_for_function("gexRefresh.state().running.includes('blocked')")
+ state=page.evaluate('gexRefresh.state()');assert state['pending']<=3,state
+ page.locator('#global-stop').click()
+ page.wait_for_function('gexRefresh.state().running.length===0 && gexRefresh.state().pending===0')
+ assert not errors,errors
+ results.append(dict(name='stalled APIs, partial ETF charts, independent tabs, bounded clicks, stop, body timeout',timeout=bounded,state=state))
+ page.close()
+ # Explicit all-symbol collector actions produce one POST per mode.
+ page=browser.new_page();posts=[]
+ page.on('pageerror',lambda e:errors.append(str(e)))
+ page.on('request',lambda request:posts.append(request.url) if request.method=='POST' and '/api/delta-flow?' in request.url else None)
+ page.goto(url+'/gex/');page.select_option('#global-lag','0')
+ page.locator('#flow-tab').click();page.locator('#df-start').click()
+ page.wait_for_function("document.querySelector('#global-refresh-status').textContent.includes('0DTE: Off') && gexRefresh.state().running.length===0")
+ assert len(posts)==1,posts
+ page.locator('#global-collect-start').click()
+ page.wait_for_function("document.querySelector('#global-collect-status').textContent.includes('Forward start requested') && document.querySelector('#global-collect-status').textContent.includes('0DTE start requested')")
+ assert len(posts)==3,posts
+ assert not errors,errors
+ results.append(dict(name='collector mutation sent once per mode',posts=len(posts)))
+ page.close()
 
 def run(out):
  global PLOTLY
@@ -89,6 +154,7 @@ def run(out):
    page.set_viewport_size(dict(width=1366,height=768));page.select_option('#df-symbol','SPY');page.wait_for_function("document.querySelector('#df-chart')?._fullLayout?.annotations?.length===4");page.screenshot(path=str(out/'gex-single.png'),full_page=True)
    page.uncheck('#df-show-gex');page.wait_for_function("document.querySelector('#df-chart')._fullLayout.annotations.length===0")
    assert not errors,errors
+   fault_checks(browser,url,out,results)
    browser.close()
  finally:
   (out/'report.json').write_text(json.dumps(results,indent=2));server.shutdown()

@@ -16,7 +16,7 @@ class OverlayTests(unittest.TestCase):
  def test_actual_js_selection_diagnostics_and_labels(self):
   tree=ast.parse((ROOT/'oiapp/scanners/gex_pine_export.py').read_text());script=next(n.value.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='_DELTA_FLOW_SCRIPT' for t in n.targets))
   functions=script[script.index(' const gammaNotes={}'):script.index(' async function refresh(packet)')]
-  js='''const assert=require('assert');let enabled=true,flowMode='today';const $=()=>({checked:enabled}),todayET=()=>"2026-12-21",gammaCache=new Map();\n'''+functions+'''
+  js='''const assert=require('assert');let enabled=true,flowMode='today';const $=()=>({checked:enabled}),todayET=()=>"2026-12-21",gammaCache=new Map(),gammaErrors=new Map();\n'''+functions+'''
 const row={expiry:'2026-12-21',top_gex_levels:[{side:'call',strike:'730',exposure:5000000,strength_pct:50},{side:'call',strike:731,exposure:2000000,strength_pct:20},{side:'call',strike:732,exposure:1,strength_pct:0.1},{side:'put',strike:725,exposure:4000000,strength_pct:40}],gex_quality:'OK'};
 gammaCache.set('2026-12-21',{at:Date.now(),rows:{SPY:row}});
 let levels=gammaLevels('SPY','2026-12-21');assert.equal(levels.length,3);assert.equal(levels[0].price,730);assert(gammaLabel(levels[0]).includes('50.0% of call GEX'));
