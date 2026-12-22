@@ -18,7 +18,7 @@ DEFAULT = dict(enabled=False, telegram=False, early=False, retest_alert=False,
                symbols=[dict(symbol=s, enabled=True, calendar="NYSE") for s in ("SPY", "QQQ", "IWM")],
                timeframes=["1h"], mapping=dict(engine.MAPPING), diff=20., use_price=False,
                use_gap=False, unit="atr", price_min=1.5, gap_min=1., stretch_mode="both",
-               expiry_bars=8, interval=30, revision=0)
+               expiry_bars=8, interval=30, revision=0, stock_session="extended", show_developing=True)
 _cursor = 0
 
 
@@ -58,7 +58,7 @@ def install():
 
 def settings(c):
     row = c.execute("SELECT body FROM mrt_live_config WHERE id=1").fetchone()
-    return json.loads(row[0]) if row else deepcopy(DEFAULT)
+    return {**deepcopy(DEFAULT), **json.loads(row[0])} if row else deepcopy(DEFAULT)
 
 
 def normalize(value):
@@ -75,7 +75,7 @@ def validate(body):
     if not isinstance(body, dict):
         raise ValueError("Expected monitoring settings")
     cfg = {k: deepcopy(body.get(k, v)) for k, v in DEFAULT.items()}
-    for key in ("enabled", "telegram", "early", "retest_alert", "use_price", "use_gap"):
+    for key in ("enabled", "telegram", "early", "retest_alert", "use_price", "use_gap", "show_developing"):
         if type(cfg[key]) is not bool:
             raise ValueError("Invalid switch: "+key)
     if not isinstance(cfg["symbols"], list) or not 1 <= len(cfg["symbols"]) <= 100:
@@ -113,6 +113,8 @@ def validate(body):
         cfg[key] = int(cfg[key])
     if cfg["unit"] not in ("atr", "pct") or cfg["stretch_mode"] not in ("both", "either"):
         raise ValueError("Invalid EMA stretch settings")
+    if cfg["stock_session"] not in ("regular", "extended"):
+        raise ValueError("Choose regular or extended stock hours")
     return cfg
 
 
@@ -127,7 +129,7 @@ def save(body):
         # Changes to detection rules retire old candidates. Switch-only changes
         # preserve them; quiet transitions are still recorded while alerts are off.
         rules = ("symbols", "timeframes", "mapping", "diff", "use_price", "use_gap", "unit",
-                 "price_min", "gap_min", "stretch_mode", "expiry_bars")
+                 "price_min", "gap_min", "stretch_mode", "expiry_bars", "stock_session")
         if any(old[k] != cfg[k] for k in rules):
             for ident, body in c.execute("SELECT id,body FROM mrt_live_setups WHERE state NOT IN ('ENTRY TRIGGER','EXPIRED','INVALIDATED')").fetchall():
                 p = json.loads(body)
@@ -186,7 +188,7 @@ def record(c, ident, p, event, cfg, now):
     if cur.rowcount and fresh and wanted and cfg["telegram"] and cfg["enabled"]:
         oid = alert_outbox.enqueue_in_transaction(c, payload["message"], KEY,
                  dict(expires=datetime.fromisoformat(event["bar"]).timestamp()+120,
-                      revision=cfg["revision"], setup=ident, event=event["event"]))
+                      revision=cfg["revision"], setup=ident, event=event["event"], stock_session=cfg["stock_session"]))
         c.execute("UPDATE mrt_live_events SET outbox=? WHERE id=?", (oid, cur.lastrowid))
 
 
@@ -195,20 +197,32 @@ def delivery_allowed(payload):
         cfg = settings(c)
         row = c.execute("SELECT state FROM mrt_live_setups WHERE id=?", (payload["setup"],)).fetchone()
     return (cfg["enabled"] and cfg["telegram"] and cfg["revision"] == payload["revision"]
+            and payload.get("stock_session") == cfg["stock_session"]
             and job_registry.is_enabled(KEY) and row and row[0] not in ("EXPIRED", "INVALIDATED")
             and datetime.now().timestamp() < payload["expires"])
 
 
 def pair(item, tf, cfg, now):
+    item = dict(item, session=cfg["stock_session"], show_developing=cfg["show_developing"],
+                refresh=cfg["interval"] if cfg["show_developing"] else 60)
     symbol = item["symbol"]
+    signature = data.policy(item, tf)
     with db() as c:
         row = c.execute("SELECT body FROM mrt_live_readings WHERE symbol=? AND tf=?", (symbol, tf)).fetchone()
         prior = json.loads(row[0]) if row else {}
         row = c.execute("SELECT id,body FROM mrt_live_setups WHERE symbol=? AND tf=? ORDER BY id DESC LIMIT 1", (symbol, tf)).fetchone()
         ident, p = (row[0], json.loads(row[1])) if row else (None, None)
-    unit = 1440 if tf in ("1d", "1w") else 60 if engine.MINUTES[tf] >= 60 else 15
-    expected = data.expected_close(data.schedule(item, now), tf, unit, pd.Timestamp(now)-pd.Timedelta(seconds=5))
-    if prior and expected is not None and prior["bar"] == expected.isoformat():
+    if prior.get("policy") != signature:
+        prior = {}
+    if p and p["state"] not in engine.TERMINAL and p.get("policy") != signature:
+        p.update(state="EXPIRED", reason="Session/candle alignment changed; history recalibrated")
+    cal = data.schedule(item, now, tf=tf)
+    unit = engine.MINUTES[data.base_interval(tf)]
+    expected = data.expected_close(cal, tf, unit, pd.Timestamp(now)-pd.Timedelta(seconds=5))
+    bars = None
+    preview = None
+    wants_preview = cfg["show_developing"] and tf not in ("1d", "1w")
+    if prior and not wants_preview and expected is not None and prior["bar"] == expected.isoformat():
         contract = data.resolve(item, now)
     else:
         contract = None
@@ -232,6 +246,8 @@ def pair(item, tf, cfg, now):
         state, snapshot = engine.readings(bars, indicator)
         if corrected_count is not None:
             state["count"] = corrected_count
+        if wants_preview:
+            preview = engine.developing_reading(state, bars.attrs.get("developing"))
     snapshot["sign"] = engine.direction(snapshot, cfg)
     events = []
     if p and p["state"] not in engine.TERMINAL:
@@ -247,13 +263,21 @@ def pair(item, tf, cfg, now):
     old_setup = deepcopy(p)
     if new:
         p = engine.candidate(symbol, tf, cfg["mapping"][tf], snapshot, state["count"], contract)
+        p["policy"] = signature
+        with db() as c:
+            seen = c.execute("SELECT 1 FROM mrt_live_setups WHERE symbol=? AND tf=? AND created=?",
+                             (symbol, tf, p["created"])).fetchone()
+        if seen:
+            # Preserve the previous policy's record on this source candle.
+            # A new watch starts now, before any lower-timeframe replay.
+            p["created"] = pd.Timestamp(now).tz_convert("UTC").isoformat()
         ident = None
         events.append(dict(event="WATCHING", bar=snapshot["bar"], price=snapshot["price"]))
     if p and p["state"] not in engine.TERMINAL:
         try:
             etf = p["entry_tf"]
-            unit = 60 if engine.MINUTES[etf] >= 60 else 15 if engine.MINUTES[etf] >= 15 else engine.MINUTES[etf]
-            end = data.expected_close(data.schedule(item, now), etf, unit, pd.Timestamp(now)-pd.Timedelta(seconds=5))
+            unit = engine.MINUTES[data.base_interval(etf)]
+            end = data.expected_close(data.schedule(item, now, tf=etf), etf, unit, pd.Timestamp(now)-pd.Timedelta(seconds=5))
             entry = None if p.get("last") and end is not None and p["last"] == end.isoformat() else data.load(item, etf, now, warmup=False)
             if entry is not None:
                 if entry.attrs["contract"] != contract:
@@ -285,10 +309,13 @@ def pair(item, tf, cfg, now):
                 c.execute("UPDATE mrt_live_setups SET state=?,body=? WHERE id=?", (p["state"], json.dumps(p), ident))
             for event in events:
                 record(c, ident, p, event, cfg, now)
-        reading = dict(snapshot, contract=contract, indicator=state)
+        reading = dict(snapshot, contract=contract, indicator=state, policy=signature)
         c.execute("INSERT OR REPLACE INTO mrt_live_readings VALUES(?,?,?)", (symbol, tf, json.dumps(reading)))
         health = dict(status="Current completed candles", checked=now.isoformat(), bar=snapshot["bar"], contract=contract,
-                      diff=snapshot["diff"], price=snapshot["price"])
+                      diff=snapshot["diff"], price=snapshot["price"], policy=signature,
+                      rsi14=snapshot.get("rsi14"), rsi_ema90=snapshot.get("rsi_ema90"),
+                      session=data.session_mode(item, tf), start=data.bar_start(cal, tf, snapshot["bar"]),
+                      developing=preview, received=bars.attrs.get("received") if bars is not None else None)
         if p and p.get("data_error"):
             health["status"] = "Entry data: "+p["data_error"]
         c.execute("INSERT OR REPLACE INTO mrt_live_health VALUES(?,?,?)", (symbol, tf, json.dumps(health)))
@@ -321,6 +348,7 @@ def tick():
             if not job_registry.is_enabled(KEY):
                 break
             item, tf = pairs[_cursor % len(pairs)]
+            item = dict(item, session=cfg["stock_session"])
             _cursor += 1
             try:
                 if not data.in_session(item, now):
@@ -340,7 +368,8 @@ def tick():
                 status = str(exc)[:160] if isinstance(exc, ValueError) else "Data unavailable: "+type(exc).__name__
             with db() as c:
                 c.execute("INSERT OR REPLACE INTO mrt_live_health VALUES(?,?,?)",
-                          (item["symbol"], tf, json.dumps(dict(status=status, checked=now.isoformat()))))
+                          (item["symbol"], tf, json.dumps(dict(status=status, checked=now.isoformat(),
+                           policy=data.policy(item, tf), session=data.session_mode(item, tf)))))
             if monotonic() >= deadline:
                 break
         if cfg["telegram"]:
@@ -359,6 +388,11 @@ def view():
           SELECT e.id,e.body,o.status FROM mrt_live_events e LEFT JOIN alert_outbox o ON o.id=e.outbox
           ORDER BY e.id DESC LIMIT 200""")]
     for h in health:
+        item = next(s for s in cfg["symbols"] if s["symbol"] == h["symbol"])
+        if h.get("policy") != data.policy(dict(item, session=cfg["stock_session"]), h["tf"]):
+            h.update(status="Recalibrating session history", diff=None, price=None, developing=None,
+                     rsi14=None, rsi_ema90=None, bar=None, start=None,
+                     session=data.session_mode(dict(item, session=cfg["stock_session"]), h["tf"]))
         h["age"] = max(0, int(now.timestamp()-datetime.fromisoformat(h["checked"]).timestamp()))
     return dict(config=cfg, running=bool(cfg["enabled"] and job_registry.is_enabled(KEY)),
                 paused=job_registry.is_globally_paused(), health=health, events=events,

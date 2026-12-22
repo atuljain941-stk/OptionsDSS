@@ -102,6 +102,20 @@ class Indicators(unittest.TestCase):
         with self.assertRaises(ValueError):
             engine.readings(frame(500))
 
+    def test_developing_preview_never_mutates_closed_state(self):
+        b = frame()
+        state, closed = engine.readings(b)
+        original = deepcopy(state)
+        row = dict(bar=(b.index[-1]+pd.Timedelta(hours=1)).isoformat(), Open=100., High=106., Low=98., Close=105.)
+        preview = engine.developing_reading(state, row)
+        self.assertNotEqual(preview["diff"], closed["diff"])
+        self.assertEqual(state, original)
+        appended = pd.concat([b, pd.DataFrame([{k: row[k] for k in ("Open", "High", "Low", "Close")}],
+                                              index=pd.DatetimeIndex([row["bar"]]))])
+        _, actual = engine.readings(appended)
+        self.assertAlmostEqual(preview["diff"], actual["diff"], places=10)
+        self.assertIsNone(engine.developing_reading(state, dict(row, bar=state["last"])))
+
 
 class Reversals(unittest.TestCase):
     def test_bullish_and_bearish_break_retest_entry(self):
@@ -327,7 +341,7 @@ class Persistence(unittest.TestCase):
         self.assertEqual(load.call_count, 1)
 
     def test_unchanged_setup_close_does_not_refetch_history(self):
-        cfg = self.enable()
+        cfg = self.enable(show_developing=False)
         b = frame()
         b.index = pd.date_range(end="2026-12-18T15:30Z", periods=len(b), freq="h")
         b.attrs["contract"] = "SPY"
@@ -335,6 +349,50 @@ class Persistence(unittest.TestCase):
             monitor.pair(cfg["symbols"][0], "1h", cfg, NOW+timedelta(hours=1))
             monitor.pair(cfg["symbols"][0], "1h", cfg, NOW+timedelta(hours=1, seconds=30))
         self.assertEqual(load.call_count, 1)
+
+    def test_session_settings_persist_and_reject_invalid_modes(self):
+        cfg = self.enable(stock_session="regular", show_developing=False)
+        self.assertEqual(monitor.view()["config"]["stock_session"], "regular")
+        cfg = monitor.save(dict(cfg, stock_session="extended", show_developing=True))
+        self.assertEqual(monitor.view()["config"], cfg)
+        with self.assertRaises(ValueError):
+            monitor.validate(dict(cfg, stock_session="overnight_guess"))
+
+    def test_legacy_config_gets_explicit_session_defaults(self):
+        cfg = deepcopy(monitor.DEFAULT)
+        cfg.pop("stock_session")
+        cfg.pop("show_developing")
+        with monitor.db() as c:
+            c.execute("INSERT INTO mrt_live_config VALUES(1,?)", (json.dumps(cfg),))
+        self.assertEqual(monitor.view()["config"]["stock_session"], "extended")
+
+    def test_session_change_reseeds_even_on_the_same_candle(self):
+        cfg = self.enable(stock_session="regular", show_developing=False)
+        b = frame()
+        b.attrs["contract"] = "SPY"
+        with patch.object(data, "load", side_effect=[b, ValueError("No entry data")]), patch.object(engine, "direction", return_value=1):
+            monitor.pair(cfg["symbols"][0], "1h", cfg, NOW)
+        cfg = monitor.save(dict(cfg, stock_session="extended"))
+        with patch.object(data, "load", side_effect=[b, ValueError("No entry data")]), patch.object(engine, "direction", return_value=1):
+            monitor.pair(cfg["symbols"][0], "1h", cfg, NOW)
+        with monitor.db() as c:
+            saved = json.loads(c.execute("SELECT body FROM mrt_live_readings").fetchone()[0])
+            rows = c.execute("SELECT state,body FROM mrt_live_setups ORDER BY id").fetchall()
+        self.assertIn(":extended:", saved["policy"])
+        self.assertEqual([r[0] for r in rows], ["EXPIRED", "WATCHING"])
+        self.assertEqual(json.loads(rows[1][1])["source_bar"], b.index[-1].isoformat())
+
+    def test_developing_value_does_not_create_a_candidate(self):
+        cfg = self.enable()
+        b = frame()
+        b.attrs.update(contract="SPY", developing=dict(bar=(b.index[-1]+pd.Timedelta(hours=1)).isoformat(),
+                      Open=100., High=102., Low=10., Close=11.))
+        with patch.object(data, "load", return_value=b), patch.object(engine, "direction", return_value=0):
+            monitor.pair(cfg["symbols"][0], "1h", cfg, NOW)
+        with monitor.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM mrt_live_setups").fetchone()[0], 0)
+            health = json.loads(c.execute("SELECT body FROM mrt_live_health").fetchone()[0])
+        self.assertIsNotNone(health["developing"])
 
     def test_settings_change_during_io_discards_evaluation(self):
         cfg = self.enable()
@@ -380,6 +438,89 @@ class Candles(unittest.TestCase):
         broken = data.complete(raw.drop(raw.index[57]), self.cal(), "5m", 1, cut)
         self.assertEqual(len(broken), 11)
         self.assertNotEqual(broken.index[-1], cut)
+
+    def test_hourly_and_four_hour_use_aligned_half_hours(self):
+        self.assertEqual(data.base_interval("1h"), "30m")
+        self.assertEqual(data.base_interval("4h"), "30m")
+        raw = frame(13)
+        raw.index = pd.date_range("2026-12-18T14:30Z", periods=13, freq="30min")
+        end = pd.Timestamp("2026-12-18T21:00Z")
+        hour = data.complete(raw, self.cal(), "1h", 30, end)
+        four = data.complete(raw, self.cal(), "4h", 30, end)
+        self.assertEqual(len(hour), 7)
+        self.assertEqual(len(four), 2)
+        self.assertEqual(hour.index[0], pd.Timestamp("2026-12-18T15:30Z"))
+        self.assertEqual(four.index[0], pd.Timestamp("2026-12-18T18:30Z"))
+        self.assertEqual(four.index[-1], end)
+
+    def test_extended_session_changes_history_and_hour_boundaries(self):
+        cal = self.cal()
+        cal["market_open"] = pd.to_datetime(["2026-12-18T09:00Z"])
+        cal["market_close"] = pd.to_datetime(["2026-12-19T01:00Z"])
+        raw = frame(64)
+        raw.index = pd.date_range("2026-12-18T09:00Z", periods=64, freq="15min")
+        cut = pd.Timestamp("2026-12-18T16:00Z")
+        extended = data.complete(raw, cal, "1h", 15, cut)
+        regular = data.complete(raw, self.cal(), "1h", 15, cut)
+        self.assertEqual(extended.index[-1], cut)
+        self.assertEqual(regular.index[-1], pd.Timestamp("2026-12-18T15:30Z"))
+        self.assertGreater(len(extended), len(regular))
+
+    def test_forming_candle_requires_all_source_slots_and_is_separate(self):
+        raw = frame(5)
+        raw.index = pd.date_range("2026-12-18T14:30Z", periods=5, freq="30min")
+        now = pd.Timestamp("2026-12-18T16:10Z")
+        closed = data.complete(raw, self.cal(), "1h", 30, now)
+        developing = data.complete(raw, self.cal(), "1h", 30, now, forming=True)
+        self.assertEqual(closed.index[-1], pd.Timestamp("2026-12-18T15:30Z"))
+        self.assertEqual(developing.index[-1], pd.Timestamp("2026-12-18T16:30Z"))
+        self.assertEqual(developing.Close.iloc[0], raw.Close.iloc[3])
+        missing = data.complete(raw.drop(raw.index[2]), self.cal(), "1h", 30, now, forming=True)
+        self.assertTrue(missing.empty)
+
+    def test_futures_and_daily_sessions_ignore_stock_extended_switch(self):
+        future = dict(symbol="/MNQ", calendar="CME Globex Equity", session="regular")
+        self.assertEqual(data.session_mode(future, "1h"), "futures")
+        stock = dict(symbol="SPY", calendar="NYSE", session="extended")
+        self.assertEqual(data.session_mode(stock, "1d"), "regular")
+        self.assertEqual(data.session_mode(stock, "15m"), "extended")
+
+    def test_provider_session_flags_cache_isolation_and_forming_prices(self):
+        regular = self.cal()
+        extended = regular.copy()
+        extended["market_open"] = pd.to_datetime(["2026-12-18T09:00Z"])
+        extended["market_close"] = pd.to_datetime(["2026-12-19T01:00Z"])
+        raw = frame(16)
+        raw.index = pd.date_range("2026-12-18T09:00Z", periods=16, freq="30min")
+        events = [types.SimpleNamespace(time=int(b.Index.timestamp()*1000),
+                  open=b.Open, high=b.High, low=b.Low, close=b.Close) for b in raw.itertuples()]
+        module = types.ModuleType(PKG+".services.tastytrade_feed")
+        module.feed = types.SimpleNamespace(get_candles=MagicMock(return_value=events))
+        data._cache.clear()
+        self.addCleanup(data._cache.clear)
+        item = dict(symbol="SPY", calendar="NYSE", session="regular", show_developing=True, refresh=30)
+        now = pd.Timestamp("2026-12-18T16:10Z")
+        def schedule(item, *args, **kwargs):
+            return extended if item["session"] == "extended" else regular
+        with patch.dict(sys.modules, {module.__name__: module}), patch.object(data, "schedule", side_effect=schedule):
+            first = data.load(item, "1h", now, warmup=False)
+            data.load(item, "1h", now+pd.Timedelta(seconds=10), warmup=False)
+            second = data.load(dict(item, session="extended"), "1h", now, warmup=False)
+        calls = module.feed.get_candles.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([c.kwargs["extended_hours"] for c in calls], [False, True])
+        self.assertEqual([c.args[1] for c in calls], ["30m", "30m"])
+        self.assertNotEqual(first.index[-1], second.index[-1])
+        self.assertEqual(first.attrs["developing"]["Close"], raw.Close.iloc[14])
+        self.assertEqual(second.attrs["developing"]["Close"], raw.Close.iloc[14])
+
+    @unittest.skipUnless(importlib.util.find_spec("pandas_market_calendars"), "Exchange calendars are verified in CI")
+    def test_real_extended_calendar_includes_pre_and_post_and_holidays(self):
+        item = dict(symbol="SPY", calendar="NYSE", session="extended")
+        self.assertTrue(data.in_session(item, pd.Timestamp("2026-12-22T10:00Z")))
+        self.assertTrue(data.in_session(item, pd.Timestamp("2026-12-22T23:00Z")))
+        self.assertFalse(data.in_session(dict(item, session="regular"), pd.Timestamp("2026-12-22T10:00Z")))
+        self.assertFalse(data.in_session(item, pd.Timestamp("2026-12-25T15:00Z")))
 
     def test_duplicate_invalid_and_future_rows(self):
         raw = frame(61)
