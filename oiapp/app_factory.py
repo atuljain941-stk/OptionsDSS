@@ -733,6 +733,11 @@ def create_app():
         from .services.task_executor import pool_health
         return jsonify(active=active,slow_requests=slow,pools=pool_health())
 
+    from .scanners.mrt_monitor import bp as mrt_live_bp
+    from .services.mrt_monitor import install as install_mrt_live
+    install_mrt_live()  # additive tables; opt-in through saved master switch
+    app.register_blueprint(mrt_live_bp)
+
     try:
         from .scanners.momentum_radar import radar_bp
         from .services.momentum_radar import install

@@ -1,0 +1,30 @@
+name: MRT Live monitor and Chromium checks
+on:
+  push:
+    branches: [fix/tastytrade-summary-collection]
+    paths: ['oiapp/**', 'templates/**', 'tests/mrt_live_regression.py', 'tests/visual/check_mrt_live.py', '.github/workflows/mrt-live.yml']
+  pull_request:
+    paths: ['oiapp/**', 'templates/**', 'tests/mrt_live_regression.py', 'tests/visual/check_mrt_live.py', '.github/workflows/mrt-live.yml']
+permissions:
+  contents: read
+jobs:
+  mrt-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install flask numpy pandas pandas_market_calendars playwright
+      - run: python tests/mrt_live_regression.py
+      - run: python -m compileall -q oiapp/services/mrt_monitor.py oiapp/services/mrt_monitor_data.py oiapp/services/mrt_monitor_engine.py oiapp/scanners/mrt_monitor.py
+      - run: node --check oiapp/static/mrt_live.js
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/visual/check_mrt_live.py --out mrt-visual-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mrt-live-chromium
+          path: mrt-visual-results/
+          retention-days: 14
