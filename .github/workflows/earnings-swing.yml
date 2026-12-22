@@ -28,6 +28,7 @@ jobs:
       - run: python tests/trading_center_regression.py
       - run: python tests/oi_reliability_regression.py
       - run: python tests/premarket_action_regression.py
+      - run: python tests/gex_overlay_regression.py
       - run: python -m unittest discover -s tests -p test_command_center_template.py
       - run: python -m unittest discover -s tests -p test_query_optimizer.py
       - run: python -m unittest discover -s tests -p test_delta_flow.py

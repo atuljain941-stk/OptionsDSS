@@ -1,0 +1,97 @@
+"""Real Chromium + Plotly screenshots of production renderers with synthetic APIs.
+Run: python -m playwright install --with-deps chromium
+     python tests/visual/check_trading_ui.py --out visual-results
+Never contacts a market provider, Telegram, credentials or a production database.
+"""
+import argparse,ast,json,math,re,threading,urllib.request
+from datetime import datetime,timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlparse,parse_qs
+from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
+from zoneinfo import ZoneInfo
+from jinja2 import Environment,FileSystemLoader
+from playwright.sync_api import sync_playwright
+ROOT=Path(__file__).resolve().parents[2]
+DAY=datetime.now(ZoneInfo('America/New_York')).date().isoformat()
+SYMS=['SPY','QQQ','IWM'];PRICES=[730,675,267]
+SECTORS=['XLK','XLF','XLV','XLY','XLP','XLE','XLI','XLB','XLRE','XLU','XLC']
+source=ast.parse((ROOT/'oiapp/scanners/gex_pine_export.py').read_text())
+constants={n.targets[0].id:ast.literal_eval(n.value) for n in source.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id in ('_MARKET_OVERVIEW_TEMPLATE','_DELTA_FLOW_SCRIPT')}
+DATA=dict(date=DAY,member_count=223,watchlists=[dict(id=1,name='Options Watchlist')],watchlist=1,default_watchlist=1,markets=[dict(symbol=s,close=PRICES[i] if i<3 else 25,d1=1.15,d5=3.13,as_of=DAY) for i,s in enumerate(SYMS+['^VIX','^TNX','DX-Y.NYB','CL=F'])],sectors=[dict(symbol=s,name=s+' sector',quadrant=i%4+1,quad_label=['BULLISH','RECOVERING','EXTENDED','BEARISH'][i%4],d5=2,rsi_diff=10,as_of=DAY,leaders=[dict(symbol=x,relative5=2) for x in ['AAA','BBB','CCC']]) for i,s in enumerate(SECTORS)],plan=None,errors={},past_earnings=[],upcoming_earnings=[],focus=[],previous_earnings=[],previous_session=DAY)
+MONITOR=dict(now=datetime.now().timestamp(),symbols=SYMS,enabled=False,selected=False,telegram=False,mode='classic',alerts=[],rows=[dict(symbol=s,state='Watch',price=p,reason='Near OR low · wait for reaction',anchor=p-.16,support=p-.16,resistance=p+.5,daily=1,weekly=-1,hour=1,quarter=-1,rsidiff90={tf:dict(value=-2.72) for tf in ['2m','15m','1h','2h','4h']}) for s,p in zip(SYMS,PRICES)])
+def gamma(symbol):
+ p=PRICES[SYMS.index(symbol)]
+ return dict(symbol=symbol,expiry=DAY,gex_quality='OK',top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
+def flow(symbol):
+ p=PRICES[SYMS.index(symbol)]
+ return dict(symbol=symbol,expiry=DAY,status='collecting',seen=100,classified=97,rows=[dict(time=DAY+f'T{9+(30+2*i)//60:02d}:{(30+2*i)%60:02d}:00-05:00',price=p+math.sin(i/5),ema13=p+.3*math.sin(i/7),ema50=p,call=-i*1e6,put=-i*.7e6) for i in range(60)],assessment=dict(status='No qualified reversal',levels=[]),momentum=[],opportunity={})
+BOOT='''var overviewRows=[],gexFetch=(...args)=>fetch(...args);window.gexRefresh=(()=>{const jobs=new Map();return{register:(k,l,fn)=>jobs.set(k,fn),value:()=>"0",setOverride:()=>{},request:(key,fn)=>(fn||jobs.get(key))?.()}})();'''
+class Handler(BaseHTTPRequestHandler):
+ def log_message(self,*args):pass
+ def do_GET(self):
+  url=urlparse(self.path);path=url.path;query=parse_qs(url.query);kind='application/json';status=200
+  if path=='/command-center/':
+   kind='text/html';body=Environment(loader=FileSystemLoader(ROOT/'templates')).get_template('command_center.html').render(request=SimpleNamespace(args={k:v[0] for k,v in query.items()}))
+  elif path=='/command-center/api/snapshot':body=DATA
+  elif path=='/command-center/api/quotes':body=dict(rows=[],quotes=[],error='synthetic quotes; saved reference used')
+  elif path=='/command-center/api/oi-levels':body=dict(rows=[])
+  elif path=='/momentum-radar/etfs':body=MONITOR
+  elif path=='/momentum-radar/session':body=dict(rows=[],date=DAY)
+  elif path=='/gex/':kind='text/html';body=constants['_MARKET_OVERVIEW_TEMPLATE'].replace('https://cdn.plot.ly/plotly-2.35.2.min.js','/plotly.js')
+  elif path=='/gex/market-overview.js':kind='application/javascript';body=BOOT
+  elif path=='/gex/delta-flow.js':kind='application/javascript';body=constants['_DELTA_FLOW_SCRIPT']
+  elif path=='/gex/market-overview':body=dict(results=[gamma(s) for s in SYMS],errors=[])
+  elif path=='/gex-analysis/api/delta-flow':body=flow(query.get('symbol',['SPY'])[0])
+  elif path=='/plotly.js':kind='application/javascript';body=PLOTLY.read_text()
+  else:status=404;body=dict(error='No fixture for '+path)
+  if not isinstance(body,str):body=json.dumps(body)
+  self.send_response(status);self.send_header('Content-Type',kind+'; charset=utf-8');self.end_headers();self.wfile.write(body.encode())
+
+def run(out):
+ global PLOTLY
+ out.mkdir(parents=True,exist_ok=True);PLOTLY=out/'plotly.min.js'
+ if not PLOTLY.exists():urllib.request.urlretrieve('https://cdn.plot.ly/plotly-2.35.2.min.js',PLOTLY)
+ server=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();url=f'http://127.0.0.1:{server.server_port}'
+ results=[]
+ try:
+  with sync_playwright() as p:
+   browser=p.chromium.launch();results.append(dict(chromium=browser.version))
+   page=browser.new_page(viewport=dict(width=1920,height=1080));errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+   for embedded in (False,True):
+    page.goto(url+'/command-center/'+('?embedded=1' if embedded else ''));page.wait_for_function("document.querySelectorAll('.etfCard').length===3 && document.querySelectorAll('.sectorCard').length===11")
+    for width,height in [(1920,1080),(1366,768),(1280,720),(900,900),(390,844)]:
+     page.set_viewport_size(dict(width=width,height=height));page.wait_for_timeout(150)
+     name=f'center-{width}x{height}-'+('embedded' if embedded else 'standalone');page.screenshot(path=str(out/(name+'.png')),full_page=True)
+     metrics=page.evaluate("""()=>({width:innerWidth,docWidth:document.documentElement.scrollWidth,contentTop:document.querySelector('.layout').getBoundingClientRect().top,sectorHeight:document.querySelector('.sectorPanel').getBoundingClientRect().height,footerBottom:document.querySelector('.researchDock').getBoundingClientRect().bottom,viewport:innerHeight})""")
+     results.append(dict(name=name,**metrics));assert metrics['docWidth']<=width,(name,metrics)
+     if width>1150:
+      assert metrics['contentTop']<300,(name,metrics)
+      assert metrics['sectorHeight']>height*.45,(name,metrics)
+      assert metrics['footerBottom']<=height+1,(name,metrics)
+     assert page.locator('.researchDock a').count()==9
+     if width>1150:
+      bottom=page.locator('.sectorPanel').bounding_box()['y']+page.locator('.sectorPanel').bounding_box()['height']
+      for quadrant in page.locator('.quadrant h3').all():assert quadrant.bounding_box()['y']<bottom
+     assert 'Â·' not in page.locator('main').inner_text()
+    page.locator('[data-popup="etfDetail"]').click();assert page.locator('#etfDetail').evaluate('(d)=>d.open');page.locator('#etfDetail button').first.click()
+   page.set_viewport_size(dict(width=1920,height=1080));page.goto(url+'/gex/');page.locator('#flow-tab').click()
+   page.wait_for_function("document.querySelector('#df-all-plot-SPY')?._fullLayout?.annotations?.length===4")
+   for width,height in [(1920,1080),(1366,768),(390,844)]:
+    page.set_viewport_size(dict(width=width,height=height));page.wait_for_timeout(500)
+    name=f'gex-all-{width}x{height}';page.screenshot(path=str(out/(name+'.png')),full_page=True)
+    metrics=page.evaluate("""()=>({width:innerWidth,docWidth:document.documentElement.scrollWidth,plots:['SPY','QQQ','IWM'].map(s=>({symbol:s,annotations:document.querySelector('#df-all-plot-'+s)._fullLayout.annotations.map(a=>({text:a.text,x:a.x,y:a.y})),note:document.querySelector('#df-all-gex-'+s).textContent,width:document.querySelector('#df-all-plot-'+s).getBoundingClientRect().width}))})""")
+    results.append(dict(name=name,**metrics));assert metrics['docWidth']<=width,(name,metrics)
+    for plot in metrics['plots']:
+     assert len(plot['annotations'])==4,plot
+     assert all('% of ' in a['text'] and 'Â·' not in a['text'] for a in plot['annotations']),plot
+     assert plot['width']>=280,plot
+   page.set_viewport_size(dict(width=1366,height=768));page.select_option('#df-symbol','SPY');page.wait_for_function("document.querySelector('#df-chart')?._fullLayout?.annotations?.length===4");page.screenshot(path=str(out/'gex-single.png'),full_page=True)
+   page.uncheck('#df-show-gex');page.wait_for_function("document.querySelector('#df-chart')._fullLayout.annotations.length===0")
+   assert not errors,errors
+   browser.close()
+ finally:
+  (out/'report.json').write_text(json.dumps(results,indent=2));server.shutdown()
+ print(json.dumps(results,indent=2))
+if __name__=='__main__':
+ parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,default=Path('visual-results'));args=parser.parse_args();run(args.out)

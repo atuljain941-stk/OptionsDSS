@@ -52,13 +52,41 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 .etfDialog::backdrop{background:#040914bd}.etfDialog p{line-height:1.5}.etfDialog label{display:block;margin:12px 0}
 #etfDetails article{padding:10px 0;border-bottom:1px solid var(--line)}
 #billboard{white-space:nowrap;overflow:auto;scrollbar-width:thin;color:#c9d8ec;font-size:12px}
-@media(min-width:1151px){html,body{overflow:auto}main,body.embedded main{min-height:740px;grid-template-rows:auto auto auto auto minmax(330px,1fr)}.stack:nth-child(2){grid-template-rows:1.1fr 1fr}.stack:nth-child(3){grid-template-rows:minmax(0,1fr)}}
+
 @media(max-width:760px){ #etfGrid{grid-template-columns:1fr}#execution{margin:12px 0}}
 .etfRsi{display:grid;grid-template-columns:auto repeat(5,minmax(0,1fr));gap:4px;align-items:center;text-align:center;border-top:1px solid var(--line);padding-top:7px;margin-top:8px;font-size:12px}
 .etfRsi strong{font-size:11px;font-weight:600;color:var(--muted)}
 .etfRsi small{margin-bottom:3px}.etfRsi .stretch{font-weight:800;text-decoration:underline;text-underline-offset:3px}
 @media(max-width:460px){.etfRsi{grid-template-columns:repeat(5,1fr)}.etfRsi strong{grid-column:1/-1;text-align:left}}
 .quadrants{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}.quadrant{padding:10px;border:1px solid var(--line);border-radius:8px;min-width:0}.sectorCard{padding:8px 0;border-bottom:1px solid var(--line)}.sectorCard p{font-size:12px}.quadrant h3{font-size:13px;margin:0}.sectorLeaders{display:flex;gap:7px;flex-wrap:wrap}@media(max-width:550px){.quadrants{grid-template-columns:1fr}}
+
+/* Compact terminal chrome; reserve the flexible middle row for research. */
+.researchDock{display:flex;align-items:center;gap:4px;overflow-x:auto;white-space:nowrap;border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:4px 6px;scrollbar-width:thin;min-width:0}
+.researchDock strong{font-size:11px;margin-right:5px;color:var(--muted)}
+.researchDock a{font-size:11px;padding:3px 7px;border-radius:4px;background:#1b293e;flex:none}
+.researchDock a:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+@media(min-width:1151px){
+ html,body{height:100%;overflow:hidden}
+ main,body.embedded main{height:100dvh;min-height:0;padding:5px 7px;gap:4px;grid-template-rows:auto auto auto auto minmax(0,1fr) auto}
+ header{gap:5px;flex-wrap:nowrap}header h1,body.embedded header h1{font-size:16px;line-height:1.2}header small,header p{display:none}
+ .toolbar{gap:4px;flex-wrap:nowrap;min-width:0}.toolbar select{max-width:240px;min-width:0}button,select{font-size:11px;padding:4px 7px}
+ #status,#quote-status{font-size:10px;line-height:1.15}#quote-status{display:block;margin-bottom:2px}
+ .market{gap:5px}.tile{padding:4px 7px;border-radius:6px;display:grid;grid-template-columns:auto 1fr;column-gap:7px;align-items:baseline}
+ .tile strong{font-size:16px;margin:0;text-align:right}.tile p{font-size:9px;margin:1px 0;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tileChanges{font-size:10px;white-space:nowrap}.tile small{font-size:9px;text-align:right}
+ #execution{gap:3px}.etfHead{gap:5px;flex-wrap:nowrap}.etfHead h2{font-size:12px}.etfHead small{font-size:10px}.etfHead button{font-size:10px;padding:3px 6px}
+ #etfGrid{gap:5px}.etfCard{padding:5px 8px;border-radius:6px}.etfCard b{font-size:13px}.etfState{padding:2px 5px;font-size:9px}
+ .etfTop{gap:4px}.etfCard p{font-size:11px;margin:3px 0;line-height:1.2}.etfCard>small{font-size:9px;line-height:1.1}
+ .etfRisk{gap:5px;padding-top:3px;margin-top:3px}.etfRisk>span{display:flex;align-items:baseline;gap:5px;min-width:0}.etfRisk span{font-size:11px}.etfRisk small{font-size:9px;margin:0}
+ .etfRsi{font-size:10px;gap:3px;margin-top:3px;padding-top:3px}.etfRsi strong{font-size:9px}.etfRsi>span{display:flex;justify-content:center;align-items:baseline;gap:4px}.etfRsi small{font-size:9px;margin:0}
+ #billboard{font-size:10px;line-height:1.2}
+ .layout{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,1fr);gap:6px;min-height:0}
+ .stack,.stack:nth-child(3){grid-template-rows:minmax(0,1fr);gap:6px;min-height:0}
+ .stack:nth-child(2){grid-template-rows:minmax(0,1.5fr) minmax(0,.5fr)}
+ .sectorPanel{height:100%;display:flex;flex-direction:column;overflow:hidden}.sectorPanel>#sectors{flex:1;min-height:0;display:flex;flex-direction:column}.sectorPanel .quadrants{flex:1;min-height:0;grid-template-rows:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(60px,.7fr)}.sectorPanel .quadrant{overflow:auto;scrollbar-width:thin}.sectorPanel [data-quadrant="unavailable"]{grid-column:1/-1}.panel{padding:7px}.head{top:-7px;padding-bottom:4px;margin-bottom:4px}
+ .sectorPanel>small{font-size:10px}.quadrants{gap:6px;margin-top:6px}.quadrant{padding:7px}.sectorCard{padding:5px 0}.sectorCard p{font-size:11px;margin:3px 0}
+}
+@media(max-width:1150px){.researchDock{margin-top:10px}.sectorStack{grid-template-rows:auto}}
+@media(min-width:1151px) and (max-height:600px){html,body{overflow:auto}main,body.embedded main{min-height:550px}}
 </style></head><body{% if request.args.get("embedded") == "1" %} class="embedded"{% endif %}><main><header><div><small>OPTIONSDSS / MARKET INTELLIGENCE</small><h1>Trading Command Center</h1><p class="muted">Market context · Rotation · Catalysts · Focus list · Saved analysis uses completed session closes</p></div><div class="toolbar"><a href="/" target="_blank" rel="noopener">Main app ↗</a><select id="watchlist" aria-label="Watchlist"></select><button id="quote-refresh">Refresh prices</button><button id="refresh">Refresh saved data</button></div></header>
 <div id="status" role="status" class="muted">Loading saved snapshots…</div><div><small id="quote-status" class="muted">Tastytrade · loading prices…</small><section id="market" class="market"></section></div>
 <section id="execution" aria-label="ETF &amp; futures execution">
@@ -66,11 +94,11 @@ body.embedded main{padding:5px 7px}body.embedded header h1{font-size:18px}body.e
 <button data-popup="etfDetail">Plan &amp; levels</button><button data-popup="oiPanel">OI changes</button>
 <button data-popup="etfReplay">Replay</button><button data-popup="etfConfig">Symbols, alerts &amp; history</button></div>
 <div id="etfGrid"></div><div id="billboard"></div></section>
-<div class="layout"><div class="stack"><section class="panel"><div class="head"><h2>Sector rotation</h2><a href="/?tab=sectors" target="_blank" rel="noopener">Full sectors ↗</a></div><small>Sector-page quadrants · 5-session price move and RSIDiff90 · top 3 positive outperformers vs sector in selected watchlist</small><div id="sectors"></div></section><section class="panel"><div class="head"><h2>Research shortcuts</h2></div><div class="links"><a href="/oi-reliability/" target="_blank" rel="noopener">Monday OI wall research ↗</a><a href="/?tab=gexplan" target="_blank" rel="noopener">GEX plan ↗</a><a href="/?tab=oibuildup" target="_blank" rel="noopener">OI buildup ↗</a><a href="/?tab=price-patterns" target="_blank" rel="noopener">Price patterns ↗</a><a href="/?tab=regime" target="_blank" rel="noopener">Market regime ↗</a><a href="/mrt-scanner/" target="_blank" rel="noopener">Mean reversion ↗</a><a href="/mrt-scanner/momentum" target="_blank" rel="noopener">Momentum ↗</a><a href="/premarket-plan/positional" target="_blank" rel="noopener">Positional intelligence ↗</a><a href="/?tab=news" target="_blank" rel="noopener">Market news ↗</a></div></section></div>
+<div class="layout"><div class="stack sectorStack"><section class="panel sectorPanel"><div class="head"><h2>Sector rotation</h2><a href="/?tab=sectors" target="_blank" rel="noopener">Full sectors ↗</a></div><small>Sector-page quadrants · 5-session price move and RSIDiff90 · top 3 positive outperformers vs sector in selected watchlist</small><div id="sectors"></div></section></div>
 <div class="stack"><section class="panel"><div class="head"><h2>Earnings radar</h2><a href="/earnings/intelligence" target="_blank" rel="noopener">Intelligence ↗</a></div><h3>Past 7 days + today’s reports</h3><div id="pastEarnings"></div><h3>Today + next 7 days</h3><div id="earnings"></div></section><section class="panel"><div class="head"><h2>Previous session earnings</h2><a href="/?tab=earnings&amp;view=detail" target="_blank" rel="noopener">Analyze symbol ↗</a></div><div id="saved"></div></section></div>
 <div class="stack"><section class="panel"><div class="head"><h2>Momentum Radar</h2><a href="/momentum-radar/" target="_blank" rel="noopener">Run &amp; settings ↗</a></div>
 <small id="radarStamp">Loading saved shortlist…</small><div id="radarList"></div>
-<details id="sectorFocus"><summary style="cursor:pointer;margin:10px 0">Stocks to watch · sector rotation</summary><div><a href="/trade-scanner/" target="_blank" rel="noopener">Trade scanner ↗</a></div><small>Fresh sector turns + aligned stock RS first · OI confirmation required</small><div id="focus"></div></details></section></div></div></main>
+<details id="sectorFocus"><summary style="cursor:pointer;margin:10px 0">Stocks to watch · sector rotation</summary><div><a href="/trade-scanner/" target="_blank" rel="noopener">Trade scanner ↗</a></div><small>Fresh sector turns + aligned stock RS first · OI confirmation required</small><div id="focus"></div></details></section></div></div><nav class="researchDock" aria-label="Research shortcuts"><strong>Research</strong><a href="/oi-reliability/" target="_blank" rel="noopener">Monday OI wall research ↗</a><a href="/?tab=gexplan" target="_blank" rel="noopener">GEX plan ↗</a><a href="/?tab=oibuildup" target="_blank" rel="noopener">OI buildup ↗</a><a href="/?tab=price-patterns" target="_blank" rel="noopener">Price patterns ↗</a><a href="/?tab=regime" target="_blank" rel="noopener">Market regime ↗</a><a href="/mrt-scanner/" target="_blank" rel="noopener">Mean reversion ↗</a><a href="/mrt-scanner/momentum" target="_blank" rel="noopener">Momentum ↗</a><a href="/premarket-plan/positional" target="_blank" rel="noopener">Positional intelligence ↗</a><a href="/?tab=news" target="_blank" rel="noopener">Market news ↗</a></nav></main>
 <dialog id="etfDetail" class="etfDialog"><button style="float:right" onclick="this.closest('dialog').close()">Close</button>
 <h2>Execution evidence</h2><div id="etfDetails"></div><h2>Saved trading plan · <a href="/premarket-plan/" target="_blank" rel="noopener">Open plan ↗</a></h2><div id="plan"></div>
 <h2>Economic events</h2><div id="events"></div></dialog>
@@ -151,7 +179,7 @@ function drawSectorQuadrants(sectors){
  const grid=node('div',null,'quadrants');
  for(const [q,title] of [[2,'Recovering'],[1,'Bullish / advancing'],[4,'Bearish / weak'],[3,'Extended / topping'],[null,'Unavailable inputs']]){
   const rows=sectors.filter(s=>s.quadrant===q);if(!rows.length&&q===null)continue;
-  const panel=node('section',null,'quadrant');panel.append(node('h3',title));
+  const panel=node('section',null,'quadrant');panel.dataset.quadrant=q===null?'unavailable':q;panel.append(node('h3',title));
   if(!rows.length)panel.append(node('p','No sectors','muted'));
   for(const s of rows){const card=node('div',null,'sectorCard');card.append(sym(s.symbol),node('span',' · '+s.name),node('p',s.quad_label+' · 5D '+pct(s.d5)+' · RSIΔ '+fmt(s.rsi_diff,1)),node('small','As of '+(s.as_of||'unavailable')));
    const leaders=node('div',null,'sectorLeaders');for(const stock of s.leaders||[]){const item=node('span');item.append(sym(stock.symbol),node('small',' +'+fmt(stock.relative5)+'pp vs sector'));leaders.append(item);}
@@ -200,10 +228,9 @@ function drawMarkets(){
   const decimals=symbol==='^TNX'||symbol==='DX-Y.NYB'?3:2
   const label=minute?(current?'YF ':'Last ')+q.stamp.slice(5,10)+' '+q.stamp.slice(11,16)+' ET':
      use?'YF daily '+q.stamp.slice(0,10):price?'Saved '+saved.as_of:fetchingPrices?'Loading…':'Unavailable'
-  a.append(name,node('strong',fmt(price,decimals)+(price&&symbol==='^TNX'?'%':'')),
-    node('span',pct(item?.d1),color(item?.d1)),node('span',' / ','muted'),node('span',pct(item?.d5),color(item?.d5)),
-    node('p',label,current?'tag':'tag warning'))
-  tiles.push(a)
+  const changes=node('div',null,'tileChanges');changes.append(node('span',pct(item?.d1),color(item?.d1)),node('span',' / ','muted'),node('span',pct(item?.d5),color(item?.d5)));
+  a.append(name,node('strong',fmt(price,decimals)+(price&&symbol==='^TNX'?'%':'')),changes,node('p',label,current?'tag':'tag warning'))
+  a.title=symbol+' · '+label;tiles.push(a)
  }
  $('market').replaceChildren(...tiles)
  $('quote-status').textContent='Tastytrade · 1m bars · 30s refresh · 1D / 5D · '+(quoteError?'Update failed':fetchingPrices?'Updating…':recent+' of 7 recent')+' · Quotes may be delayed'
