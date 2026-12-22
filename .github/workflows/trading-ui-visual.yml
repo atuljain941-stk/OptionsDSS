@@ -2,9 +2,9 @@ name: Chromium Trading Center and GEX visual checks
 on:
   push:
     branches: [fix/tastytrade-summary-collection]
-    paths: ['templates/command_center.html', 'oiapp/scanners/gex_pine_export.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
+    paths: ['templates/command_center.html', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
   pull_request:
-    paths: ['templates/command_center.html', 'oiapp/scanners/gex_pine_export.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
+    paths: ['templates/command_center.html', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install playwright jinja2
+      - run: python -m pip install playwright flask
+      - run: python tests/gex_routes_regression.py
       - run: python -m playwright install --with-deps chromium
       - run: python tests/visual/check_trading_ui.py --out visual-results
       - uses: actions/upload-artifact@v4

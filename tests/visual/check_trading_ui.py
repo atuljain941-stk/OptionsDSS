@@ -3,7 +3,7 @@ Run: python -m playwright install --with-deps chromium
      python tests/visual/check_trading_ui.py --out visual-results
 Never contacts a market provider, Telegram, credentials or a production database.
 """
-import argparse,ast,json,math,re,threading,time,urllib.request
+import argparse,json,math,re,sys,threading,time,urllib.request
 from datetime import datetime,timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,8 +16,9 @@ ROOT=Path(__file__).resolve().parents[2]
 DAY=datetime.now(ZoneInfo('America/New_York')).date().isoformat()
 SYMS=['SPY','QQQ','IWM'];PRICES=[730,675,267]
 SECTORS=['XLK','XLF','XLV','XLY','XLP','XLE','XLI','XLB','XLRE','XLU','XLC']
-source=ast.parse((ROOT/'oiapp/scanners/gex_pine_export.py').read_text())
-constants={n.targets[0].id:ast.literal_eval(n.value) for n in source.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id in ('_MARKET_OVERVIEW_TEMPLATE','_MARKET_OVERVIEW_SCRIPT','_DELTA_FLOW_SCRIPT')}
+sys.path.insert(0,str(ROOT/'tests'))
+from gex_route_fixture import create_route_app
+GEX_APP=create_route_app()
 DATA=dict(date=DAY,member_count=223,watchlists=[dict(id=1,name='Options Watchlist')],watchlist=1,default_watchlist=1,markets=[dict(symbol=s,close=PRICES[i] if i<3 else 25,d1=1.15,d5=3.13,as_of=DAY) for i,s in enumerate(SYMS+['^VIX','^TNX','DX-Y.NYB','CL=F'])],sectors=[dict(symbol=s,name=s+' sector',quadrant=i%4+1,quad_label=['BULLISH','RECOVERING','EXTENDED','BEARISH'][i%4],d5=2,rsi_diff=10,as_of=DAY,leaders=[dict(symbol=x,relative5=2) for x in ['AAA','BBB','CCC']]) for i,s in enumerate(SECTORS)],plan=None,errors={},past_earnings=[],upcoming_earnings=[],focus=[],previous_earnings=[],previous_session=DAY)
 MONITOR=dict(now=datetime.now().timestamp(),symbols=SYMS,enabled=False,selected=False,telegram=False,mode='classic',alerts=[],rows=[dict(symbol=s,state='Watch',price=p,reason='Near OR low · wait for reaction',anchor=p-.16,support=p-.16,resistance=p+.5,daily=1,weekly=-1,hour=1,quarter=-1,rsidiff90={tf:dict(value=-2.72) for tf in ['2m','15m','1h','2h','4h']}) for s,p in zip(SYMS,PRICES)])
 def gamma(symbol):
@@ -37,9 +38,10 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/command-center/api/oi-levels':body=dict(rows=[])
   elif path=='/momentum-radar/etfs':body=MONITOR
   elif path=='/momentum-radar/session':body=dict(rows=[],date=DAY)
-  elif path=='/gex/':kind='text/html';body=constants['_MARKET_OVERVIEW_TEMPLATE'].replace('https://cdn.plot.ly/plotly-2.35.2.min.js','/plotly.js')
-  elif path=='/gex/market-overview.js':kind='application/javascript';body=constants['_MARKET_OVERVIEW_SCRIPT']
-  elif path=='/gex/delta-flow.js':kind='application/javascript';body=constants['_DELTA_FLOW_SCRIPT']
+  elif (path in ('/gex/market-overview','/gex/market-overview/') and query.get('format')!=['json']) or path in ('/gex/market-overview.js','/gex/delta-flow.js'):
+   with GEX_APP.test_client() as client:
+    response=client.get(self.path);status=response.status_code;kind=response.mimetype
+    body=response.get_data(as_text=True).replace('https://cdn.plot.ly/plotly-2.35.2.min.js','/plotly.js')
   elif path=='/gex/market-overview':body=dict(results=[dict(gamma(s),expiry=query.get('expiry',[DAY])[0]) for s in SYMS],errors=[],pending=False,snapshot_at=time.time(),updated=DAY)
   elif path=='/gex-analysis/api/delta-flow':
    body=flow(query.get('symbol',['SPY'])[0]);body['status']=query.get('flow_mode',['today'])[0]+' collecting'
@@ -65,7 +67,7 @@ def fault_checks(browser,url,out,results):
    route.fulfill(status=503,json={'error':'fixture SPY unavailable'})
   else:route.continue_()
  page.route('**/gex-analysis/api/delta-flow?*',fail_spy)
- page.goto(url+'/gex/')
+ page.goto(url+'/gex/market-overview')
  page.wait_for_function("gexRefresh.state().running.includes('overview')")
  page.locator('#flow-tab').click()
  page.wait_for_function("document.querySelector('#df-all-plot-QQQ')?.data?.[0]?.y?.length===60 && document.querySelector('#df-all-plot-IWM')?.data?.[0]?.y?.length===60")
@@ -102,7 +104,7 @@ def fault_checks(browser,url,out,results):
  page=browser.new_page();posts=[]
  page.on('pageerror',lambda e:errors.append(str(e)))
  page.on('request',lambda request:posts.append(request.url) if request.method=='POST' and '/api/delta-flow?' in request.url else None)
- page.goto(url+'/gex/');page.select_option('#global-lag','0')
+ page.goto(url+'/gex/market-overview');page.select_option('#global-lag','0')
  page.locator('#flow-tab').click();page.locator('#df-start').click()
  page.wait_for_function("document.querySelector('#global-refresh-status').textContent.includes('0DTE: Off') && gexRefresh.state().running.length===0")
  assert len(posts)==1,posts
@@ -140,7 +142,10 @@ def run(out):
       for quadrant in page.locator('.quadrant h3').all():assert quadrant.bounding_box()['y']<bottom
      assert 'Â·' not in page.locator('main').inner_text()
     page.locator('[data-popup="etfDetail"]').click();assert page.locator('#etfDetail').evaluate('(d)=>d.open');page.locator('#etfDetail button').first.click()
-   page.set_viewport_size(dict(width=1920,height=1080));page.goto(url+'/gex/');page.locator('#flow-tab').click()
+   page.set_viewport_size(dict(width=1920,height=1080));response=page.goto(url+'/gex/market-overview');assert response.status==200
+   page.wait_for_function("document.querySelectorAll('#grid .card').length===3");page.screenshot(path=str(out/'gex-overview-flask.png'),full_page=True)
+   results.append(dict(name='production Flask HTML route',status=response.status,cards=page.locator('#grid .card').count()))
+   page.locator('#flow-tab').click()
    page.wait_for_function("document.querySelector('#df-all-plot-SPY')?._fullLayout?.annotations?.length===4")
    for width,height in [(1920,1080),(1366,768),(390,844)]:
     page.set_viewport_size(dict(width=width,height=height));page.wait_for_timeout(500)
