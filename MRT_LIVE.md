@@ -85,10 +85,9 @@ JavaScript in real Chromium, checks saved switches/symbols and desktop/mobile
 overflow, and uploads screenshots. Fixtures are synthetic and use a temporary DB;
 passing them does not establish strategy profitability or verify live credentials.
 
-Local verification on 2026-12-22: all 29 MRT regression/API/calendar tests passed
-without skips, plus Python compilation, JavaScript syntax and whitespace checks.
-Flask and calendar test dependencies were retrieved from their source repositories
-because this workspace blocks PyPI. Chromium installation was attempted but its
-download was denied by the workspace network, so browser screenshots and hosted
-CI remain unverified. No live broker credentials were used. Branch publication
-requires explicit approval to disclose the implementation in the public repository.
+The regression suite also checks mixed microsecond/nanosecond candle and calendar
+timestamps, including pandas 3 constructor defaults. Browser checks cover both
+master switches across reloads, expanded settings, the opportunity table, alert
+history/filtering, and desktop/mobile page widths. See PR #198's current checks
+and screenshot artifacts for results on the published commit. No live broker
+credentials are used by these tests.

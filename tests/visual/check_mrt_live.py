@@ -46,6 +46,12 @@ def run(out):
             page.reload()
             page.wait_for_function("document.querySelector('#monitoring').checked")
             assert not page.locator("#telegram").is_checked()
+            page.locator("#telegram").check()
+            page.wait_for_function("document.querySelector('#message').textContent==='Settings saved.'")
+            page.reload()
+            page.wait_for_function("document.querySelector('#telegram').checked")
+            page.locator("#telegram").uncheck()
+            page.wait_for_function("document.querySelector('#message').textContent==='Settings saved.'")
             # Synthetic saved state exercises escaping and historical presentation;
             # no provider requests or notifications occur in this fixture server.
             b, setup = fixture.sequence()
@@ -71,12 +77,24 @@ def run(out):
                 assert measurements["documentWidth"] <= width, measurements
                 results.append(measurements)
             page.locator("#settings summary").click()
+            for width, height in [(1366,768), (390,844)]:
+                page.set_viewport_size(dict(width=width, height=height))
+                page.screenshot(path=str(out/f"mrt-settings-{width}.png"), full_page=True)
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.locator("#monitoring").uncheck()
             page.wait_for_function("document.querySelector('#runtime').textContent==='Monitoring OFF'")
+            page.reload()
+            page.wait_for_function("document.querySelector('#runtime').textContent==='Monitoring OFF'")
+            assert not page.locator("#telegram").is_checked()
             assert not errors, errors
             results.append(dict(chromium=browser.version, errors=errors, persistent_switches=True,
                                 saved_symbols=True, alert_filter=True, live_provider_verified=False))
             browser.close()
+    except BaseException as exc:
+        if "page" in locals() and not page.is_closed():
+            page.screenshot(path=str(out/"failure.png"), full_page=True)
+        (out/"report.json").write_text(json.dumps(dict(error=str(exc), page_errors=errors), indent=2))
+        raise
     finally:
         server.shutdown()
     (out/"report.json").write_text(json.dumps(results, indent=2))
