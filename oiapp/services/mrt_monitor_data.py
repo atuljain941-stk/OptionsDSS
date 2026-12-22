@@ -63,6 +63,9 @@ def complete(raw, cal, tf, unit, now):
     f = raw[cols].astype(float).sort_index()
     if f.index.tz is None:
         raise ValueError("Candle timestamps lack timezone")
+    # pandas 3 uses microseconds for some constructors and nanoseconds for
+    # others. Integer timestamp comparisons must explicitly share a unit.
+    f.index = f.index.as_unit("ns")
     good = ((f > 0) & (f < float("inf"))).all(axis=1)
     good &= f.High >= f[["Open", "Close"]].max(axis=1)
     good &= f.Low <= f[["Open", "Close"]].min(axis=1)
@@ -98,11 +101,12 @@ def complete(raw, cal, tf, unit, now):
     # Vectorized assignment avoids scanning thousands of historical buckets on
     # each symbol's live tick. Valid alignment + exact counts rejects holes.
     import numpy as np
-    positions = np.searchsorted(cal.market_open.astype("int64"), f.index.asi8, side="right")-1
+    session_opens = pd.DatetimeIndex(cal.market_open).as_unit("ns")
+    positions = np.searchsorted(session_opens.asi8, f.index.asi8, side="right")-1
     valid = positions >= 0
     positions = np.maximum(positions, 0)
-    opens = pd.DatetimeIndex(cal.market_open.iloc[positions])
-    closes = pd.DatetimeIndex(cal.market_close.iloc[positions])
+    opens = pd.DatetimeIndex(cal.market_open.iloc[positions]).as_unit("ns")
+    closes = pd.DatetimeIndex(cal.market_close.iloc[positions]).as_unit("ns")
     span = pd.Timedelta(minutes=MINUTES[tf])
     step = pd.Timedelta(minutes=unit)
     elapsed = f.index-opens
@@ -111,8 +115,8 @@ def complete(raw, cal, tf, unit, now):
     valid &= (f.index < closes) & (right <= now) & (elapsed % step == pd.Timedelta(0))
     expected = np.ceil((right-left)/step).astype(int)
     if "break_start" in cal:
-        bs = pd.DatetimeIndex(cal.break_start.iloc[positions])
-        be = pd.DatetimeIndex(cal.break_end.iloc[positions])
+        bs = pd.DatetimeIndex(cal.break_start.iloc[positions]).as_unit("ns")
+        be = pd.DatetimeIndex(cal.break_end.iloc[positions]).as_unit("ns")
         valid &= bs.isna() | (f.index < bs) | (f.index >= be)
         # Count aligned base-candle starts that fall inside a break.
         begin = np.maximum(np.ceil((bs-left)/step), 0)

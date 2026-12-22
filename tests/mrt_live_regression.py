@@ -329,6 +329,19 @@ class Candles(unittest.TestCase):
         raw.iloc[-2, raw.columns.get_loc("High")] = 0
         self.assertEqual(len(data.complete(raw, self.cal(), "5m", 1, cut)), 11)
 
+    def test_mixed_timestamp_resolutions(self):
+        raw = frame(60)
+        raw.index = pd.date_range("2026-12-18T14:30Z", periods=60, freq="min").as_unit("us")
+        cal = self.cal()
+        for col in ("market_open", "market_close"):
+            cal[col] = pd.DatetimeIndex(cal[col]).as_unit("ns")
+        cut = pd.Timestamp("2026-12-18T15:30Z")
+        self.assertEqual(len(data.complete(raw, cal, "5m", 1, cut)), 12)
+        raw.index = raw.index.as_unit("ns")
+        for col in ("market_open", "market_close"):
+            cal[col] = pd.DatetimeIndex(cal[col]).as_unit("us")
+        self.assertEqual(len(data.complete(raw, cal, "5m", 1, cut)), 12)
+
     def test_session_break_and_partial_final_bucket(self):
         cal = self.cal()
         cal["break_start"] = pd.to_datetime(["2026-12-18T15:00Z"])
