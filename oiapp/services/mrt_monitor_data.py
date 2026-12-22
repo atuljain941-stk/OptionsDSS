@@ -16,17 +16,45 @@ ROOTS.update(MGC="CMEGlobex_Gold", GC="CMEGlobex_Gold", MBT="CME Globex Crypto",
              BTC="CME Globex Crypto")
 _cache = {}
 _contracts = {}
+POLICY_VERSION = 2
 
 
-@lru_cache(maxsize=24)
-def calendar(name, start, end):
+def session_mode(item, tf=None):
+    if item["symbol"].startswith("/"):
+        return "futures"
+    # Standard daily/weekly stock candles use the regular-session close.
+    return "regular" if tf in ("1d", "1w") else item.get("session", "regular")
+
+
+def base_interval(tf):
+    # Native hourly candles need not start at the exchange's session open.
+    # Half-hour candles align with both US equity and Globex session opens.
+    return "1d" if tf in ("1d", "1w") else "30m" if MINUTES[tf] >= 30 else tf
+
+
+def policy(item, tf):
+    return f'{POLICY_VERSION}:{item["calendar"]}:{session_mode(item, tf)}:{base_interval(tf)}'
+
+
+@lru_cache(maxsize=48)
+def calendar(name, start, end, extended=False):
     import pandas_market_calendars as mcal
-    return mcal.get_calendar(name).schedule(start_date=start, end_date=end)
+    market = mcal.get_calendar(name)
+    if extended:
+        cal = market.schedule(start_date=start, end_date=end,
+                              market_times=["pre", "market_open", "market_close", "post"])
+        if "pre" not in cal or "post" not in cal:
+            raise ValueError("Extended hours unavailable for this exchange calendar")
+        cal = cal.copy()
+        cal["regular_open"], cal["regular_close"] = cal.market_open, cal.market_close
+        cal["market_open"], cal["market_close"] = cal.pre, cal.post
+        return cal
+    return market.schedule(start_date=start, end_date=end)
 
 
-def schedule(item, now, days=10):
+def schedule(item, now, days=10, tf=None):
     return calendar(item["calendar"], str((now-timedelta(days=days)).date()),
-                    str((now+timedelta(days=10)).date()))
+                    str((now+timedelta(days=10)).date()), session_mode(item, tf) == "extended")
 
 
 def in_session(item, now):
@@ -55,7 +83,7 @@ def buckets(cal, width, unit):
             left += span
 
 
-def complete(raw, cal, tf, unit, now):
+def complete(raw, cal, tf, unit, now, *, forming=False):
     """Reject forming, invalid and incomplete candles. Output index is close time."""
     cols = ["Open", "High", "Low", "Close"]
     if raw is None or raw.empty:
@@ -74,6 +102,8 @@ def complete(raw, cal, tf, unit, now):
     result = []
     ends = []
     if tf in ("1d", "1w"):
+        if forming:
+            return f.iloc[:0]
         # Provider daily labels use the UTC trading date; futures midnight
         # candles also fall inside their corresponding overnight session.
         daily = f.copy()
@@ -112,8 +142,14 @@ def complete(raw, cal, tf, unit, now):
     elapsed = f.index-opens
     left = opens+(elapsed//span)*span
     right = pd.DatetimeIndex(np.minimum((left+span).asi8, closes.asi8), tz="UTC")
-    valid &= (f.index < closes) & (right <= now) & (elapsed % step == pd.Timedelta(0))
-    expected = np.ceil((right-left)/step).astype(int)
+    valid &= (f.index < closes) & (elapsed % step == pd.Timedelta(0))
+    if forming:
+        valid &= (left <= now) & (right > now) & (f.index <= now)
+        count_end = pd.DatetimeIndex(np.minimum(right.asi8, (pd.Timestamp(now)+pd.Timedelta(1, "ns")).value), tz="UTC")
+    else:
+        valid &= right <= now
+        count_end = right
+    expected = np.ceil((count_end-left)/step).astype(int)
     if "break_start" in cal:
         bs = pd.DatetimeIndex(cal.break_start.iloc[positions]).as_unit("ns")
         be = pd.DatetimeIndex(cal.break_end.iloc[positions]).as_unit("ns")
@@ -142,6 +178,18 @@ def expected_close(cal, tf, unit, now):
             return eligible.iloc[-1] if len(eligible) else None
         return eligible.market_close.iloc[-1] if len(eligible) else None
     return max((right for _, right, _ in buckets(cal.tail(10), MINUTES[tf], unit) if right <= now), default=None)
+
+
+def bar_start(cal, tf, end):
+    end = pd.Timestamp(end)
+    eligible = cal.loc[(cal.market_open < end) & (cal.market_close >= end)]
+    if eligible.empty:
+        return None
+    opened = eligible.market_open.iloc[-1]
+    if tf in ("1d", "1w"):
+        return opened.isoformat()
+    span = pd.Timedelta(minutes=MINUTES[tf])
+    return (opened+((end-opened-pd.Timedelta(1, "ns"))//span)*span).isoformat()
 
 
 def resolve(item, now):
@@ -184,26 +232,28 @@ def load(item, tf, now, *, warmup=True):
     from .tastytrade_feed import feed
     contract = resolve(item, now)
     width = MINUTES[tf]
-    base = "1d" if tf in ("1d", "1w") else "1h" if width >= 60 else "15m" if width >= 15 else tf
+    base = base_interval(tf)
     unit = MINUTES[base]
     count = 650 if warmup else 120
-    daily_minutes = 1380 if item["symbol"].startswith("/") else 390
+    mode = session_mode(item, tf)
+    daily_minutes = 1380 if mode == "futures" else 960 if mode == "extended" else 390
     days = max(10, math.ceil(count*width/daily_minutes*1.8))
     if tf == "1d":
         days = 1200
     if tf == "1w":
         days = 4600
-    key = (contract, base, item["calendar"])
+    key = (contract, base, item["calendar"], mode)
     old = _cache.get(key)
+    ttl = max(15, min(60, int(item.get("refresh", 60))))
     # A larger setup timeframe may require more history than an earlier read.
     if old and now.timestamp()-old["fetched"] < 60 and old.get("error"):
         raise ValueError(old["error"])
-    if not old or now.timestamp()-old["fetched"] >= 60 or old["days"] < days:
+    if not old or now.timestamp()-old["fetched"] >= ttl or old["days"] < days:
         start = now-timedelta(days=days)
         if old and old["days"] >= days and not old["raw"].empty:
             start = old["raw"].index[-1].to_pydatetime()-timedelta(minutes=unit*2)
         try:
-            events = feed.get_candles(contract, base, start, extended_hours=contract.startswith("/"),
+            events = feed.get_candles(contract, base, start, extended_hours=mode != "regular",
                                       idle_timeout=.6, overall_timeout=5)
             rows = {}
             for event in events:
@@ -226,13 +276,22 @@ def load(item, tf, now, *, warmup=True):
     for stale in list(_cache):
         if now.timestamp()-_cache[stale]["fetched"] > 86400:
             del _cache[stale]
-    cal = schedule(item, now, days+10)
+    cal = schedule(item, now, days+10, tf=tf)
     cut = pd.Timestamp(now)-pd.Timedelta(seconds=5)
     bars = complete(old["raw"], cal, tf, unit, cut)
     expected = expected_close(cal, tf, unit, cut)
     if bars.empty or expected is None or bars.index[-1] != expected:
-        raise ValueError("Stale or incomplete completed candles")
-    bars.attrs.update(contract=contract, received=old["fetched"], source="Tastytrade")
+        last = bars.index[-1].isoformat() if len(bars) else "none"
+        want = expected.isoformat() if expected is not None else "none"
+        raise ValueError(f"Incomplete {tf}: last close {last}; expected {want}")
     bars = bars.tail(1200)
-    bars.attrs.update(contract=contract, received=old["fetched"], source="Tastytrade")
+    developing = None
+    if item.get("show_developing") and tf not in ("1d", "1w") and bars.index[-1] == expected_close(cal, tf, unit, now):
+        provisional = complete(old["raw"], cal, tf, unit, now, forming=True)
+        if len(provisional):
+            row = provisional.iloc[-1]
+            developing = dict(bar=provisional.index[-1].isoformat(),
+                              **{k: float(row[k]) for k in ("Open", "High", "Low", "Close")})
+    bars.attrs.update(contract=contract, received=old["fetched"], source="Tastytrade",
+                      session=mode, base=base, developing=developing)
     return bars

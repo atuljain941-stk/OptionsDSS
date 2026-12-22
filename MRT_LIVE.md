@@ -8,6 +8,11 @@ monitor is independent of the older Radar reversal/option monitor.
    import. Per-symbol switches preserve disabled symbols in the monitor list.
 2. Start with the default **1H → 5M**, RSIDiff90 ±20. Optional signed close–EMA13
    and EMA13–EMA50 stretch filters support ATR or percent, either/both.
+   Choose **Stock / ETF hours → Extended hours (pre + post)** or **Regular hours
+   only** to match the chart. Extended hours is the default. The optional
+   **Show developing RSI preview** displays the current unconfirmed reading
+   separately from the completed-candle value. Hover RSI values to see RSI14
+   and EMA90(RSI14); candle close times are shown in New York time.
 3. Save, then enable Monitoring on this page. Enable Telegram separately if
    desired. Leave the global background-process pause ON: MRT Live runs from its
    own saved switch, and other paused jobs remain paused.
@@ -35,7 +40,11 @@ support/resistance analysis remains a manual chart check in this minimal version
 
 Uses the existing Tastytrade connection and candle router. Snapshots share cached
 base candles per contract/interval; warm snapshots request only recent deltas.
-Setup indicators update incrementally only when their completed candle changes.
+Confirmed setup indicators update incrementally only when their completed candle changes.
+Developing previews use a temporary copy of that state and never create candidates,
+advance reversal states or generate alerts. Turn previews OFF to avoid snapshot
+refreshes between setup closes. With previews ON, cached snapshots refresh at the
+monitor interval, capped between 15 and 60 seconds; these are not tick-by-tick quotes.
 Entry candles are requested only when a candidate has a new completed entry bar.
 A round-robin job in the existing bounded scheduler has a 10-second soft work
 budget (a started pair may take up to another bounded provider timeout). It never
@@ -44,13 +53,17 @@ overdue checks. Large universes or slow feeds increase monitoring latency; the
 configured interval is a minimum spacing, not a guaranteed delivery cadence.
 
 Index futures default to the installed `CME Globex Equity` calendar, MGC/GC to
-`CMEGlobex_Gold`, MBT/BTC to `CME Globex Crypto`, stocks/ETFs to NYSE regular hours.
+`CMEGlobex_Gold`, MBT/BTC to `CME Globex Crypto`, stocks/ETFs to their selected
+NYSE regular or extended session. Extended stock hours use calendar pre/post
+boundaries, typically 04:00–20:00 New York time; holidays/DST follow the calendar.
 Calendar overrides are available per future. Calendar-library schedules and
 provider entitlements must match the traded product; unavailable calendars or
 incomplete/misaligned candles suppress detection with a visible status. No
-approximate weekday-hours fallback is used. Intraday buckets anchor to session
-open and include an explicitly shortened final bucket. 8H is futures-only.
-NYSE premarket/after-hours are intentionally outside this minimal version.
+approximate weekday-hours fallback is used. Intraday buckets anchor to the selected
+session open and include an explicitly shortened final bucket. 1H/2H/4H/8H candles
+aggregate aligned 30-minute source bars instead of assuming native hourly candles
+start at 09:30. 8H is futures-only. Standard daily/weekly stock candles retain
+regular-session closes even when extended intraday hours are selected.
 
 501 completed candles are required for initial RSI warm-up. Higher timeframes,
 especially weekly, can need years of history; insufficient history is displayed.
@@ -58,6 +71,11 @@ Roots resolve to verified active contracts at least hourly. A contract change
 invalidates the old candidate and re-seeds indicators. No cross-contract level
 comparisons are made. Incremental data-gap and correction handling re-seeds
 bounded history without rewriting emitted historical alerts.
+History caches and saved indicator states are separated by session/alignment
+policy. Changing sessions re-seeds readings and retires incompatible pending
+candidates; historical records and market data are preserved. If the provider
+cannot supply a complete candle, the status identifies the last and expected
+close timestamps rather than silently showing a stale number.
 
 ## Persistence and delivery
 
@@ -98,3 +116,9 @@ history/filtering, desktop/mobile page widths, and page-controlled MRT operation
 with other background jobs paused. See the current PR's checks
 and screenshot artifacts for results on the published commit. No live broker
 credentials are used by these tests.
+
+To compare with TradingView, match symbol/contract, timeframe, regular versus
+extended session, and candle window. Compare TradingView's live reading with the
+**developing** preview and its preceding completed candle with **closed**. A
+different provider, adjustment policy, snapshot age or indicator definition can
+still produce differences; these tests do not assert live TradingView parity.

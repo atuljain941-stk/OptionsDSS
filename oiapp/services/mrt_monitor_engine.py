@@ -51,6 +51,7 @@ def readings(bars, previous=None):
             state.update(close=x, last=b.Index.isoformat(), count=state["count"]+1)
     a = state["atr"]
     snapshot = dict(bar=state["last"], price=state["close"], diff=state["rsi"]-state["rsi90"],
+                    rsi14=state["rsi"], rsi_ema90=state["rsi90"],
                     price_atr=(state["close"]-state["fast"])/a if a else 0.,
                     gap_atr=(state["fast"]-state["slow"])/a if a else 0.,
                     price_pct=100*(state["close"]/state["fast"]-1),
@@ -58,6 +59,18 @@ def readings(bars, previous=None):
     if not all(math.isfinite(v) for k, v in snapshot.items() if k != "bar"):
         raise ValueError("Invalid indicator reading")
     return state, snapshot
+
+
+def developing_reading(state, candle):
+    """Preview one unconfirmed candle from the closed state; never persist it."""
+    if not candle:
+        return None
+    import pandas as pd
+    b = pd.DataFrame([{k: candle[k] for k in ("Open", "High", "Low", "Close")}],
+                     index=pd.DatetimeIndex([candle["bar"]]))
+    if b.index[-1] <= pd.Timestamp(state["last"]):
+        return None
+    return readings(b, state)[1]
 
 
 def direction(snapshot, cfg):

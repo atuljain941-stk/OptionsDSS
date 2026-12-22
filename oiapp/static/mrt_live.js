@@ -4,7 +4,7 @@
   const TFS = ['15m','30m','1h','2h','4h','8h','1d','1w'];
   const ALL = ['2m','5m',...TFS];
   const widths = [2,5,15,30,60,120,240,480,1440,10080];
-  const fields = ['diff','use_price','use_gap','unit','price_min','gap_min','stretch_mode','interval','expiry_bars','early','retest_alert'];
+  const fields = ['diff','use_price','use_gap','unit','price_min','gap_min','stretch_mode','interval','expiry_bars','early','retest_alert','stock_session','show_developing'];
   let cfg, latest, calendars = ['NYSE','CME Globex Equity','CMEGlobex_Gold','CME Globex Crypto'], roots = {}, dirty = false, busy = false;
   const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = value => Number.isFinite(value) ? value.toLocaleString('en-US',{maximumFractionDigits:2}) : '—';
@@ -47,8 +47,12 @@
     for(const s of data.config.symbols.filter(s=>s.enabled)) for(const tf of data.config.timeframes) {
       if(tf==='8h'&&!s.symbol.startsWith('/')) continue;
       const h=map.get(`${s.symbol}|${tf}`)||{};
+      const dev=data.config.show_developing?h.developing:null;
       const overdue=h.age>Math.max(90,data.monitored_pairs*15);
-      rows.push(`<tr><td>${esc(s.symbol)} <small>${esc(h.contract||'')}</small></td><td>${tf} → ${esc(data.config.mapping[tf])}</td><td>${num(h.diff)}</td><td>${num(h.price)}</td><td class="${overdue?'warn':''}">${esc(h.status||'Awaiting first check')}${overdue?' · check overdue':''}</td><td>${time(h.checked)}</td></tr>`);
+      const session={regular:'Regular hours',extended:'Extended hours',futures:'Futures session'}[h.session]||'';
+      const math=`RSI14 ${num(h.rsi14)} − EMA90(RSI14) ${num(h.rsi_ema90)}`;
+      const devMath=dev?`RSI14 ${num(dev.rsi14)} − EMA90(RSI14) ${num(dev.rsi_ema90)}`:'';
+      rows.push(`<tr><td>${esc(s.symbol)} <small>${esc(h.contract||'')}</small></td><td>${tf} → ${esc(data.config.mapping[tf])}</td><td title="${esc(math)}">${num(h.diff)} <small>closed</small>${data.config.show_developing?`<br><small title="${esc(devMath)}">${num(dev?.diff)} developing</small>`:''}</td><td>${num(h.price)} <small>closed</small>${dev?`<br><small>${num(dev.price)} developing</small>`:''}</td><td class="${overdue?'warn':''}">${esc(session)}<br>${esc(h.status||'Awaiting first check')}${overdue?' · check overdue':''}</td><td title="${esc(h.start||'')}">Closed: ${time(h.bar)}${dev?`<br><small>Developing ends: ${time(dev.bar)}</small>`:''}<br><small>Checked: ${time(h.checked)}</small></td></tr>`);
     }
     $('health').innerHTML=rows.join('')||'<tr><td colspan="6" class="empty">Enable symbols and setup timeframes in Settings.</td></tr>';
     $('coverage').textContent=`${data.health.length}/${data.monitored_pairs} pairs checked · bounded round-robin monitoring · ${time(data.now)} ET`;

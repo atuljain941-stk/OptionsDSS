@@ -41,11 +41,24 @@ def run(out):
             page.locator("#newSymbol").fill("MNQ1!")
             page.locator("#add").click()
             page.locator('[data-tf="4h"]').check()
+            page.locator("#stock_session").select_option("regular")
+            page.locator("#show_developing").uncheck()
             page.locator("#save").click()
             page.wait_for_function("document.querySelector('#dirty').textContent===''")
             page.reload()
             page.wait_for_function("document.querySelector('#symbols').textContent.includes('/MNQ')")
             assert page.locator('[data-tf="4h"]').is_checked()
+            assert page.locator("#stock_session").input_value() == "regular"
+            assert not page.locator("#show_developing").is_checked()
+            page.locator("#settings summary").click()
+            page.locator("#stock_session").select_option("extended")
+            page.locator("#show_developing").check()
+            page.locator("#save").click()
+            page.wait_for_function("document.querySelector('#dirty').textContent===''")
+            page.reload()
+            page.wait_for_function("document.querySelector('#symbols').textContent.includes('/MNQ')")
+            assert page.locator("#stock_session").input_value() == "extended"
+            assert page.locator("#show_developing").is_checked()
             page.locator("#monitoring").check()
             page.wait_for_function("document.querySelector('#runtime').textContent==='Monitoring enabled'")
             assert page.locator("#backgroundStatus").inner_text() == "Other background jobs paused"
@@ -71,8 +84,19 @@ def run(out):
                         (setup["symbol"], setup["tf"], setup["created"], setup["state"], json.dumps(setup))).lastrowid
                 for event in events:
                     fixture.monitor.record(c, ident, setup, event, cfg, fixture.NOW)
+                item = dict(symbol="SPY", calendar="NYSE", session="extended")
+                checked = fixture.datetime.now(fixture.timezone.utc).isoformat()
+                health = dict(status="Current completed candles", checked=checked, bar=fixture.NOW.isoformat(),
+                              start=(fixture.NOW-fixture.timedelta(hours=1)).isoformat(), contract="SPY",
+                              session="extended", policy=fixture.data.policy(item, "1h"),
+                              diff=-18.5, rsi14=30., rsi_ema90=48.5, price=100.,
+                              developing=dict(diff=-9.5, rsi14=39., rsi_ema90=48.5, price=101.2,
+                                              bar=(fixture.NOW+fixture.timedelta(hours=1)).isoformat()))
+                c.execute("INSERT INTO mrt_live_health VALUES('SPY','1h',?)", (json.dumps(health),))
             page.locator("#refresh").click()
             page.wait_for_function("document.querySelectorAll('#events tr').length===3")
+            assert "Extended hours" in page.locator("#health").inner_text()
+            assert "-9.5 developing" in page.locator("#health").inner_text()
             page.locator("#showClosed").check()
             assert "ENTRY TRIGGER" in page.locator("#setups").inner_text()
             assert "Completed close above the pullback high" in page.locator("#setups").inner_text()
@@ -101,6 +125,7 @@ def run(out):
             assert not errors, errors
             results.append(dict(chromium=browser.version, errors=errors, persistent_switches=True,
                                 saved_symbols=True, alert_filter=True, global_pause_preserved=True,
+                                session_setting_persisted=True, developing_reading_labeled=True,
                                 unrelated_job_stayed_paused=True, live_provider_verified=False))
             browser.close()
     except BaseException as exc:
