@@ -66,6 +66,7 @@ def run(out):
             page.wait_for_function("document.querySelectorAll('#events tr').length===3")
             page.locator("#showClosed").check()
             assert "ENTRY TRIGGER" in page.locator("#setups").inner_text()
+            assert "Completed close above the pullback high" in page.locator("#setups").inner_text()
             page.locator("#filter").fill("ENTRY TRIGGER")
             assert page.locator("#events tr").count() == 1
             page.locator("#filter").fill("")
