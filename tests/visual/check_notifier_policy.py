@@ -51,6 +51,8 @@ def run(out):
    browser=p.chromium.launch();page=browser.new_page(viewport={'width':1440,'height':1050})
    page.on('pageerror',lambda e:errors.append(str(e)))
    response=page.goto(f'http://127.0.0.1:{server.server_port}/signal-notifier/');assert response.status==200
+   page.locator('[data-action="edit"]').first.wait_for(state='attached')
+   if not page.locator('[data-action="edit"]').first.is_visible():page.locator('#sn-sources-title').click()
    page.locator('[data-action="edit"]').first.click()
    page.select_option('#sn-f-run-session','extended');page.select_option('#sn-f-candle-session','extended')
    assert page.locator('#sn-f-refresh-prices').is_checked()
@@ -58,7 +60,9 @@ def run(out):
    page.locator('#sn-modal-save').click()
    page.wait_for_function("document.querySelector('#sn-modal-backdrop').style.display==='none'")
    assert SOURCE['refresh_before_run'] is True and SOURCE['run_session']=='extended' and SOURCE['candle_session']=='extended',SOURCE
-   page.reload();page.locator('[data-action="edit"]').first.click()
+   page.reload();page.locator('[data-action="edit"]').first.wait_for(state='attached')
+   if not page.locator('[data-action="edit"]').first.is_visible():page.locator('#sn-sources-title').click()
+   page.locator('[data-action="edit"]').first.click()
    assert page.locator('#sn-f-run-session').input_value()=='extended'
    assert page.locator('#sn-f-candle-session').input_value()=='extended'
    assert page.locator('#sn-f-interval').input_value()=='60'

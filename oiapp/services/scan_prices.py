@@ -175,7 +175,12 @@ def _parse_extended(frame, cal, now):
     if eligible.empty or frame.empty:
         raise ValueError('No extended-session candles')
     row = eligible.iloc[-1]
-    frame = frame.loc[frame.index<=now]
+    days = pd.DatetimeIndex(frame.index.date)
+    opened = pd.DatetimeIndex(days.map(extended.market_open))
+    closed = pd.DatetimeIndex(days.map(extended.market_close))
+    frame = frame.loc[(frame.index>=opened)&(frame.index<closed)&(frame.index<=now)]
+    if frame.empty:
+        raise ValueError('No candles in the selected extended session')
     last = frame.index[-1]
     asof = min(last+pd.Timedelta(minutes=30), row.market_close, now)
     if last<row.market_open or min(now,row.market_close)-asof>TTL:

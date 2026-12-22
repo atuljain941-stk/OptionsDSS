@@ -417,6 +417,7 @@ def notifier_namespace(path):
     module=ast.fix_missing_locations(ast.Module(body=selected,type_ignores=[]))
     namespace=dict(__package__=PKG+'.scanners',DB_PATH=path,sqlite3=sqlite3,json=json,datetime=datetime,
         date=datetime,scan_prices=types.SimpleNamespace(scoped=lambda fn:fn),
+        alert_source_policy=importlib.import_module(PKG+'.services.alert_source_policy'),
         SOURCE_KINDS=('earnings_swing','scanner_query'),VALID_DIRECTION_TAGS=('MRT','BULLISH','BEARISH','SIDEWAYS'))
     exec(compile(module,'signal_notifier-isolated','exec'),namespace)
     return namespace
