@@ -1,7 +1,7 @@
 # oiapp/scanners/gex_pine_export.py
 """GEX Pine Export -- auto-feeds TradingView indicator."""
 
-from flask import Blueprint, jsonify, request, Response, render_template_string, current_app
+from flask import Blueprint, jsonify, request, Response, current_app
 import math, os, sqlite3
 from datetime import date, datetime, timedelta
 from ..services.market_clock import market_today, session_bounds
@@ -486,7 +486,8 @@ def _market_overview_row(symbol, target_expiry=None):
 def gex_market_overview():
     """Serve immediately; expensive provider refreshes share one background job."""
     if request.args.get("format") != "json":
-        return render_template_string(_MARKET_OVERVIEW_TEMPLATE)
+        # Static HTML: CSS media queries contain {#, a Jinja comment opener.
+        return Response(_MARKET_OVERVIEW_TEMPLATE, mimetype="text/html")
     target = request.args.get('expiry')
     if target:
         try:
