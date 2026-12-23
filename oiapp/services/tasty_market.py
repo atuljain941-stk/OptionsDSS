@@ -91,7 +91,10 @@ class Ticker:
         expiration=date or next(iter(self.options),None)
         if not expiration:
             raise RuntimeError('Tastytrade option expiry unavailable')
-        result=_feed().get_multi_expiry_chain_snapshot(self.ticker,expiries=[expiration],max_dte=365,include_liquidity=True)
+        from .gex_strike_window import current
+        limit = current(self.ticker)
+        scope = dict(strikes_each_side=limit, include_atm=True, request_source='GEX') if limit is not None else {}
+        result=_feed().get_multi_expiry_chain_snapshot(self.ticker,expiries=[expiration],max_dte=365,include_liquidity=True,**scope)
         if not result.get('ok'):
             raise RuntimeError('Tastytrade options unavailable; no alternate feed was contacted')
         frame=pd.DataFrame(result.get('by_expiry',{}).get(expiration,[]))

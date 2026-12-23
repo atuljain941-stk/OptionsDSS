@@ -45,10 +45,10 @@ def sanitize_symbol(s):
     return s.strip().upper() if s else None
 
 
-def get_history_cached(symbol: str, period: str = "1y", interval: str = "1d", ttl: int = None):
+def get_history_cached(symbol: str, period: str = "1y", interval: str = "1d", ttl: int = None, refresh: bool = False):
     """Shared, cached OHLCV fetch -- the helper Phase 3 of the
     architecture audit called for. Returns a DataFrame (or None), backed
-    by the same negative-cache as get_spot_snapshot()/get_spot() below,
+    by a short failure cache for this exact symbol/period/interval,
     plus a positive cache keyed by (symbol, period, interval) so repeat
     requests for the same symbol/timeframe within the TTL window don't
     hit yfinance again at all.
@@ -71,19 +71,22 @@ def get_history_cached(symbol: str, period: str = "1y", interval: str = "1d", tt
         ttl = 300 if interval in ("1m", "2m", "5m", "15m", "30m", "60m", "90m", "1h") else 3600
     key = f"hist:{symbol}:{period}:{interval}"
     cached = _get(key)
-    if cached is not None:
+    if cached is not None and not refresh:
         return cached.copy()
-    if is_recently_failed(symbol):
+    # Quote/other-timeframe failures do not poison this exact history request.
+    fail_key = f"hist_fail:{symbol}:{period}:{interval}"
+    if _get(fail_key) is not None:
         return None
     try:
         tk = yf.Ticker(symbol)
         df = tk.history(period=period, interval=interval, auto_adjust=False)
     except Exception:
-        mark_fetch_failed(symbol)
+        _set(fail_key, True, 60)
         return None
     if df is None or df.empty:
-        mark_fetch_failed(symbol)
+        _set(fail_key, True, 60)
         return None
+    _cache.pop(fail_key, None)
     _set(key, df, ttl)
     return df.copy()
 
@@ -338,4 +341,3 @@ def select_strikes_around_atm(strikes: list, spot: float, per_side: int = 12):
     below = [s for s in strikes if s <= spot]
     above = [s for s in strikes if s > spot]
     return below[-per_side:] + above[:per_side]
-

@@ -10,6 +10,7 @@ from pathlib import Path
 from datetime import date, timedelta, datetime
 from ..services.market_clock import market_today, market_now, parse_market_stamp
 from ..services.gex_engine import compute as _shared_gex_compute, atm_iv as _observed_atm_iv, iv_percent as _observed_iv_pct
+from ..services.gex_strike_window import request_scope as _gex_request_scope
 from flask import Blueprint, jsonify, request, current_app
 import yfinance as yf
 try:
@@ -135,7 +136,9 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
     """
     symbol = str(symbol or "").upper()
     expiry = str(expiry or "")[:10]
-    key = (symbol, expiry)
+    from ..services.gex_strike_window import ETFS, bounded, clip_rows
+    limited = symbol in ETFS
+    key = (symbol, expiry, 'atm10') if limited else (symbol, expiry)
     now = time.time()
     cached = _GEX_INPUT_CACHE.get(key)
     if cached and now - cached.get("fetched_epoch", 0) <= _GEX_INPUT_CACHE_TTL_SECONDS:
@@ -151,7 +154,8 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
     except Exception:
         pass
     spot = _finite_number(spot_snapshot.get("price"), _finite_number(fallback_spot))
-    live_rows, live_error = _live_chain_rows(symbol, expiry)
+    with bounded(symbol):
+        live_rows, live_error = _live_chain_rows(symbol, expiry)
     # GEX must use one exact collection.  Summing every row from the same
     # calendar date repeats OI whenever a collector runs more than once.
     saved_rows, snapshot_stamp = _latest_expiry_snapshot_rows(symbol, expiry)
@@ -181,6 +185,9 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
     else:
         rows = [dict(row) for row in live_rows]
         source = "live option-chain fallback"
+    if limited:
+        rows = clip_rows(rows, spot)
+        saved_rows = clip_rows(saved_rows, spot)
     # OI change enriches the same canonical rows for every plan/overview wall.
     try:
         changes = {(r['type'],float(r['strike'])):r for r in _oi_rows(symbol,expiry)}
@@ -216,7 +223,8 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
         gex_quality = 'STALE_OR_UNVERIFIED_INPUT'
     signature = {
         "snapshot_dates": snapshot_dates, "warnings": data_warnings,
-        "coverage": "Observed provider/saved strike window; full-chain coverage is not verified",
+        "coverage": "ATM ±10 listed strikes (up to 21); not full-chain GEX" if limited else "Observed provider/saved strike window; full-chain coverage is not verified",
+        "strike_window": 10 if limited else None,
         "iv_source": 'observed_contract_iv' if observed_iv_atm is not None else 'realized_volatility_proxy',
         "symbol": symbol, "expiry": expiry, "source": source,
         "fetch_ts": snapshot_stamp, "contracts": len(rows),
@@ -446,8 +454,8 @@ from ..services.technical_primitives import ema as _ema, rsi as _rsi
 
 def _compute_ta(symbol):
     try:
-        from ..services.market import get_history_cached
-        df = get_history_cached(symbol, period="1y", interval="1d")
+        from ..services.gex_price_history import daily_history
+        df = daily_history(symbol)
         if df is None or df.empty or len(df)<30: return None
         rows = [
             (float(c), float(h), float(l))
@@ -482,8 +490,11 @@ def _compute_ta(symbol):
         rets90=[math.log(C[i]/C[i-1]) for i in range(n-89,n+1) if C[i-1]>0 and math.isfinite(C[i]) and C[i]>0] if n>=90 else rets30
         rv30=math.sqrt(sum(x**2 for x in rets30)/len(rets30)*252)*100 if rets30 else 20
         rv90=math.sqrt(sum(x**2 for x in rets90)/len(rets90)*252)*100 if rets90 else rv30
-        from ..services.iv_context import option_iv_context
-        observed_iv = option_iv_context(symbol)
+        try:
+            from ..services.iv_context import option_iv_context
+            observed_iv = option_iv_context(symbol)
+        except Exception:
+            observed_iv = {}  # Optional IV availability must not erase valid price technicals.
         ivr = _finite_number(observed_iv.get('iv_rank'))
         rv_ratio = round(rv30/rv90*50,1) if rv90 else None
         price = _last_finite(C, None)
@@ -491,6 +502,7 @@ def _compute_ta(symbol):
         if price is None or prev is None:
             return None
         return {
+            "history_source":df.attrs.get("history_source"),"history_asof":df.attrs.get("history_asof"),
             "price":round(price,2),"prev_close":round(prev,2),
             "chg_pct":round((C[n]-prev)/prev*100,2) if prev else 0,
             "rsi":round(rn,1),"ema90_rsi":round(en,1),"rsi_ema_diff":round(diff,1),
@@ -4055,6 +4067,7 @@ def api_weekly_rolling():
 
 
 @spy_bp.route("/daily_plan")
+@_gex_request_scope
 def api_daily_plan():
     """GEX-based daily plan with expiry + trade suggestions with PoP scores."""
     import math
@@ -4515,5 +4528,3 @@ def _gex_trade_suggestions(sym, exp, dte, spot, iv_atm, score, gex_info, walls, 
         candidate['pop_basis']='uncalibrated model scenario'
     suggestions.sort(key=lambda x: -x.get("confidence", 0))
     return suggestions
-
-

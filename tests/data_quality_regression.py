@@ -423,7 +423,8 @@ class CollectorAndIVTests(unittest.TestCase):
         import pandas as pd
         market=module('services.market');iv=module('services.iv_context')
         frame=pd.DataFrame({'Close':[100+i*.1 for i in range(100)],'High':[101+i*.1 for i in range(100)],'Low':[99+i*.1 for i in range(100)]})
-        with patch.object(market,'get_history_cached',return_value=frame),patch.object(iv,'option_iv_context',return_value={}):
+        history=module('services.gex_price_history')
+        with patch.object(history,'daily_history',return_value=frame),patch.object(iv,'option_iv_context',return_value={}):
             ta=spy._compute_ta('ABC')
         self.assertIsNotNone(ta)
         self.assertIsNone(ta['iv_rank']);self.assertEqual(ta['iv_rank_source'],'unavailable')

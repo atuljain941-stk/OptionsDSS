@@ -30,6 +30,8 @@ jobs:
       - run: python tests/premarket_action_regression.py
       - run: python tests/gex_overlay_regression.py
       - run: python tests/gex_overlay_refresh_regression.py
+      - run: python tests/gex_window_history_regression.py
+      - run: python tests/tasty_candle_reconnect_regression.py
       - run: python tests/gex_refresh_regression.py
       - run: python tests/gex_routes_regression.py
       - run: python tests/notifier_policy_regression.py
