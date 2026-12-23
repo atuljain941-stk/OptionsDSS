@@ -17,7 +17,7 @@ def feed_class():
     tree=ast.parse((ROOT/'oiapp/services/tastytrade_feed.py').read_text())
     wanted={'_candle_interval','_route_candles','candle_reader','_ensure_streamer_creation_lock',
             '_get_symbol_lock','_ensure_streamer_async','_closed_stream_error',
-            '_retire_streamer_async','_fetch_candles_async','_run_coro'}
+            '_retire_streamer_async','_fetch_candles_async','_run_coro','get_candles'}
     methods=[n for cls in tree.body if isinstance(cls,ast.ClassDef) for n in cls.body
              if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in wanted]
     cls=ast.ClassDef(name='Feed',bases=[],keywords=[],decorator_list=[],body=methods)
@@ -104,8 +104,21 @@ class CandleReconnectTests(unittest.TestCase):
         obj=feed_class()();obj._loop=object();obj._ensure_loop=Mock()
         future=Mock();future.result.side_effect=FutureTimeout()
         with patch.object(asyncio,'run_coroutine_threadsafe',return_value=future),self.assertRaises(FutureTimeout):
-            obj._run_coro(object(),timeout=.1)
+            obj._run_coro(object(),timeout=.1,cancel_on_timeout=True)
         future.cancel.assert_called_once()
+
+    def test_other_coroutine_callers_keep_their_timeout_behavior(self):
+        obj=feed_class()();obj._loop=object();obj._ensure_loop=Mock()
+        future=Mock();future.result.side_effect=FutureTimeout()
+        with patch.object(asyncio,'run_coroutine_threadsafe',return_value=future),self.assertRaises(FutureTimeout):
+            obj._run_coro(object(),timeout=.1)
+        future.cancel.assert_not_called()
+
+    def test_candle_entry_point_opts_into_deadline_cancellation(self):
+        obj=feed_class()();obj._ensure_session=Mock(return_value=object())
+        obj._fetch_candles_async=Mock(return_value=object());obj._run_coro=Mock(return_value=[])
+        obj.get_candles('SPY','1d',None)
+        self.assertTrue(obj._run_coro.call_args.kwargs['cancel_on_timeout'])
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

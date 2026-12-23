@@ -317,7 +317,7 @@ class TastytradeFeed:
             self._loop_thread.start()
             self._loop_ready.wait(timeout=10)
 
-    def _run_coro(self, coro, timeout: float = 20.0):
+    def _run_coro(self, coro, timeout: float = 20.0, cancel_on_timeout: bool = False):
         """Dispatch a coroutine onto the persistent loop and block for the
         result -- safe to call from Flask's sync request threads."""
         self._ensure_loop()
@@ -326,7 +326,8 @@ class TastytradeFeed:
         try:
             return fut.result(timeout=timeout)
         except FutureTimeout:
-            fut.cancel()  # Do not leave timed-out subscriptions running on the loop.
+            if cancel_on_timeout:
+                fut.cancel()  # Read-only candle requests opt in; other operations retain their behavior.
             raise
 
     # ---------------------------------------------------------------
@@ -520,7 +521,7 @@ class TastytradeFeed:
         session = self._ensure_session()
         return self._run_coro(
             self._fetch_candles_async(session, symbol, interval, start_time, extended_hours, idle_timeout),
-            timeout=overall_timeout,
+            timeout=overall_timeout, cancel_on_timeout=True,
         )
 
     async def _resolve_streamer_symbol(self, session, symbol):

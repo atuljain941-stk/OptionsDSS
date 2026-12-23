@@ -490,8 +490,8 @@ def _compute_ta(symbol):
         rets90=[math.log(C[i]/C[i-1]) for i in range(n-89,n+1) if C[i-1]>0 and math.isfinite(C[i]) and C[i]>0] if n>=90 else rets30
         rv30=math.sqrt(sum(x**2 for x in rets30)/len(rets30)*252)*100 if rets30 else 20
         rv90=math.sqrt(sum(x**2 for x in rets90)/len(rets90)*252)*100 if rets90 else rv30
-        from ..services.iv_context import option_iv_context
         try:
+            from ..services.iv_context import option_iv_context
             observed_iv = option_iv_context(symbol)
         except Exception:
             observed_iv = {}  # Optional IV availability must not erase valid price technicals.
