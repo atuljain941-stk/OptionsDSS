@@ -322,7 +322,12 @@ class TastytradeFeed:
         result -- safe to call from Flask's sync request threads."""
         self._ensure_loop()
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(timeout=timeout)
+        from concurrent.futures import TimeoutError as FutureTimeout
+        try:
+            return fut.result(timeout=timeout)
+        except FutureTimeout:
+            fut.cancel()  # Do not leave timed-out subscriptions running on the loop.
+            raise
 
     # ---------------------------------------------------------------
     # Session management
@@ -470,6 +475,33 @@ class TastytradeFeed:
         await streamer.__aenter__()  # manual enter -- kept open, not used as a one-shot `async with`
         self._streamer = streamer
         return streamer
+
+    @staticmethod
+    def _closed_stream_error(exc):
+        name = type(exc).__name__
+        if isinstance(exc, (ConnectionError, EOFError)) or name in (
+                'ConnectionClosed', 'ConnectionClosedOK', 'ConnectionClosedError',
+                'ClosedResourceError', 'BrokenResourceError'):
+            return True
+        message = str(exc).lower()
+        return (('closing' in message or 'closed' in message) and
+                any(word in message for word in ('connection', 'websocket', 'protocol', 'socket')))
+
+    async def _retire_streamer_async(self, streamer, exc):
+        async with self._ensure_streamer_creation_lock():
+            # Another request may already have replaced this same failed socket.
+            if self._streamer is not streamer:
+                return
+            self._streamer = None
+            routes = getattr(self, '_candle_routes', {}).get(id(streamer), {})
+            for queue in set(routes.values()):
+                if queue.full():
+                    queue.get_nowait()
+                queue.put_nowait(exc)
+            try:
+                await asyncio.wait_for(streamer.__aexit__(None, None, None), timeout=1)
+            except Exception:
+                pass
 
     def get_candles(self, symbol: str, interval: str, start_time, extended_hours: bool = False,
                      idle_timeout: float = 3.0, overall_timeout: float = 15.0):
@@ -652,37 +684,37 @@ class TastytradeFeed:
         }
 
     async def _fetch_candles_async(self, session, symbol, interval, start_time, extended_hours, idle_timeout):
-        # Streamer creation: brief, one-time (or once-per-reconnect) global
-        # lock. This does NOT serialize the actual data fetches below.
-        creation_lock = self._ensure_streamer_creation_lock()
-        async with creation_lock:
-            try:
-                streamer = await self._ensure_streamer_async(session)
-            except Exception:
-                self._streamer = None
-                streamer = await self._ensure_streamer_async(session)
-
         resolved_symbol = await self._resolve_streamer_symbol(session, symbol)
-
-        async with self.candle_reader(streamer,[resolved_symbol],interval) as receive:
-            candles = {}
+        for attempt in range(2):
+            async with self._ensure_streamer_creation_lock():
+                streamer = await self._ensure_streamer_async(session)
             try:
-                await streamer.subscribe_candle(
-                    [resolved_symbol], interval, start_time, extended_trading_hours=extended_hours
-                )
-                while True:
-                    c = await asyncio.wait_for(receive(), timeout=idle_timeout)
-                    candles[int(c.time)] = c
-                    if getattr(c, "snapshot_end", False):
-                        break
-            except asyncio.TimeoutError:
-                pass  # no new candle within idle_timeout -- treat backfill as complete
-            finally:
-                try:
-                    await streamer.unsubscribe_candle(resolved_symbol, interval, extended_trading_hours=extended_hours)
-                except Exception:
-                    pass
-        return list(candles.values())
+                async with self.candle_reader(streamer,[resolved_symbol],interval) as receive:
+                    candles = {}
+                    try:
+                        await streamer.subscribe_candle(
+                            [resolved_symbol], interval, start_time, extended_trading_hours=extended_hours)
+                        while True:
+                            candle = await asyncio.wait_for(receive(), timeout=idle_timeout)
+                            candles[int(candle.time)] = candle
+                            if getattr(candle, 'snapshot_end', False):
+                                break
+                    except asyncio.TimeoutError:
+                        pass  # Idle snapshot completion, not evidence of a broken connection.
+                    finally:
+                        try:
+                            await asyncio.wait_for(streamer.unsubscribe_candle(
+                                resolved_symbol, interval, extended_trading_hours=extended_hours), timeout=1)
+                        except Exception:
+                            pass
+                return list(candles.values())
+            except Exception as exc:
+                if not self._closed_stream_error(exc):
+                    raise
+                await self._retire_streamer_async(streamer, exc)
+                if attempt:
+                    raise
+                logging.getLogger(__name__).info('Reconnecting candle stream for %s (%s)', symbol, type(exc).__name__)
 
     # ---------------------------------------------------------------
     # Bubble layer: live Trade + Quote classification (buy vs sell,
@@ -895,7 +927,8 @@ class TastytradeFeed:
                                          max_dte: int = DEFAULT_OPTION_MAX_DTE,
                                          weekly_expiry_limit: int = DEFAULT_WEEKLY_EXPIRY_LIMIT,
                                          strikes_each_side: Optional[int] = None,
-                                         collect_timeout: float = 20.0, include_liquidity: bool = False) -> dict:
+                                         collect_timeout: float = 20.0, include_liquidity: bool = False,
+                                         include_atm: bool = False, request_source: str = '') -> dict:
         """Same Greeks/OI/volume capture as get_live_chain_snapshot(),
         but subscribed across MULTIPLE expiries in ONE DXLink session,
         waiting ONCE for everything to arrive -- not once per expiry.
@@ -942,6 +975,9 @@ class TastytradeFeed:
             except Exception:
                 spot_price = None
 
+        if include_atm and strikes_each_side is not None and (spot_price is None or not math.isfinite(spot_price) or spot_price<=0):
+            return {"ok": False, "error": "Spot unavailable for bounded GEX strike selection", "by_expiry": {}}
+
         async def _run():
             from tastytrade import DXLinkStreamer
             from tastytrade.dxfeed import Greeks, Trade
@@ -976,9 +1012,13 @@ class TastytradeFeed:
                 options = chain.get(k) if hasattr(chain, "get") else chain[k]
                 if strikes_each_side is not None and options and spot_price:
                     distinct_strikes = sorted({float(o.strike_price) for o in options})
-                    below = [s for s in distinct_strikes if s <= spot_price][-strikes_each_side:]
-                    above = [s for s in distinct_strikes if s > spot_price][:strikes_each_side]
-                    keep_strikes = set(below) | set(above)
+                    if include_atm:
+                        from .gex_strike_window import select_strikes
+                        keep_strikes = select_strikes(distinct_strikes, spot_price, strikes_each_side)
+                    else:
+                        below = [s for s in distinct_strikes if s <= spot_price][-strikes_each_side:]
+                        above = [s for s in distinct_strikes if s > spot_price][:strikes_each_side]
+                        keep_strikes = set(below) | set(above)
                     options = [o for o in options if float(o.strike_price) in keep_strikes]
                 for o in options:
                     option_expiry_map[o.streamer_symbol] = exp_str
@@ -1192,7 +1232,10 @@ class TastytradeFeed:
             print(f"[tastytrade_feed] {underlying_symbol} OI sources: "
                   f"{oi_sources_used['summary']} from Summary, {oi_sources_used['rest']} from REST fallback, "
                   f"{oi_sources_used['static_attr']} from static attr, "
-                  f"{oi_sources_used['none']} had none (out of {len(all_options)} strikes)")
+                  f"{oi_sources_used['none']} had none (out of {len(all_options)} contracts; "
+                  f"source={request_source or 'option-chain'}, expiries={len(target_keys)}, "
+                  f"strike_window={strikes_each_side if strikes_each_side is not None else 'all'}"
+                  f"{' + ATM' if include_atm else ''})")
             return {"ok": True, "underlying": underlying_symbol, "spot": spot_price, "by_expiry": by_expiry, "error": None,
                     "oi_sources_used": oi_sources_used}
 
