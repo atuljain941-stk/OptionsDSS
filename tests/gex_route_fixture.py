@@ -17,11 +17,11 @@ SOURCE = ROOT/'oiapp/scanners/gex_pine_export.py'
 def create_route_app(source_text=None):
     tree = ast.parse(SOURCE.read_text() if source_text is None else source_text)
     names = {'_MARKET_OVERVIEW_TEMPLATE', '_MARKET_OVERVIEW_SCRIPT', '_DELTA_FLOW_SCRIPT'}
-    handlers = {'gex_market_overview', 'gex_market_overview_script', 'delta_flow_script'}
+    handlers = {'gex_market_overview', 'gex_market_overview_script', 'delta_flow_script', 'gex_overlay_levels'}
     constants = [n for n in tree.body if isinstance(n, ast.Assign)
                  and any(isinstance(t, ast.Name) and t.id in names for t in n.targets)]
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in handlers]
-    assert len(constants) == 3 and len(functions) == 3
+    assert len(constants) == 3 and len(functions) == 4
     blueprint = Blueprint('gex_route_fixture', __name__)
     namespace = dict(Response=Response, current_app=current_app, jsonify=jsonify,
                      request=request, datetime=datetime, render_template_string=render_template_string,

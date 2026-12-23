@@ -38,6 +38,11 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json(), {'error': 'Invalid expiry'})
 
+    def test_overlay_rejects_invalid_expiry_before_queueing(self):
+        response = self.client.get('/gex/overlay-levels?expiry=bad-date')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json(), {'error': 'Invalid expiry'})
+
     def test_previous_response_path_reproduces_reported_jinja_exception(self):
         previous = SOURCE.read_text().replace(
             'Response(_MARKET_OVERVIEW_TEMPLATE, mimetype="text/html")',

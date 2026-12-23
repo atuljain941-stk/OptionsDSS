@@ -390,8 +390,28 @@
           </select>
         </div>
       </div>
+      <div class="sn-field">
+        <label><input id="sn-f-refresh-prices" type="checkbox" checked> Refresh prices and indicators before each run</label>
+        <div class="sn-help">Fetch candles before evaluating the query. EMA signals use the latest completed candle; a forming candle does not confirm a cross.</div>
+      </div>
+      <div class="sn-row2">
+        <div class="sn-field"><label>Run during</label>
+          <select id="sn-f-run-session" class="sn-select">
+            <option value="regular">Regular market hours</option>
+            <option value="extended">Premarket + regular + after-hours</option>
+            <option value="always">Any time (24/7)</option>
+          </select>
+        </div>
+        <div class="sn-field"><label>Intraday candle session</label>
+          <select id="sn-f-candle-session" class="sn-select">
+            <option value="regular">Regular hours candles</option>
+            <option value="extended">Extended hours candles</option>
+          </select>
+        </div>
+      </div>
+      <div class="sn-help">US equities, Eastern time: regular 9:30 AM–4 PM; extended 4 AM–8 PM. Exchange holidays and early closes apply. Daily/weekly stock candles retain regular-session closes. Existing sources keep their previous unrestricted run window until edited. Test previews can run outside the window.</div>
       <div class="sn-field" id="sn-f-schedule-times-row" style="display:none">
-        <label>Run at these times daily</label>
+        <label>Run at these times (Eastern)</label>
         <div id="sn-f-schedule-times-list" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"></div>
         <div style="display:flex;gap:8px;align-items:center">
           <input id="sn-f-schedule-time-input" class="sn-input" type="time" style="max-width:140px" />
@@ -539,8 +559,7 @@
     </div>
   </div>
 
-  <script src="/static/signal_notifier.js?v=20261218-level-prices"></script>
+  <script src="/static/signal_notifier.js?v=20261222-source-policy"></script>
   <script src="/static/panel_tools.js"></script>
 </body>
 </html>
-

@@ -41,6 +41,7 @@ from flask import Blueprint, jsonify, render_template, request
 signal_notifier_bp = Blueprint("signal_notifier", __name__, url_prefix="/signal-notifier")
 
 from ..services import scan_prices
+from ..services import alert_source_policy
 from ..config import DB_PATH as _OIAPP_DB_PATH  # centralized DB location
 DB_PATH = _OIAPP_DB_PATH
 MAX_WORKERS = 6
@@ -200,6 +201,11 @@ def _ensure_table():
             con.execute("ALTER TABLE signal_notifier_sources ADD COLUMN min_total_oi INTEGER DEFAULT 50000")
         if "min_avg_daily_volume" not in src_cols:
             con.execute("ALTER TABLE signal_notifier_sources ADD COLUMN min_avg_daily_volume REAL DEFAULT 1000000")
+        for column, declaration in (("refresh_before_run", "INTEGER NOT NULL DEFAULT 1"),
+                                    ("run_session", "TEXT NOT NULL DEFAULT 'always'"),
+                                    ("candle_session", "TEXT NOT NULL DEFAULT 'regular'")):
+            if column not in src_cols:
+                con.execute(f"ALTER TABLE signal_notifier_sources ADD COLUMN {column} {declaration}")
         con.commit()
     finally:
         con.close()
@@ -901,7 +907,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
     fresh = set(scan_prices.prepare([*symbols,benchmark,"SPY"]))
     symbols = [s for s in symbols if s.upper() in fresh]
     if not symbols or benchmark not in fresh:
-        return {"ok":False,"error":"Fresh watchlist or benchmark prices unavailable"}
+        return {"ok":False,"error":scan_prices.failure_message(benchmark=benchmark)}
     passed: List[Dict[str, Any]] = []
     from ..services.task_executor import get_background_executor
     ex = get_background_executor()
@@ -1088,6 +1094,7 @@ def _allowed_trade_types_for_tags(tags: List[str]) -> Optional[List[str]]:
 
 def create_source(payload: Dict[str, Any]) -> Dict[str, Any]:
     _ensure_table()
+    payload = dict(payload, **alert_source_policy.validate(payload))
     kind = str(payload.get("kind") or "").strip()
     if kind not in SOURCE_KINDS:
         raise ValueError(f"kind must be one of {SOURCE_KINDS}")
@@ -1134,8 +1141,11 @@ def create_source(payload: Dict[str, Any]) -> Dict[str, Any]:
              str(payload.get("score_expr") or "Score()"),
              min_confidence, min_total_oi, min_avg_daily_volume),
         )
-        con.commit()
         sid = cur.lastrowid
+        con.execute("UPDATE signal_notifier_sources SET refresh_before_run=?, run_session=?, candle_session=? WHERE id=?",
+                    (payload.get('refresh_before_run', 1), payload.get('run_session', 'regular'),
+                     payload.get('candle_session', 'regular'), sid))
+        con.commit()
         row = con.execute("SELECT * FROM signal_notifier_sources WHERE id=?", (sid,)).fetchone()
         return _source_row_to_dict(row)
     finally:
@@ -1150,6 +1160,7 @@ def _validate_schedule_kind(v: Any) -> str:
 
 def update_source(source_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     _ensure_table()
+    payload = dict(payload, **alert_source_policy.validate(payload))
     existing = get_source(source_id)
     if not existing:
         return None
@@ -1160,6 +1171,9 @@ def update_source(source_id: int, payload: Dict[str, Any]) -> Optional[Dict[str,
         if "watchlist_id" in payload and not payload["watchlist_id"]:
             raise ValueError("Select a watchlist")
     fields = {
+        "refresh_before_run": int,
+        "run_session": str,
+        "candle_session": str,
         "label": str,
         "enabled": lambda v: 1 if v in (True, 1, "1") else 0,
         "interval_sec": lambda v: max(60, int(v)),
@@ -1225,6 +1239,7 @@ def _mark_source_run(source_id: int, count: int, error: Optional[str]) -> None:
         con.close()
 
 
+@alert_source_policy.scoped
 @scan_prices.scoped
 def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = False) -> Dict[str, Any]:
     kind = source.get("kind")
@@ -1332,9 +1347,19 @@ def _source_due(source: Dict[str, Any], now: datetime) -> bool:
     and this due-check can't drift apart from what schedule_kind actually
     means.
     """
+    try:
+        if not alert_source_policy.session_open(source, now):
+            return False
+    except Exception:
+        return False  # Calendar unavailable: scheduled sends fail closed.
+    # Source times are Eastern; persisted last_run_at is SQLite UTC.
+    now = now.astimezone(alert_source_policy.ET)
     last_run_at = source.get("last_run_at")
     try:
         legacy_last_run = datetime.fromisoformat(last_run_at) if last_run_at else None
+        if legacy_last_run is not None:
+            from datetime import timezone
+            legacy_last_run = (legacy_last_run.replace(tzinfo=timezone.utc) if legacy_last_run.tzinfo is None else legacy_last_run).astimezone(alert_source_policy.ET)
     except Exception:
         legacy_last_run = None
 
@@ -1370,7 +1395,7 @@ def _source_due(source: Dict[str, Any], now: datetime) -> bool:
                 now = now.astimezone(ET)
                 if legacy_last_run:
                     # _mark_source_run stores SQLite datetime('now') in UTC.
-                    legacy_last_run = legacy_last_run.replace(tzinfo=timezone.utc).astimezone(ET)
+                    legacy_last_run = legacy_last_run.astimezone(ET)
                 if now.weekday()>=5:
                     return False
                 calendar = schedule_for(now.year,str(now.date()))
@@ -1922,6 +1947,8 @@ def api_update_source(source_id: int):
         if not src:
             return jsonify({"ok": False, "error": "not found"}), 404
         return jsonify({"ok": True, "source": src})
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
@@ -2138,4 +2165,3 @@ def _run_pattern_source(source, dry_run):
                 c.executemany("UPDATE pattern_alert_trials SET delivery=? WHERE id=?", [("sent" if ok else "failed",item[0]) for item in batch]);c.commit()
         for _,_,entry in batch:entry["telegram_ok"]=ok
     return {"ok":True,"sent":sum(a["telegram_ok"] for a in alerts),"candidates":len(alerts),"alerts":alerts,"preview":dry_run}
-

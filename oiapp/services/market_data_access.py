@@ -23,5 +23,7 @@ def history(symbol,tf):
         ratios=raw["Open"]/raw["Close"].shift(1)
         if ((ratios>1.45)|(ratios<.69)).tail(1200).any():
             raise ValueError("Large price discontinuity; verify split-adjusted history")
+    from .alert_source_policy import current
+    if scan_prices.active() and current().get('candle_session') == 'extended' and tf in ('1h','2h','4h'):
+        return scan_prices.completed_intraday(symbol, tf)
     return completed(raw,tf)
-
