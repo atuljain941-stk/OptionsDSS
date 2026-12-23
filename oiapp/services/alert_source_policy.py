@@ -62,7 +62,9 @@ def scoped(fn):
         try:
             # Preview remains available outside the window and cannot send.
             dry_run = kwargs.get('dry_run', args[0] if args else False)
-            if not dry_run and not session_open(source):
+            scheduled = kwargs.get('scheduled', args[1] if len(args)>1 else False)
+            native_preview = source.get('kind') in ('mrt_scanner','impulse_cisd','earnings_swing') and not scheduled
+            if not (dry_run or native_preview) and not session_open(source):
                 return dict(ok=True, skipped=True, sent=0, candidates=0,
                             note='Outside configured '+config['run_session']+' trading window (America/New_York)',
                             data_policy=config)

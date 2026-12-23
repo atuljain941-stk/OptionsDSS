@@ -42,7 +42,7 @@ class Handler(BaseHTTPRequestHandler):
    with GEX_APP.test_client() as client:
     response=client.get(self.path);status=response.status_code;kind=response.mimetype
     body=response.get_data(as_text=True).replace('https://cdn.plot.ly/plotly-2.35.2.min.js','/plotly.js')
-  elif path=='/gex/market-overview':body=dict(results=[dict(gamma(s),expiry=query.get('expiry',[DAY])[0]) for s in SYMS],errors=[],pending=False,snapshot_at=time.time(),updated=DAY)
+  elif path in ('/gex/market-overview','/gex/overlay-levels'):body=dict(results=[dict(gamma(s),expiry=query.get('expiry',[DAY])[0]) for s in SYMS],errors=[],pending=False,snapshot_at=time.time(),updated=DAY)
   elif path=='/gex-analysis/api/delta-flow':
    body=flow(query.get('symbol',['SPY'])[0]);body['status']=query.get('flow_mode',['today'])[0]+' collecting'
    if query.get('flow_mode')==['next']:body['expiry']=(datetime.fromisoformat(DAY)+timedelta(days=1)).date().isoformat()
@@ -62,6 +62,7 @@ def fault_checks(browser,url,out,results):
  # hold up healthy flow symbols, even when SPY also fails.
  blocked=[]
  page.route('**/gex/market-overview?*',lambda route:blocked.append(route))
+ page.route('**/gex/overlay-levels?*',lambda route:blocked.append(route))
  def fail_spy(route):
   if parse_qs(urlparse(route.request.url).query).get('symbol')==['SPY']:
    route.fulfill(status=503,json={'error':'fixture SPY unavailable'})
@@ -113,6 +114,34 @@ def fault_checks(browser,url,out,results):
  assert len(posts)==3,posts
  assert not errors,errors
  results.append(dict(name='collector mutation sent once per mode',posts=len(posts)))
+ page.close()
+ # Reproduce a bundle with fresh SPY but expired QQQ/IWM timestamps. A fresh
+ # response timestamp must not make those rows appear fresh or suppress retry.
+ page=browser.new_page(viewport=dict(width=1440,height=1050));requests=[]
+ page.on('pageerror',lambda e:errors.append(str(e)))
+ def mixed_ages(route):
+  requests.append(route.request.url)
+  expiry=parse_qs(urlparse(route.request.url).query)['expiry'][0]
+  now=time.time()
+  rows=[dict(gamma(s),expiry=expiry,overview_cached_at=now-(600 if len(requests)==1 and s!='SPY' else 0)) for s in SYMS]
+  route.fulfill(json=dict(results=rows,snapshot_at=now,pending=False,errors=[]))
+ page.route('**/gex/overlay-levels?*',mixed_ages)
+ page.goto(url+'/gex/market-overview');page.locator('#flow-tab').click()
+ page.wait_for_function("document.querySelector('#df-all-plot-SPY')?._fullLayout?.annotations?.length===4 && document.querySelector('#df-all-plot-QQQ')?._fullLayout?.annotations?.length===0 && document.querySelector('#df-all-plot-IWM')?._fullLayout?.annotations?.length===0")
+ page.locator('#df-manual').click()
+ page.wait_for_function("['SPY','QQQ','IWM'].every(s=>document.querySelector('#df-all-plot-'+s)?._fullLayout?.annotations?.length===4)")
+ assert len(requests)>=2,requests
+ names=page.evaluate("['SPY','QQQ','IWM'].flatMap(s=>document.querySelector('#df-all-plot-'+s).data.map(t=>t.name))")
+ assert 'Combined delta' not in names and 'Flow EMA13' not in names,names
+ page.screenshot(path=str(out/'gex-qqq-iwm-recovered.png'),full_page=True)
+ page.select_option('#df-symbol','SPY')
+ page.wait_for_function("document.querySelector('#df-chart')?._fullLayout?.annotations?.length===4")
+ page.locator('#df-manual').click()
+ page.wait_for_function("!gexRefresh.state().running.includes('today')")
+ names=page.evaluate("document.querySelector('#df-chart').data.map(t=>t.name)")
+ assert 'Combined delta' not in names and 'Flow EMA13' not in names,names
+ assert not errors,errors
+ results.append(dict(name='expired QQQ/IWM recover despite fresh bundle timestamp; removed traces stay absent after refresh',requests=len(requests),traces=names))
  page.close()
 
 def run(out):
