@@ -342,6 +342,8 @@ class TastytradeFeed:
         with self._lock:
             if self._session is not None:
                 return self._session
+            if time.monotonic() < getattr(self, '_auth_retry_at', 0):
+                raise RuntimeError(self._auth_error)
             if not self.client_secret or not self.refresh_token:
                 db_secret, db_token = _runtime_credentials()
                 self.client_secret = self._client_secret_override or db_secret
@@ -358,7 +360,15 @@ class TastytradeFeed:
             # so it's fine to construct outside the async loop -- only the
             # *usage* (get_market_data, DXLinkStreamer) needs to stay on
             # the same loop consistently, which _run_coro guarantees.
-            self._session = Session(self.client_secret, self.refresh_token)
+            try:
+                self._session = Session(self.client_secret, self.refresh_token)
+            except Exception as exc:
+                if 'invalid_grant' in str(exc).lower():
+                    from .price_fallback import error_note
+                    self._auth_error = error_note(exc)
+                    self._auth_retry_at = time.monotonic()+60
+                raise
+            self._auth_retry_at = 0
             return self._session
 
     def start(self, symbols: Optional[list] = None):
@@ -375,6 +385,15 @@ class TastytradeFeed:
         credential state, only the Session object does."""
         with self._lock:
             self._session = None
+            # Clear loaded credentials as well as Session: otherwise a new
+            # saved grant keeps authenticating with the old in-memory token.
+            self.client_secret = self._client_secret_override
+            self.refresh_token = self._refresh_token_override
+            self._auth_retry_at = 0
+            streamer = self._streamer
+        if streamer is not None and self._loop is not None and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                self._retire_streamer_async(streamer, RuntimeError('Credentials changed')), self._loop)
 
     def get_session(self):
         self._ensure_loop()

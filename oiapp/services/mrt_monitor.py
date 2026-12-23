@@ -233,6 +233,10 @@ def pair(item, tf, cfg, now):
     else:
         bars = data.load(item, tf, now)
         contract = bars.attrs["contract"]
+        if prior and prior.get('provider','tastytrade') != bars.attrs.get('source','tastytrade'):
+            prior = {}
+            if p and p['state'] not in engine.TERMINAL:
+                p.update(state='EXPIRED', reason='Price provider changed; history recalibrated')
         rolled = bool(prior and prior.get("contract") != contract)
         if prior.get("indicator") and prior["indicator"]["last"] < bars.index[0].isoformat():
             if p and p["state"] not in engine.TERMINAL:
@@ -280,6 +284,8 @@ def pair(item, tf, cfg, now):
             end = data.expected_close(data.schedule(item, now, tf=etf), etf, unit, pd.Timestamp(now)-pd.Timedelta(seconds=5))
             entry = None if p.get("last") and end is not None and p["last"] == end.isoformat() else data.load(item, etf, now, warmup=False)
             if entry is not None:
+                if entry.attrs.get('source','tastytrade') != (bars.attrs.get('source','tastytrade') if bars is not None else prior.get('provider','tastytrade')):
+                    raise ValueError('Setup and entry price providers differ; awaiting consistent data')
                 if entry.attrs["contract"] != contract:
                     raise ValueError("Futures rollover reconciliation pending")
                 entry = entry.tail(300)
@@ -309,13 +315,17 @@ def pair(item, tf, cfg, now):
                 c.execute("UPDATE mrt_live_setups SET state=?,body=? WHERE id=?", (p["state"], json.dumps(p), ident))
             for event in events:
                 record(c, ident, p, event, cfg, now)
-        reading = dict(snapshot, contract=contract, indicator=state, policy=signature)
+        provider = bars.attrs.get('source','tastytrade') if bars is not None else prior.get('provider','tastytrade')
+        primary_error = bars.attrs.get('primary_error') if bars is not None else prior.get('primary_error')
+        reading = dict(snapshot, contract=contract, indicator=state, policy=signature,
+                       provider=provider, primary_error=primary_error)
         c.execute("INSERT OR REPLACE INTO mrt_live_readings VALUES(?,?,?)", (symbol, tf, json.dumps(reading)))
         health = dict(status="Current completed candles", checked=now.isoformat(), bar=snapshot["bar"], contract=contract,
                       diff=snapshot["diff"], price=snapshot["price"], policy=signature,
                       rsi14=snapshot.get("rsi14"), rsi_ema90=snapshot.get("rsi_ema90"),
                       session=data.session_mode(item, tf), start=data.bar_start(cal, tf, snapshot["bar"]),
-                      developing=preview, received=bars.attrs.get("received") if bars is not None else None)
+                      developing=preview, received=bars.attrs.get("received") if bars is not None else None,
+                      provider=provider, primary_error=primary_error)
         if p and p.get("data_error"):
             health["status"] = "Entry data: "+p["data_error"]
         c.execute("INSERT OR REPLACE INTO mrt_live_health VALUES(?,?,?)", (symbol, tf, json.dumps(health)))

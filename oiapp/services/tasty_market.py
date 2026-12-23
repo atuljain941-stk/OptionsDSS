@@ -1,4 +1,4 @@
-"""Compatibility adapter: existing history/quote callers use only Tastytrade."""
+"""Tastytrade-first compatibility adapter, with price/candle-only fallback."""
 from datetime import datetime,timedelta,timezone
 from types import SimpleNamespace
 import threading
@@ -14,10 +14,13 @@ def _feed():
 
 
 def history(symbol,period='1y',interval='1d',start=None,end=None,prepost=False,**ignored):
+    from .alert_source_policy import current
+    from .price_fallback import enabled
+    force = current().get('refresh_before_run',False)
     key=(symbol,period,interval,str(start),str(end),prepost)
     with _LOCK:
         old=_CACHE.get(key)
-        if old and time.monotonic()-old[0]<60:
+        if old and not force and time.monotonic()-old[0]<60 and (old[1].attrs.get('source')!='yfinance' or enabled()):
             return old[1].copy()
     now=datetime.now(timezone.utc)
     if start is None:
@@ -29,7 +32,8 @@ def history(symbol,period='1y',interval='1d',start=None,end=None,prepost=False,*
         start=now-timedelta(days=min(days,3660))
     begin=pd.Timestamp(start)
     begin=begin.tz_localize('America/New_York') if begin.tzinfo is None else begin
-    events=_feed().get_candles(symbol,{'60m':'1h','1wk':'1w','1mo':'1mo'}.get(interval,interval),begin.to_pydatetime(),extended_hours=prepost)
+    from .price_fallback import candle_events
+    events, source, primary_error=candle_events(_feed(),symbol,{'60m':'1h','1wk':'1w','1mo':'1mo'}.get(interval,interval),begin.to_pydatetime(),extended_hours=prepost,fallback_refresh=force)
     rows=[]
     for e in events:
         value=getattr(e,'time',None)
@@ -50,7 +54,7 @@ def history(symbol,period='1y',interval='1d',start=None,end=None,prepost=False,*
             out=out.loc[out.index<finish]
     if not out.empty and interval in ('1d','1wk','1w','1mo'):
         out.index=out.index.tz_convert('UTC').normalize().tz_localize(None)
-    out.attrs['source']='tastytrade'
+    out.attrs.update(source=source, fallback=source=='yfinance', primary_error=primary_error)
     out.attrs['daily_label_policy']='Provider candle UTC date as session label'
     with _LOCK:
         if len(_CACHE)>512:
@@ -68,16 +72,19 @@ class Ticker:
 
     @property
     def fast_info(self):
-        snap=_feed().get_snapshot(self.ticker)
-        if snap.get('status')!='live':
-            raise RuntimeError('Tastytrade quote unavailable; no alternate provider was contacted')
-        price=next((snap.get(k) for k in ('last','mid','mark') if snap.get(k) is not None),None)
-        return dict(last_price=price,lastPrice=price,regular_market_price=price,source='tastytrade')
+        from .market import get_spot_snapshot
+        snap=get_spot_snapshot(self.ticker)
+        if not snap:
+            raise RuntimeError('No usable price from Tastytrade or Yahoo fallback')
+        price=snap['price']
+        return dict(last_price=price,lastPrice=price,regular_market_price=price,
+                    source=snap['source'], timestamp=snap.get('timestamp'), stale=snap.get('stale'))
 
     @property
     def info(self):
-        price=self.fast_info['last_price']
-        return dict(symbol=self.ticker,regularMarketPrice=price,currentPrice=price,dataSource='tastytrade')
+        info=self.fast_info
+        price=info['last_price']
+        return dict(symbol=self.ticker,regularMarketPrice=price,currentPrice=price,dataSource=info['source'])
 
     @property
     def options(self):
@@ -121,22 +128,24 @@ class Ticker:
 def download(tickers,*args,group_by='column',**kwargs):
     names=tickers.replace(',',' ').split() if isinstance(tickers,str) else list(tickers)
     allowed={k:v for k,v in kwargs.items() if k in ('period','interval','start','end','prepost')}
-    frames={name:history(name,*args,**allowed) for name in names}
+    frames={};errors={}
+    for name in names:
+        try:
+            frames[name]=history(name,*args,**allowed)
+        except Exception as exc:
+            from .price_fallback import error_note
+            errors[name]=error_note(exc)
     result=pd.concat(frames,axis=1) if frames else pd.DataFrame()
     if group_by!='ticker' and not result.empty:
         result=result.swaplevel(axis=1).sort_index(axis=1)
+    result.attrs.update(providers={name:frame.attrs.get('source','tastytrade') for name,frame in frames.items()},
+                        provider_errors=errors)
     return result
 
 
 def install():
     import yfinance as yf
-    original=yf.Ticker
-    if isinstance(original,type):
-        original.history=Ticker.history
-        original.option_chain=Ticker.option_chain
-        original.fast_info=Ticker.fast_info
-        original.info=Ticker.info
-        original.options=Ticker.options
+    # Preserve yfinance.ticker.Ticker intact for the scoped price fallback.
     yf.Ticker=Ticker
     class Tickers:
         def __init__(self,symbols,*args,**kwargs):
@@ -147,8 +156,4 @@ def install():
         download=history
     yf.Tickers=Tickers
     yf.download=download
-    from yfinance.data import YfData
-    def blocked(*args,**kwargs):
-        raise PermissionError('Yahoo requests disabled; Tastytrade-only data mode')
-    YfData._make_request=blocked
-    YfData._get_crumb_basic=blocked
+    # broker_policy keeps unscoped Yahoo transports blocked, including options.

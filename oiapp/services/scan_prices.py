@@ -33,6 +33,7 @@ def scoped(fn):
                 result.setdefault("prices", summary())
                 if alert_source_policy.current():
                     result.setdefault('price_errors', dict(list(_active.get().get('errors', {}).items())[:32]))
+                result.setdefault('price_providers', {s:i.get('provider','unknown') for s,i in _active.get().get('items',{}).items()})
             return result
         finally:
             _active.reset(token)
@@ -273,6 +274,8 @@ def prepare(symbols, now=None, budget=90):
                         raise ValueError("Provider returned no per-symbol candles")
                     cache_key = (sym, 'extended') if extended else sym
                     items[sym] = _cache[cache_key] = (_parse_extended if extended else _parse)(df,cal,now)
+                    items[sym]['provider'] = data.attrs.get('providers',{}).get(sym,df.attrs.get('source','unknown'))
+                    items[sym]['quote']['source'] = items[sym]['provider']
                     _cache.move_to_end(cache_key)
                     if len(_cache)>1800:
                         _cache.popitem(last=False)
@@ -291,7 +294,7 @@ def merge(symbol,raw,intraday):
     quote(symbol)
     item = _active.get()["items"][symbol.upper()]
     tail = item["hourly" if intraday else "daily"].copy()
-    if intraday and alert_source_policy.current().get('candle_session') == 'extended':
+    if item.get('provider') == 'yfinance' or intraday and alert_source_policy.current().get('candle_session') == 'extended':
         return tail  # Never seed an extended EMA with regular-only history.
     if intraday:
         tail.index = tail.index.tz_convert(ET).tz_localize(None)

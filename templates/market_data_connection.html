@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Market data connection · OptionsDSS</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e2e8f0;font:14px system-ui,sans-serif}
+    main{max-width:980px;margin:auto;padding:28px 18px}a{color:#93c5fd}h1{font-size:24px;margin:18px 0 8px}
+    h2{font-size:17px;margin:0 0 12px}.muted,small{color:#a8b4c8;line-height:1.6}.card{background:#151e30;border:1px solid #334155;border-radius:12px;padding:20px;margin:16px 0}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}label{display:block;margin:12px 0 6px}
+    input[type=password]{width:100%;padding:11px;border:1px solid #52617b;border-radius:6px;background:#0b1220;color:#e2e8f0}
+    button{padding:10px 14px;background:#2563eb;color:white;border:0;border-radius:6px;cursor:pointer;font:inherit}button:disabled{opacity:.5;cursor:wait}
+    .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}.secondary{background:#334155}.pass{color:#86efac}.fail{color:#fca5a5}
+    #message{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}.result{border-top:1px solid #334155;padding:12px 0}.result p{margin:6px 0;overflow-wrap:anywhere}
+    .switch{display:flex;align-items:flex-start;gap:10px;text-transform:none}input[type=checkbox]{width:18px;height:18px;flex-shrink:0}
+    @media(max-width:650px){.grid{grid-template-columns:1fr}.card{padding:16px}h1{font-size:21px}}
+  </style>
+</head>
+<body><main>
+  <nav><a href="/connections/">Connections</a> · <a href="/mrt-live/">MRT Live</a> · <a href="/gex/market-overview">GEX Market Overview</a></nav>
+  <h1>Market data connection</h1>
+  <p class="muted">Test Tastytrade authentication, a SPY quote and saved-connection candles here. Yahoo price fallback is checked separately.</p>
+  <section class="card" aria-labelledby="status-title">
+    <h2 id="status-title">Saved connection</h2>
+    <p id="connectionStatus" class="muted">Reading saved settings…</p>
+    <div class="actions"><button id="testSaved" type="button">Test saved Tastytrade connection</button></div>
+  </section>
+  <div class="grid">
+    <section class="card">
+      <h2>Update Tastytrade credentials</h2>
+      <p class="muted">Use the production application's Client Secret and the refresh token from Create Grant. Client ID is not required.</p>
+      <p><a href="https://my.tastytrade.com/app.html#/manage/api-access/oauth-applications" target="_blank" rel="noopener noreferrer">Open Tastytrade OAuth applications ↗</a></p>
+      <form id="credentials" autocomplete="off">
+        <label for="clientSecret">Client Secret</label>
+        <input id="clientSecret" type="password" autocomplete="new-password" spellcheck="false" required>
+        <label for="refreshToken">Refresh Token</label>
+        <input id="refreshToken" type="password" autocomplete="new-password" spellcheck="false" required>
+        <div class="actions"><button id="testEntered" class="secondary" type="button">Test without saving</button><button id="save" type="submit">Save &amp; reconnect</button></div>
+      </form>
+      <p class="muted">Saved settings take priority over environment variables. Tests never display credentials or access tokens. Regenerating a client secret invalidates existing grants.</p>
+    </section>
+    <section class="card">
+      <h2>Price fallback</h2>
+      <label class="switch"><input id="fallback" type="checkbox" disabled><span>Automatically use Yahoo Finance when Tastytrade prices or candles are unavailable</span></label>
+      <p class="muted">Saved across restarts. Yahoo prices may be delayed and intraday history is limited. Provider timestamps and completed-candle checks still apply.</p>
+      <p class="muted">Options, OI, Greeks and trade streams still require Tastytrade. Futures contracts are never replaced with continuous contracts or ETF proxies.</p>
+      <div class="actions"><button id="testYahoo" class="secondary" type="button">Test Yahoo price history</button></div>
+    </section>
+  </div>
+  <section class="card" aria-live="polite" aria-labelledby="results-title">
+    <h2 id="results-title">Test results</h2>
+    <p id="message" class="muted">No connection test has run. Having credentials saved does not confirm authentication.</p>
+    <div id="results"></div>
+  </section>
+</main>
+<script src="/static/market_data_connection.js"></script>
+</body></html>

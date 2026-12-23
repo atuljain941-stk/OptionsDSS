@@ -32,6 +32,7 @@ jobs:
       - run: python tests/gex_overlay_refresh_regression.py
       - run: python tests/gex_window_history_regression.py
       - run: python tests/tasty_candle_reconnect_regression.py
+      - run: python tests/market_data_connection_regression.py
       - run: python tests/gex_refresh_regression.py
       - run: python tests/gex_routes_regression.py
       - run: python tests/notifier_policy_regression.py
@@ -42,3 +43,5 @@ jobs:
       - run: python -m unittest discover -s tests -p test_impulse_cisd.py
       - run: python -m compileall -q oiapp/services oiapp/scanners oiapp/app_factory.py
       - run: node --check oiapp/static/earnings_swing.js && node --check oiapp/static/signal_notifier.js && node --check oiapp/static/broker_security.js && node --check oiapp/static/sql_inspection.js
+      - run: node --check oiapp/static/market_data_connection.js
+
