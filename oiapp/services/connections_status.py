@@ -18,9 +18,63 @@ purely a status dashboard on top of what's already stored.
 
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, render_template
+from flask import Blueprint, jsonify, render_template, request
 
 connections_bp = Blueprint("connections", __name__, url_prefix="/connections")
+
+
+@connections_bp.get('/market-data')
+def market_data_page():
+    return render_template('market_data_connection.html')
+
+
+@connections_bp.get('/api/market-data')
+def market_data_status():
+    from .market_data_connection import credentials_status
+    response = jsonify(credentials_status())
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@connections_bp.post('/api/market-data/test')
+def market_data_test():
+    from .market_data_connection import run_test
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body,dict):
+        return jsonify(ok=False,error='Expected a JSON object'),400
+    result, status = run_test(body)
+    return jsonify(result), status
+
+
+@connections_bp.post('/api/market-data/yahoo-test')
+def yahoo_test():
+    from .market_data_connection import test_yahoo
+    return jsonify(test_yahoo())
+
+
+@connections_bp.post('/api/market-data/fallback')
+def market_data_fallback():
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body,dict) or type(body.get('enabled')) is not bool:
+        return jsonify(ok=False,error='An explicit enabled boolean is required'),400
+    from ..scanners.watchlist_manager import _set_setting
+    _set_setting('yahoo_price_fallback','1' if body['enabled'] else '0')
+    # Avoid serving fallback history from before a provider-policy change.
+    from .tasty_market import _CACHE, _LOCK
+    with _LOCK:
+        _CACHE.clear()
+    import sys
+    root = __package__.rsplit('.',1)[0]
+    for suffix, names in {
+        '.services.market':('_cache',), '.services.scan_prices':('_cache',),
+        '.services.mrt_monitor_data':('_cache',),
+        '.scanners.realtime_dashboard':('_bars_cache','_indicators_cache'),
+    }.items():
+        module = sys.modules.get(root+suffix)
+        if module:
+            for name in names:
+                getattr(module,name,{}).clear()
+    return jsonify(ok=True, enabled=body['enabled'])
 
 
 @connections_bp.route("/")
@@ -50,8 +104,8 @@ def api_status():
         from .tastytrade_feed import tastytrade_configured
         configured = tastytrade_configured()
         out["tastytrade"] = {
-            "label": "tastytrade", "configured": configured, "connected": configured,
-            "note": "Client secret + refresh token present" if configured else "Not configured -- credentials missing.",
+            "label": "tastytrade", "configured": configured, "connected": False,
+            "note": "Credentials present; verify at /connections/market-data" if configured else "Not configured -- credentials missing.",
         }
     except Exception as e:
         out["tastytrade"] = {"label": "tastytrade", "configured": False, "connected": False, "error": str(e)}
@@ -101,15 +155,9 @@ def api_test(service: str):
             return jsonify(run_diagnostics())
 
         elif service == "tastytrade":
-            from .tastytrade_feed import feed
-            snap = feed.get_snapshot("SPY")
-            ok = snap.get("status") == "live"
-            return jsonify({
-                "results": [{
-                    "name": "Live snapshot fetch (SPY)", "status": "pass" if ok else "fail",
-                    "detail": snap,
-                }],
-            })
+            from .market_data_connection import run_test
+            result, status = run_test({'use_saved':True})
+            return jsonify(result), status
 
         elif service == "telegram":
             from .telegram_alerts import send_telegram_message
@@ -127,4 +175,5 @@ def api_test(service: str):
         import traceback
         traceback.print_exc()
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+
 

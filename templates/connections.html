@@ -35,6 +35,7 @@
 <div class="shell">
   <div class="hero">
     <h1>🔌 Connections</h1>
+    <p><a href="/connections/market-data">Market data: test Tastytrade, update credentials and configure Yahoo price fallback →</a></p>
     <p>Status of every credential-based connection this app uses, in one place. Read-only — checking here never re-authorizes, refreshes, or touches stored credentials. To actually fix a broken connection, use that service's own config page (Schwab config, ICICI page, Signal Notifier settings for Telegram) — this page only tells you which one needs it.</p>
   </div>
 
@@ -66,7 +67,7 @@ function badgeClass(c) {
 }
 function badgeText(c) {
   if (!c.configured) return "Not configured";
-  return c.connected ? "Connected" : "Not connected";
+  return c.connected ? "Connected" : "Needs verification";
 }
 
 function renderCard(key, c) {
@@ -124,4 +125,5 @@ loadStatus();
 </script>
 <script src="/static/broker_security.js" defer></script></body>
 </html>
+
 

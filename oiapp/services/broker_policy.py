@@ -128,7 +128,9 @@ def check_transport(method,url):
     if (host=='tastytrade.com' or host.endswith('.tastytrade.com')) and 'order' in parsed.path.lower() and str(method).upper() not in ('GET','HEAD','OPTIONS'):
         raise PermissionError('Tastytrade is configured for data only; order execution is disabled')
     if host=='yahoo.com' or host.endswith('.yahoo.com') or host=='yahooapis.com' or host.endswith('.yahooapis.com'):
-        raise PermissionError('Yahoo market-data access disabled; Tastytrade-only data mode')
+        from .price_fallback import transport_allowed
+        if not transport_allowed(method, host, parsed.path):
+            raise PermissionError('Yahoo access is limited to the scoped price/candle fallback')
 
 
 def install_transport_guards():
@@ -188,3 +190,4 @@ def verify_password(password,path=None):
             c.execute('UPDATE broker_owner_security SET failed_attempts=0,locked_until=NULL WHERE id=1')
     if failure:
         raise PermissionError(failure)
+

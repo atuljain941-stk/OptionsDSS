@@ -197,6 +197,7 @@ def get_recent_bars(symbol: str, n_bars: int = 300, timeframe: str = DEFAULT_TIM
             except Exception:
                 continue
             if not resampled.empty:
+                resampled.attrs.update(parent_cached[1].attrs)
                 _bars_cache[cache_key] = (time.time(), resampled)
                 return resampled.tail(n_bars)
 
@@ -220,8 +221,11 @@ def get_recent_bars(symbol: str, n_bars: int = 300, timeframe: str = DEFAULT_TIM
     try:
         interval, lookback = _TIMEFRAME_MAP.get(timeframe, _TIMEFRAME_MAP[DEFAULT_TIMEFRAME])
         start_time = datetime.utcnow() - lookback
-        candles = feed.get_candles(symbol, interval, start_time, extended_hours=extended_hours, overall_timeout=25.0)
+        from ..services.price_fallback import candle_events
+        candles, source, primary_error = candle_events(feed, symbol, interval, start_time,
+                                                       extended_hours=extended_hours, overall_timeout=25.0)
         df = _candles_to_dataframe(candles)
+        df.attrs.update(source=source, primary_error=primary_error)
         if df.empty:
             _last_fetch_error[cache_key] = (time.time(), "No candles returned (empty result, not an exception)")
             return pd.DataFrame()
@@ -229,11 +233,14 @@ def get_recent_bars(symbol: str, n_bars: int = 300, timeframe: str = DEFAULT_TIM
         _bars_cache[cache_key] = (time.time(), df)
         return df.tail(n_bars)
     except Exception as e:  # noqa: BLE001
-        error_msg = f"{type(e).__name__}: {e}" if str(e) else f"{type(e).__name__} (no message)"
+        from ..services.price_fallback import error_note
+        error_msg = error_note(e)
         print(f"[realtime_dashboard] tastytrade candle fetch failed for {symbol} ({timeframe}): {error_msg}")
         _last_fetch_error[cache_key] = (time.time(), error_msg)
         if cached:
-            return cached[1].tail(n_bars)  # serve stale cache over nothing on a transient error
+            stale = cached[1].tail(n_bars).copy()
+            stale.attrs.update(stale=True, price_warning='Cached candles; provider refresh failed. Test /connections/market-data')
+            return stale
         return pd.DataFrame()
     finally:
         with _bars_inflight_guard:
@@ -992,6 +999,11 @@ def tastytrade_config_set():
     refresh_token = (data.get("refresh_token") or "").strip()
     if not client_secret or not refresh_token:
         return jsonify({"ok": False, "error": "client_secret and refresh_token are both required"}), 400
+    from ..services.market_data_connection import validate_inputs
+    try:
+        validate_inputs(client_secret, refresh_token)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)),400
     _set_setting("tastytrade_client_secret", client_secret)
     _set_setting("tastytrade_refresh_token", refresh_token)
     feed.reset()  # force re-login with the credentials just saved, not a stale cached session
@@ -1019,7 +1031,8 @@ def tastytrade_config_set():
         start_error = None
         still_connecting = True
     except Exception as e:  # noqa: BLE001 - surface it, don't crash the request
-        start_error = str(e)
+        from ..services.price_fallback import error_note
+        start_error = error_note(e)
         still_connecting = False
 
     return jsonify({
@@ -1079,11 +1092,12 @@ def latest_price(symbol: str):
     change or the slower full-resync interval; every fast tick just needs
     a current price to update the last candle client-side."""
     symbol = _decode_path_symbol(symbol)
-    snap = feed.get_snapshot(symbol)
-    price = snap.get("mid") or snap.get("last") or snap.get("mark")
-    if price is None:
-        return jsonify({"status": snap.get("status", "no_data"), "error": snap.get("error")})
-    return jsonify({"status": "live", "price": price, "volume": snap.get("volume")})
+    from ..services.market import get_spot_snapshot
+    snap = get_spot_snapshot(symbol)
+    if not snap:
+        return jsonify(status='no_data',error='Prices unavailable. Test the connection at /connections/market-data')
+    return jsonify(status='fallback' if snap.get('fallback') else 'stale' if snap.get('stale') else 'live',
+                   **snap)
 
 
 def _recent_fetch_error(symbol: str, timeframe: str, extended_hours: bool = True):
@@ -1157,7 +1171,13 @@ def bars(symbol: str):
             "volume": round(vol, 2),
             "strength_tier": int(tiers.loc[ts]) if ts in tiers.index else 0,
         })
-    return jsonify(out)
+    response = jsonify(out)
+    response.headers['X-Price-Provider'] = df.attrs.get('source','tastytrade')
+    if df.attrs.get('source') == 'yfinance':
+        response.headers['X-Price-Warning'] = 'Yahoo fallback; may be delayed; Tastytrade connection needs attention'
+    if df.attrs.get('stale'):
+        response.headers['X-Price-Warning'] = df.attrs['price_warning']
+    return response
 
 
 @realtime_bp.route("/api/symbol-search")
@@ -1355,7 +1375,8 @@ def bubbles_poll(symbol: str):
 
 @realtime_bp.route("/setup")
 def setup_page():
-    return render_template_string(_SETUP_HTML)
+    from flask import render_template
+    return render_template('market_data_connection.html')
 
 
 @realtime_bp.route("/")
@@ -3756,7 +3777,7 @@ _PAGE_HTML = """
             return;
           }
           if (Array.isArray(data)) {
-            showFetchError(null);
+            showFetchError(r.headers.get('X-Price-Warning'));
             currentBars = data; // real timestamps, always -- source of truth for anything date/time-related
             realTimeToIndexMap = new Map(data.map((d, i) => [d.time, i]));
 
@@ -3856,6 +3877,10 @@ _PAGE_HTML = """
           } catch (parseErr) {
             showFetchError(`Price fetch: unreadable response (HTTP ${r.status})`);
             return;
+          }
+          if (d.status === 'fallback') {
+            showFetchError(`Yahoo price fallback (may be delayed). As of ${d.timestamp || 'unknown'}. Check /connections/market-data for Tastytrade.`);
+            return; // Never stamp a delayed Yahoo price as a live forming tick.
           }
           if (d.status !== 'live' || d.price == null) {
             // Previously silent here regardless of WHY -- a genuine
@@ -4726,3 +4751,4 @@ _PAGE_HTML = """
 </body>
 </html>
 """
+

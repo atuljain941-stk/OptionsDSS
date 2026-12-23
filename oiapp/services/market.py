@@ -193,21 +193,37 @@ def _last_valid_close_with_ts(df):
 
 
 def get_spot_snapshot(symbol: str):
+    from .price_fallback import spot as fallback_spot, error_note
     from .tastytrade_feed import feed
-    snap=feed.get_snapshot(sanitize_symbol(symbol))
+    symbol = sanitize_symbol(symbol)
+    try:
+        snap=feed.get_snapshot(symbol)
+    except Exception as exc:
+        snap=dict(status='error', error=error_note(exc))
     if snap.get('status')!='live':
-        return None
+        try:
+            return fallback_spot(symbol, error_note(RuntimeError(snap.get('error','Quote unavailable'))))
+        except Exception:
+            return None
     bid,ask=_finite_float(snap.get('bid')),_finite_float(snap.get('ask'))
     price_field='mid' if bid is not None and ask is not None and 0<bid<=ask else 'mark' if _finite_float(snap.get('mark')) else 'last'
     price=(bid+ask)/2 if price_field=='mid' else _finite_float(snap.get(price_field))
     if price is None or price<=0:
-        return None
+        try:
+            return fallback_spot(symbol, 'Tastytrade returned no positive finite price')
+        except Exception:
+            return None
     from .market_clock import market_now, parse_market_stamp
     stamp = snap.get('updated_at')
     try:
         age = (market_now()-parse_market_stamp(stamp)).total_seconds() if stamp else None
     except (ValueError,TypeError):
         age = None
+    if age is None or age < -5 or age > 120:
+        try:
+            return fallback_spot(symbol, 'Tastytrade quote is stale or has no usable timestamp')
+        except Exception:
+            pass
     return dict(symbol=symbol,price=float(price),source='tastytrade',price_field=price_field,timestamp=stamp,
                 age_seconds=age,stale=age is None or age < -5 or age > 120,
                 freshness='verified' if age is not None and -5 <= age <= 120 else 'stale_or_unverified',

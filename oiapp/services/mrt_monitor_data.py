@@ -33,7 +33,8 @@ def base_interval(tf):
 
 
 def policy(item, tf):
-    return f'{POLICY_VERSION}:{item["calendar"]}:{session_mode(item, tf)}:{base_interval(tf)}'
+    from .price_fallback import enabled
+    return f'{POLICY_VERSION}:{item["calendar"]}:{session_mode(item, tf)}:{base_interval(tf)}:yf{int(enabled())}'
 
 
 @lru_cache(maxsize=48)
@@ -249,11 +250,13 @@ def load(item, tf, now, *, warmup=True):
     if old and now.timestamp()-old["fetched"] < 60 and old.get("error"):
         raise ValueError(old["error"])
     if not old or now.timestamp()-old["fetched"] >= ttl or old["days"] < days:
-        start = now-timedelta(days=days)
-        if old and old["days"] >= days and not old["raw"].empty:
+        full_start = start = now-timedelta(days=days)
+        if old and old.get('source','tastytrade') == 'tastytrade' and old["days"] >= days and not old["raw"].empty:
             start = old["raw"].index[-1].to_pydatetime()-timedelta(minutes=unit*2)
         try:
-            events = feed.get_candles(contract, base, start, extended_hours=mode != "regular",
+            from .price_fallback import candle_events
+            events, source, primary_error = candle_events(feed, contract, base, start,
+                                      fallback_start=full_start, extended_hours=mode != "regular",
                                       idle_timeout=.6, overall_timeout=5)
             rows = {}
             for event in events:
@@ -261,10 +264,11 @@ def load(item, tf, now, *, warmup=True):
                     rows[int(event.time)] = [getattr(event, c.lower(), None) for c in ("Open", "High", "Low", "Close")]
             raw = pd.DataFrame.from_dict(rows, orient="index", columns=["Open", "High", "Low", "Close"])
             raw.index = pd.to_datetime(raw.index, unit="ms", utc=True)
-            if old and old["days"] >= days:
+            if old and old.get('source','tastytrade') == source and old["days"] >= days:
                 raw = pd.concat([old["raw"], raw])
                 raw = raw[~raw.index.duplicated(keep="last")]
-            old = dict(raw=raw.sort_index().tail(16000), days=days, fetched=now.timestamp())
+            old = dict(raw=raw.sort_index().tail(16000), days=days, fetched=now.timestamp(),
+                       source=source, primary_error=primary_error)
             _cache[key] = old
         except Exception as exc:
             _cache[key] = dict(raw=old["raw"] if old else pd.DataFrame(), days=0,
@@ -292,6 +296,7 @@ def load(item, tf, now, *, warmup=True):
             row = provisional.iloc[-1]
             developing = dict(bar=provisional.index[-1].isoformat(),
                               **{k: float(row[k]) for k in ("Open", "High", "Low", "Close")})
-    bars.attrs.update(contract=contract, received=old["fetched"], source="Tastytrade",
+    bars.attrs.update(contract=contract, received=old["fetched"], source=old.get('source','tastytrade'),
+                      primary_error=old.get('primary_error'),
                       session=mode, base=base, developing=developing)
     return bars

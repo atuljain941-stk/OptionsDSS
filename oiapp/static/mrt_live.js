@@ -49,7 +49,7 @@
       const h=map.get(`${s.symbol}|${tf}`)||{};
       const dev=data.config.show_developing?h.developing:null;
       const overdue=h.age>Math.max(90,data.monitored_pairs*15);
-      const session={regular:'Regular hours',extended:'Extended hours',futures:'Futures session'}[h.session]||'';
+      const session=({regular:'Regular hours',extended:'Extended hours',futures:'Futures session'}[h.session]||'')+(h.provider==='yfinance'?' · Yahoo fallback (may be delayed)':h.provider?' · Tastytrade':'');
       const math=`RSI14 ${num(h.rsi14)} − EMA90(RSI14) ${num(h.rsi_ema90)}`;
       const devMath=dev?`RSI14 ${num(dev.rsi14)} − EMA90(RSI14) ${num(dev.rsi_ema90)}`:'';
       rows.push(`<tr><td>${esc(s.symbol)} <small>${esc(h.contract||'')}</small></td><td>${tf} → ${esc(data.config.mapping[tf])}</td><td title="${esc(math)}">${num(h.diff)} <small>closed</small>${data.config.show_developing?`<br><small title="${esc(devMath)}">${num(dev?.diff)} developing</small>`:''}</td><td>${num(h.price)} <small>closed</small>${dev?`<br><small>${num(dev.price)} developing</small>`:''}</td><td class="${overdue?'warn':''}">${esc(session)}<br>${esc(h.status||'Awaiting first check')}${overdue?' · check overdue':''}</td><td title="${esc(h.start||'')}">Closed: ${time(h.bar)}${dev?`<br><small>Developing ends: ${time(dev.bar)}</small>`:''}<br><small>Checked: ${time(h.checked)}</small></td></tr>`);
