@@ -11856,7 +11856,7 @@ def _api_run_impl():
         from ..services import scan_prices
         started = time.monotonic()
         try:
-            fresh = set(scan_prices.prepare([*symbols,benchmark],budget=max(1,scan_deadline*.6)))
+            fresh = set(scan_prices.prepare([benchmark,*symbols],budget=max(1,scan_deadline*.6)))
         except Exception as exc:
             profiling.request_scope_end()
             return jsonify(error=f"Price refresh failed ({type(exc).__name__})"),503

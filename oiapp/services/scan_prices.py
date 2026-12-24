@@ -52,11 +52,26 @@ def summary():
 def failure_message(benchmark=None):
     state = _active.get() or {}
     errors = state.get('errors', {})
-    detail = '; '.join(s+': '+reason for s, reason in list(errors.items())[:8])
+    ordered = list(errors.items())
+    if benchmark in errors:
+        ordered = [(benchmark,errors[benchmark])]+[(s,e) for s,e in ordered if s!=benchmark]
+    detail = '; '.join(s+': '+reason for s, reason in ordered[:3])
+    if len(ordered)>3:
+        detail += '; '+str(len(ordered)-3)+' more unavailable'
     lead = 'Fresh market data unavailable'
     if benchmark and benchmark not in state.get('items', {}):
         lead += ' for benchmark '+benchmark
     return lead+('. '+detail if detail else '. Check provider connectivity and completed candle coverage.')
+
+
+def partial_warning(stats):
+    if not isinstance(stats,dict):
+        return None
+    ready = int(stats.get('cached',0))+int(stats.get('refreshed',0))
+    skipped = int(stats.get('unavailable',0))
+    if ready and skipped:
+        return f'Partial price refresh: {ready}/{ready+skipped} symbols ready; {skipped} skipped. No stale prices used.'
+    return None
 
 
 def quote(symbol):
@@ -238,8 +253,8 @@ def prepare(symbols, now=None, budget=90):
         return []
     cal = _sessions(now)
     close = cal.iloc[-1].market_close
-    deadline = monotonic()+min(90,budget)
-    if not _lock.acquire(timeout=5):
+    deadline = monotonic()+max(0,min(90,budget))
+    if not _lock.acquire(timeout=max(0,min(5,deadline-monotonic()))):
         errors.update({s:'Price refresh busy; retry next run' for s in symbols})
         return []
     try:
@@ -256,19 +271,27 @@ def prepare(symbols, now=None, budget=90):
             else:
                 missing.append(sym)
         state["cached"] = len(items)
+        # SPY must not wait behind an entire watchlist. Custom benchmarks are
+        # placed immediately after it by notifier/builder callers.
+        missing.sort(key=lambda symbol:symbol!='SPY')
         for start in range(0,len(missing),32):
             if monotonic()>deadline:
                 errors.update({s:'Refresh time budget exceeded' for s in missing[start:]})
                 break
             batch = missing[start:start+32]
             try:
-                data = _download(batch)
+                from .price_refresh import budget as refresh_budget
+                with refresh_budget(deadline):
+                    data = _download(batch)
             except Exception as exc:
                 logging.getLogger(__name__).warning("Scanner price batch unavailable",exc_info=True)
                 errors.update({s:'Provider request failed: '+type(exc).__name__ for s in batch})
                 continue
             for sym in batch:
                 try:
+                    provider_error = data.attrs.get('provider_errors',{}).get(sym)
+                    if provider_error:
+                        raise ValueError(provider_error)
                     df = data[sym] if isinstance(data.columns,pd.MultiIndex) else data
                     if df is data and len(batch)!=1:
                         raise ValueError("Provider returned no per-symbol candles")

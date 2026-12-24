@@ -13,7 +13,8 @@ ROOT=Path(__file__).resolve().parents[2]
 APP=Flask(__name__,template_folder=str(ROOT/'templates'))
 SOURCE=dict(id=1,kind='scanner_query',label='EMA13_EMA50_1h_CO',enabled=1,
             interval_sec=3600,watchlist_id='1',benchmark='SPY',query_text='CrossAbove(ema13("1h"),ema50("1h"))',
-            run_session='regular',candle_session='regular',refresh_before_run=1)
+            run_session='regular',candle_session='regular',refresh_before_run=1,
+            last_error='Partial price refresh: 18/40 symbols ready; 22 skipped. No stale prices used.')
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -53,6 +54,8 @@ def run(out):
    response=page.goto(f'http://127.0.0.1:{server.server_port}/signal-notifier/');assert response.status==200
    page.locator('[data-action="edit"]').first.wait_for(state='attached')
    if not page.locator('[data-action="edit"]').first.is_visible():page.locator('#sn-sources-title > span').click()
+   assert 'Partial price refresh: 18/40' in page.locator('body').inner_text()
+   page.screenshot(path=str(out/'notifier-partial-price-refresh.png'),full_page=True)
    page.locator('[data-action="edit"]').first.click()
    page.select_option('#sn-f-run-session','extended');page.select_option('#sn-f-candle-session','extended')
    assert page.locator('#sn-f-refresh-prices').is_checked()
@@ -75,3 +78,4 @@ def run(out):
 
 if __name__=='__main__':
  parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,default=Path('visual-results'));args=parser.parse_args();run(args.out)
+

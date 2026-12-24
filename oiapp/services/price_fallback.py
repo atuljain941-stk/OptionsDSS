@@ -165,6 +165,10 @@ def candle_events(feed, symbol, interval, start, **kwargs):
         return events, 'tastytrade', None
     except Exception as exc:
         reason = error_note(exc)
+    from .price_refresh import remaining
+    left = remaining()
+    if left is not None and left<=0:
+        raise TimeoutError('Price refresh deadline reached before Yahoo fallback')
     frame = history(symbol, interval=interval, start=fallback_start,
                     prepost=kwargs.get('extended_hours', False), refresh=fallback_refresh)
     events = [SimpleNamespace(time=int(stamp.timestamp()*1000),

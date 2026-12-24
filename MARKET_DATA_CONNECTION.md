@@ -20,6 +20,11 @@ matching production grant still returns `invalid_grant / Invalid JWT` on the dir
 test, contact Tastytrade API support with the error and test time, without sending
 credentials. Regenerating a client secret invalidates its previous grants.
 
+The personal-grant/refresh-token flow does not use a browser callback. A previous
+setup example used `http://localhost:8000`; changing its port to the app's `5050`
+does not repair `invalid_grant`. A future authorization-code integration would
+need a real callback handler and an exactly matching registered redirect URI.
+
 ## Automatic Yahoo price fallback
 
 The page's switch is saved as `yahoo_price_fallback` in the existing settings table.
@@ -46,6 +51,14 @@ network timeouts. Invalid OAuth grants have a 60-second retry cooldown across th
 shared feed; saving new credentials clears it immediately. Signal Notifier's
 refresh-before-run policy bypasses positive adapter/fallback history caches while
 retaining short failure backoff. Scanner outputs include `price_providers`.
+
+Scanner refreshes prioritize SPY and custom benchmarks before the watchlist.
+One shared two-worker pool services downloads across overlapping requests. The
+scan's deadline is inherited by the adapter and worker contexts: completed
+symbols are retained, expired work is not queued, and outstanding provider calls
+keep their worker slots until they finish. A blocked symbol cannot force an
+executor shutdown wait on the request thread. Partial coverage is shown on the
+notifier source row; unavailable symbols never fall back to stale price records.
 
 ## Validation
 

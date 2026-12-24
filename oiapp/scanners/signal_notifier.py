@@ -590,7 +590,7 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
     if not symbols:
         return {"ok": False, "error": "No symbols found for watchlist", "watchlist_id": watchlist_id}
 
-    fresh = set(scan_prices.prepare([*symbols,"SPY"]))
+    fresh = set(scan_prices.prepare(["SPY",*symbols]))
     symbols = [s for s in symbols if s.upper() in fresh]
     if not symbols or "SPY" not in fresh:
         return {"ok":False,"error":"Fresh watchlist or SPY prices unavailable"}
@@ -904,7 +904,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
 
     req_tfs = _required_timeframes(root)
     benchmark = (benchmark or "SPY").upper()
-    fresh = set(scan_prices.prepare([*symbols,benchmark,"SPY"]))
+    fresh = set(scan_prices.prepare([benchmark,"SPY",*symbols]))
     symbols = [s for s in symbols if s.upper() in fresh]
     if not symbols or benchmark not in fresh:
         return {"ok":False,"error":scan_prices.failure_message(benchmark=benchmark)}
@@ -1251,7 +1251,7 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
                 names = [r[0] for r in db.execute("SELECT DISTINCT symbol FROM watchlist_symbols WHERE watchlist_id=?", (int(source["watchlist_id"]),))]
             if not names or (kind=="impulse_cisd" and len(names)>300):
                 raise ValueError("Invalid watchlist for this scanner")
-            fresh = set(scan_prices.prepare(names+(["SPY"] if kind=="price_patterns" else [])))
+            fresh = set(scan_prices.prepare((["SPY"] if kind=="price_patterns" else [])+names))
             if not any(s.upper() in fresh for s in names) or (kind=="price_patterns" and "SPY" not in fresh):
                 raise ValueError("Fresh price data unavailable")
         if kind == "trade_scanner":
@@ -1331,8 +1331,12 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
+    if result.get('ok'):
+        warning = scan_prices.partial_warning(result.get('prices') or scan_prices.summary())
+        if warning:
+            result.update(partial=True,warning=warning)
     if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd','earnings_swing') or scheduled):
-        _mark_source_run(sid, int(result.get("sent") or 0), None if result.get("ok") else result.get("error"))
+        _mark_source_run(sid, int(result.get("sent") or 0), result.get('warning') if result.get("ok") else result.get("error"))
     return result
 
 

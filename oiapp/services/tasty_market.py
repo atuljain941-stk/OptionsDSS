@@ -32,8 +32,13 @@ def history(symbol,period='1y',interval='1d',start=None,end=None,prepost=False,*
         start=now-timedelta(days=min(days,3660))
     begin=pd.Timestamp(start)
     begin=begin.tz_localize('America/New_York') if begin.tzinfo is None else begin
+    from .price_refresh import remaining
+    left = remaining()
+    if left is not None and left<=0:
+        raise TimeoutError('Price refresh deadline reached before provider fetch')
     from .price_fallback import candle_events
-    events, source, primary_error=candle_events(_feed(),symbol,{'60m':'1h','1wk':'1w','1mo':'1mo'}.get(interval,interval),begin.to_pydatetime(),extended_hours=prepost,fallback_refresh=force)
+    events, source, primary_error=candle_events(_feed(),symbol,{'60m':'1h','1wk':'1w','1mo':'1mo'}.get(interval,interval),begin.to_pydatetime(),extended_hours=prepost,fallback_refresh=force,
+                                               overall_timeout=max(.05,min(15,left)) if left is not None else 15)
     rows=[]
     for e in events:
         value=getattr(e,'time',None)
@@ -128,13 +133,9 @@ class Ticker:
 def download(tickers,*args,group_by='column',**kwargs):
     names=tickers.replace(',',' ').split() if isinstance(tickers,str) else list(tickers)
     allowed={k:v for k,v in kwargs.items() if k in ('period','interval','start','end','prepost')}
-    frames={};errors={}
-    for name in names:
-        try:
-            frames[name]=history(name,*args,**allowed)
-        except Exception as exc:
-            from .price_fallback import error_note
-            errors[name]=error_note(exc)
+    from .price_refresh import histories
+    frames,errors=histories(names,lambda name:history(name,*args,**allowed))
+    frames={name:frames[name] for name in names if name in frames}
     result=pd.concat(frames,axis=1) if frames else pd.DataFrame()
     if group_by!='ticker' and not result.empty:
         result=result.swaplevel(axis=1).sort_index(axis=1)
