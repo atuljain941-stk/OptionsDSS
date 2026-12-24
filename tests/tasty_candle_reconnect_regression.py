@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
+PKG='_candle_reconnect_tests'
+pkg=types.ModuleType(PKG);pkg.__path__=[str(ROOT/'oiapp')];sys.modules[PKG]=pkg
 
 
 def feed_class():
@@ -21,7 +23,7 @@ def feed_class():
     methods=[n for cls in tree.body if isinstance(cls,ast.ClassDef) for n in cls.body
              if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in wanted]
     cls=ast.ClassDef(name='Feed',bases=[],keywords=[],decorator_list=[],body=methods)
-    namespace=dict(asyncio=asyncio,logging=logging,asynccontextmanager=asynccontextmanager,AsyncExitStack=AsyncExitStack)
+    namespace=dict(__package__=PKG+'.services',asyncio=asyncio,logging=logging,asynccontextmanager=asynccontextmanager,AsyncExitStack=AsyncExitStack)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[cls],type_ignores=[])),'tastytrade_feed.py','exec'),namespace)
     return namespace['Feed']
 

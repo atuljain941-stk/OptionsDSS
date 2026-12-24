@@ -2645,6 +2645,14 @@ def api_debug_rsi(symbol: str):
 def _history(symbol: str, tf: str, *, cache_only_intraday=False) -> Optional[pd.DataFrame]:
     symbol = str(symbol or "").upper().strip()
     tf = _normalize_tf(tf)
+    from ..services.alert_source_policy import current as _source_policy
+    policy = _source_policy()
+    if policy and not policy.get('refresh_before_run',True):
+        # Cache-only source runs never enqueue a backfill or contact a provider.
+        local = _history_from_local_intraday(symbol,tf) if tf in ('1h','2h','4h') else _history_from_local_daily(symbol,tf)
+        if local is not None and len(local)>=25 and _is_history_fresh_enough(local,tf):
+            return local.copy()
+        return None
     mode = _scanner_history_source_mode()
     if cache_only_intraday and tf in ("1h", "2h", "4h") and mode == "auto":
         mode = "db"
@@ -2924,6 +2932,9 @@ def _mansfield_rs_value(ctx: Dict[str, Any], benchmark: str, period: int, tf: st
 
 def _prepare_snapshot(df: pd.DataFrame, bench_df: Optional[pd.DataFrame], tf: str,
                        symbol: Optional[str] = None) -> Dict[str, Any]:
+    from ..services import query_indicators
+    if query_indicators.active():
+        return query_indicators.snapshot(df,bench_df,tf,ema=_ema,rsi=_rsi,macd=_macd,relative_strength=_relative_strength)
     close = df["Close"].astype(float)
     high = df["High"].astype(float)
     low = df["Low"].astype(float)
@@ -3189,6 +3200,10 @@ def _prepare_snapshot_cached(df: pd.DataFrame, bench_df: Optional[pd.DataFrame],
     -- keyed by the data's own last-bar date, so a new trading day
     naturally invalidates the previous day's cache without an explicit
     expiry check."""
+    from ..services import query_indicators
+    if query_indicators.active():
+        # Do not serialize a partial series map or reuse a stale full snapshot.
+        return _prepare_snapshot(df,bench_df,tf,symbol=symbol)
     if not symbol or df is None or df.empty:
         return _prepare_snapshot(df, bench_df, tf, symbol=symbol)
 
@@ -7602,7 +7617,13 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
         "options_history": [] if defer_flow else list(_options_history(symbol)),
         "leadership": None,
     }
+    from ..services import query_indicators
+    lazy = isinstance(base,query_indicators.Series)
+    if lazy:
+        ctx = query_indicators.Context(ctx,base,_series_latest)
     for key in ("close", "open", "high", "low", "volume", "rsi3", "rsi14", "ema5", "ema9", "ema13", "ema20", "ema50", "ema200", "ema_rsi14_13", "ema_rsi14_90", "rsi_diff_90", "macd", "macd_signal", "macd_hist", "relative_strength"):
+        if lazy and key not in query_indicators.RAW:
+            continue
         series = base.get(key)
         prev, now = _series_latest(series) if series is not None else (None, None)
         ctx[key] = now
@@ -7610,7 +7631,7 @@ def _symbol_ctx(symbol: str, benchmark: str, required_tfs: List[str], pattern_tf
     if pattern_tf:
         ctx["pattern_bar_time"] = pattern_bar_time
     ctx["price"] = ctx.get("close")
-    if ctx.get("rsi14") is not None and ctx.get("ema_rsi14_90") is not None:
+    if not lazy and ctx.get("rsi14") is not None and ctx.get("ema_rsi14_90") is not None:
         try:
             ctx["rsi_diff_90"] = float(ctx.get("rsi14")) - float(ctx.get("ema_rsi14_90"))
         except Exception:
@@ -7657,6 +7678,9 @@ def _price_only_filter(node):
     if isinstance(node, (BinaryNode, CompareNode)):
         return _price_only_filter(node.left) and _price_only_filter(node.right)
     if isinstance(node, FuncCallNode):
+        from ..services.query_indicators import INDICATORS
+        if _normalize_indicator(node.name) in INDICATORS:
+            return all(_price_only_filter(arg) for arg in node.args)
         return node.name.lower().strip() in {"cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
             "rangecompression","atrcompression","volumedryup","strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout",
             "iscupandhandle","is_cup_and_handle","isinvertedcupandhandle","cuphandledeveloping","invertedcuphandledeveloping",
@@ -11272,11 +11296,14 @@ def _adaptive_cost(node, loaded):
 def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan):
     """Price-only fast path: evaluate clauses before preparing unused timeframes."""
     try:
-        ctx = _symbol_ctx(symbol, benchmark, ["1d"], defer_flow=True, defer_metadata=True)
+        from ..services import query_indicators
+        with query_indicators.scope():
+            ctx = _symbol_ctx(symbol, benchmark, ["1d"], defer_flow=True, defer_metadata=True)
         def ensure(c, tfs):
             for tf in tfs:
                 if tf not in c["timeframes"]:
-                    snap, _ = _scan_timeframe_snapshot(symbol, benchmark, tf, cache_only_intraday=True)
+                    with query_indicators.scope():
+                        snap, _ = _scan_timeframe_snapshot(symbol, benchmark, tf, cache_only_intraday=True)
                     c["timeframes"][tf] = snap
         hit = plan.evaluate(root, ctx, lambda n,c: _eval(n,c,shift=0,tf_default="1d"), ensure)
         if hit:
@@ -11292,7 +11319,11 @@ def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan):
 
 def _scan_symbol(symbol: str, root: Node, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0, defer_flow=False) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     try:
-        ctx = _symbol_ctx(symbol, benchmark, required_tfs, pattern_tf, bar_offset, defer_flow=defer_flow)
+        from ..services import query_indicators
+        simple = root is not None and _price_only_filter(root)
+        with query_indicators.scope(root is not None):
+            ctx = _symbol_ctx(symbol, benchmark, required_tfs, pattern_tf, bar_offset,
+                              defer_flow=defer_flow or simple,defer_metadata=simple)
         return ctx, None
     except Exception as e:
         return None, str(e)

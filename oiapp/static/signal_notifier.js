@@ -195,7 +195,7 @@ function fmtSourceMeta(s) {
     parts.push(wl ? `watchlist: ${wl.name}` : 'watchlist: all with options OI');
     parts.push(`min confidence ${s.min_confidence ?? 40}%`);
   }
-  parts.push(s.refresh_before_run !== 0 ? 'refresh before run' : 'reuse fresh cache');
+  parts.push(![false, 0, '0'].includes(s.refresh_before_run) ? 'live prices + query indicators' : 'stored prices / no live refresh');
   parts.push(({regular:'regular hours ET',extended:'extended hours ET',always:'any time'})[s.run_session||'always']);
   parts.push((s.candle_session||'regular')+' intraday candles');
   if (s.last_run_at) parts.push(`last run (UTC): ${s.last_run_at}`);
@@ -443,7 +443,7 @@ function openSourceModal(source = null) {
   $('sn-modal-title-text').textContent = source ? 'Edit alert source' : 'Add alert source';
   $('sn-f-label').value = source?.label || '';
   $('sn-f-enabled').checked = source ? !!source.enabled : true;
-  $('sn-f-refresh-prices').checked = source?.refresh_before_run !== 0;
+  $('sn-f-refresh-prices').checked = ![false, 0, '0'].includes(source?.refresh_before_run);
   $('sn-f-run-session').value = source ? (source.run_session || 'always') : 'regular';
   $('sn-f-candle-session').value = source?.candle_session || 'regular';
   $('sn-f-interval').value = Math.max(1, Math.round((source?.interval_sec || 900) / 60));

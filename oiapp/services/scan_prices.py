@@ -26,7 +26,8 @@ AGG = dict(zip(COLS, ["first","max","min","last","sum"]))
 def scoped(fn):
     @wraps(fn)
     def run(*args, **kwargs):
-        token = _active.set({})
+        cfg = alert_source_policy.current()
+        token = _active.set(None if cfg and not cfg.get('refresh_before_run',True) else {})
         try:
             result = fn(*args, **kwargs)
             if isinstance(result,dict) and _active.get():
@@ -240,6 +241,9 @@ def prepare(symbols, now=None, budget=90):
     """Share successful batches across sources. Never fall back to stale data."""
     state = _active.get()
     if state is None:
+        cfg = alert_source_policy.current()
+        if cfg and not cfg.get('refresh_before_run',True):
+            return list(dict.fromkeys(s.upper() for s in symbols))
         raise RuntimeError("Missing scan scope")
     now = pd.Timestamp(now or datetime.now(ET)).tz_convert(ET)
     symbols = list(dict.fromkeys(s.upper() for s in symbols))

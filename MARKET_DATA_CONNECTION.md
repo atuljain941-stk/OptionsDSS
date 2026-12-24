@@ -27,6 +27,19 @@ need a real callback handler and an exactly matching registered redirect URI.
 
 ## Automatic Yahoo price fallback
 
+Each Signal Notifier source has its own saved **Fetch live prices and refresh
+query indicators before each run** switch. On requests fresh candles before
+query evaluation. Off uses stored candles, suppresses provider price/candle
+fetches and does not queue automatic backfills; unavailable history is skipped.
+The source's regular/extended candle setting and run window remain independent.
+
+Scanner query indicators are calculated on demand using the existing formulas.
+An EMA13/EMA50 query does not eagerly calculate RSI, MACD or other EMA periods.
+RSIDiff90 calculates RSI14 and its EMA90 dependency and retains its maturity
+requirement. Partial query snapshots never enter the shared full-snapshot caches.
+Conviction is computed only when its source threshold requests it; explicitly
+selected trade/scoring filters and result expressions can require extra data.
+
 The page's switch is saved as `yahoo_price_fallback` in the existing settings table.
 It defaults on for this requested fallback. It does not enable any scheduler or
 scanner. Turning it off clears relevant in-memory price caches and recalibrates

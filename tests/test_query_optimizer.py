@@ -53,6 +53,25 @@ class OptimizerTests(unittest.TestCase):
 
 
 class ScannerIntegrationTests(unittest.TestCase):
+    def test_named_ema_cross_computes_only_the_requested_query_indicators(self):
+        import numpy as np
+        import pandas as pd
+        from oiapp.scanners import scanner_builder as sb
+        values=100+np.sin(np.arange(620)/6)+np.arange(620)*.01
+        frame=pd.DataFrame(dict(Open=values,High=values+1,Low=values-1,Close=values,Volume=500.),
+                           index=pd.date_range('2026-01-01',periods=620,freq='h'))
+        root=sb._parse_query('CrossAbove(ema13("1h"),ema50("1h")) OR CrossBelow(ema13("1h"),ema50("1h"))')
+        self.assertTrue(sb._price_only_filter(root))
+        with patch.object(sb,'_history',return_value=frame),patch.object(sb,'_ema',wraps=sb._ema) as ema, \
+             patch.object(sb,'_rsi',side_effect=AssertionError('Unrequested RSI')), \
+             patch.object(sb,'_macd',side_effect=AssertionError('Unrequested MACD')), \
+             patch.object(sb,'_options_history',side_effect=AssertionError('Unrequested options')), \
+             patch.object(sb,'_enrich_scan_metadata',side_effect=AssertionError('Unrequested metadata')):
+            ctx,error=sb._scan_symbol('TEST',root,'SPY',sb._required_timeframes(root))
+            self.assertIsNone(error)
+            self.assertIsInstance(sb._eval(root,ctx),(bool,np.bool_))
+        self.assertEqual(sorted(call.args[1] for call in ema.call_args_list),[13,50])
+
     def test_real_query_stages(self):
         from oiapp.scanners import scanner_builder as sb
         root = sb._parse_query('ema(close,13,"1w") < ema(close,50,"1w") AND close[1d] > ema(close,5,"1d") AND DistanceFromResistance(20,"1d") < 1 AND (ChochBearish(60,2,2,"1h") OR ChochBearish(60,2,2,"4h"))')

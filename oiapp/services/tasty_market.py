@@ -22,6 +22,14 @@ def history(symbol,period='1y',interval='1d',start=None,end=None,prepost=False,*
         old=_CACHE.get(key)
         if old and not force and time.monotonic()-old[0]<60 and (old[1].attrs.get('source')!='yfinance' or enabled()):
             return old[1].copy()
+    if current() and not current().get('refresh_before_run',True):
+        from ..scanners.scanner_builder import _history
+        frame = _history(symbol,{'60m':'1h','1wk':'1w','1mo':'1m'}.get(interval,interval))
+        if frame is None or frame.empty:
+            raise ValueError('Live refresh disabled; stored candle history unavailable')
+        frame = frame.copy()
+        frame.attrs.update(source='local_cache',fallback=False)
+        return frame
     now=datetime.now(timezone.utc)
     if start is None:
         import re

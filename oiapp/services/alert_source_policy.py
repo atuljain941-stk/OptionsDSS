@@ -56,7 +56,7 @@ def scoped(fn):
     def run(source, *args, **kwargs):
         config = dict(run_session=source.get('run_session', 'always'),
                       candle_session=source.get('candle_session', 'regular'),
-                      refresh_before_run=bool(source.get('refresh_before_run', 1)))
+                      refresh_before_run=bool(validate({'refresh_before_run':source.get('refresh_before_run',1)})['refresh_before_run']))
         validate(config)
         token = _current.set(config)
         try:

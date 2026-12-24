@@ -59,16 +59,20 @@ def run(out):
    page.locator('[data-action="edit"]').first.click()
    page.select_option('#sn-f-run-session','extended');page.select_option('#sn-f-candle-session','extended')
    assert page.locator('#sn-f-refresh-prices').is_checked()
+   page.locator('#sn-f-refresh-prices').uncheck()
    page.screenshot(path=str(out/'notifier-source-policy-desktop.png'),full_page=True)
    page.locator('#sn-modal-save').click()
    page.wait_for_function("document.querySelector('#sn-modal-backdrop').style.display==='none'")
-   assert SOURCE['refresh_before_run'] is True and SOURCE['run_session']=='extended' and SOURCE['candle_session']=='extended',SOURCE
+   assert SOURCE['refresh_before_run'] is False and SOURCE['run_session']=='extended' and SOURCE['candle_session']=='extended',SOURCE
    page.reload();page.locator('[data-action="edit"]').first.wait_for(state='attached')
    if not page.locator('[data-action="edit"]').first.is_visible():page.locator('#sn-sources-title > span').click()
    page.locator('[data-action="edit"]').first.click()
    assert page.locator('#sn-f-run-session').input_value()=='extended'
    assert page.locator('#sn-f-candle-session').input_value()=='extended'
    assert page.locator('#sn-f-interval').input_value()=='60'
+   assert not page.locator('#sn-f-refresh-prices').is_checked()
+   for tab in page.locator('.sn-kind-tab').all():
+    tab.click();assert page.locator('#sn-f-refresh-prices').is_visible()
    page.set_viewport_size({'width':390,'height':844});page.screenshot(path=str(out/'notifier-source-policy-mobile.png'),full_page=True)
    assert not errors,errors
    (out/'notifier-report.json').write_text(json.dumps({'http':200,'saved_policy':{k:SOURCE[k] for k in ['refresh_before_run','run_session','candle_session']},'page_errors':errors},indent=2))

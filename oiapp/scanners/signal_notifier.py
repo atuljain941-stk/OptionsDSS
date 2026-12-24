@@ -538,10 +538,7 @@ def _format_message(symbol: str, bucket: str, opp: Dict, source_label: str = "")
         if spot_earn_bits:
             lines.append(" | ".join(spot_earn_bits))
     else:
-        # scanner-query / dashboard-tile style alert (no options legs). No
-        # options chain here, so no POP/credit/RR — but the symbol still gets
-        # scored via conviction_scorer (same 0-100/grade scale as the options
-        # scanner) so these alerts aren't left without any score at all.
+        # Query alerts include conviction only when its source filter requested it.
         if opp.get("grade"):
             lines.append(f"Conviction grade {opp.get('grade')} ({opp.get('score', 0)}/100)")
         price = opp.get("price") or opp.get("close") or opp.get("spot")
@@ -871,6 +868,17 @@ def _mark_combined_alert_sent(source_id: int) -> None:
     pass  # the COMBINED-bucket row(s) _log_alert already writes ARE the record _combined_alert_already_sent_today checks -- nothing extra to persist
 
 
+def _query_signal_opp(symbol, row, minimum_score):
+    opp = dict(trade_type='SCAN',pros=list(row.get('pros') or []),price=row.get('price'))
+    if minimum_score:
+        conviction = _score_via_conviction(symbol)
+        if conviction['score'] < minimum_score:
+            return None
+        opp.update(grade=conviction['grade'],score=conviction['score'])
+        opp['pros'].extend(conviction.get('signals') or [])
+    return opp
+
+
 @scan_prices.scoped
 def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmark: str,
                         dry_run: bool, source_id: Optional[int], source_kind: str, source_label: str,
@@ -931,7 +939,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
                 reasons = []
             passed.append({
                 "symbol": sym,
-                "price": scan_prices.quote(sym)["price"],
+                "price": scan_prices.quote(sym)["price"] if scan_prices.active() else ctx.get('price'),
                     "pros": reasons,
                     "_ctx": ctx,  # only used by the combine_alerts path below to evaluate score_expr without re-scanning; never serialized/logged
                 })
@@ -981,15 +989,12 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
             if scan_reasons:
                 opp["rationale"] = (opp.get("rationale") or "") + " Scanner match: " + "; ".join(scan_reasons[:3])
         else:
-            # No direction preference set on this source — original
-            # generic-conviction behavior, unchanged for existing sources.
-            conviction = _score_via_conviction(symbol)
-            if min_conviction_score and conviction["score"] < min_conviction_score:
+            # Query-only alerts do not trigger an unrelated full indicator scan.
+            # Conviction is calculated only when its source filter is enabled.
+            opp = _query_signal_opp(symbol,row,min_conviction_score)
+            if opp is None:
                 skipped.append(symbol)
                 continue
-            combined_pros = list(row.get("pros") or []) + list(conviction.get("signals") or [])
-            opp = {"trade_type": "SCAN", "grade": conviction["grade"], "score": conviction["score"],
-                   "pros": combined_pros, "price": row.get("price")}
 
         msg = _format_message(symbol, bucket, opp, source_label=source_label)
         # Full dedup now that expiry/legs (if any) are known: same-day check
