@@ -49,6 +49,7 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/gex-analysis/api/delta-flow':
    body=flow(query.get('symbol',['SPY'])[0]);body['status']=query.get('flow_mode',['today'])[0]+' collecting'
    if query.get('flow_mode')==['next']:body['expiry']=(datetime.fromisoformat(DAY)+timedelta(days=1)).date().isoformat()
+  elif path=='/gex/pin-references':body=dict(results=[])
   elif path=='/gex/strike-snapshots':body=archive_data()
   elif path=='/static/strike_snapshots.js':kind='application/javascript';body=(ROOT/'oiapp/static/strike_snapshots.js').read_text()
   elif path=='/plotly.js':kind='application/javascript';body=PLOTLY.read_text()
@@ -151,6 +152,41 @@ def fault_checks(browser,url,out,results):
  results.append(dict(name='expired QQQ/IWM recover despite fresh bundle timestamp; removed traces stay absent after refresh',requests=len(requests),traces=names))
  page.close()
 
+def pin_checks(browser,url,out,results):
+ page=browser.new_page(viewport=dict(width=1440,height=1000));errors=[]
+ page.on('pageerror',lambda e:errors.append(str(e)))
+ def references(route):
+  expiry=parse_qs(urlparse(route.request.url).query)['expiry'][0]
+  rows=[]
+  for s,p in zip(SYMS,PRICES):
+   opening=dict(slot=DAY+'T09:30:00-05:00',captured_at=DAY+'T09:30:10-05:00',oi=dict(max_pain=p-.8,pin=p+.8),strikes=[p-10,p+10])
+   current=dict(slot=DAY+'T10:30:00-05:00',captured_at=DAY+'T10:30:10-05:00',activity=dict(max_pain=p-.4,pin=p+.4),flow=dict(focus=p,bias='positive',coverage=.92),strikes=[p-10,p+10])
+   rows.append(dict(symbol=s,expiry=expiry,day=DAY,opening=opening,latest=current,stale=False))
+  route.fulfill(json=dict(results=rows))
+ page.route('**/gex/pin-references?*',references)
+ page.goto(url+'/gex/market-overview');page.locator('#flow-tab').click()
+ page.wait_for_function("['SPY','QQQ','IWM'].every(s=>document.querySelector('#df-all-plot-'+s)?._fullLayout?.annotations?.length===8)")
+ for width,height in [(1440,1000),(390,844)]:
+  page.set_viewport_size(dict(width=width,height=height))
+  page.screenshot(path=str(out/f'gex-opening-activity-pins-{width}.png'),full_page=True)
+  assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+ page.set_viewport_size(dict(width=1440,height=1000))
+ note=page.locator('#df-all-pins-SPY').inner_text()
+ assert 'Opening OI MP' in note and 'Volume proxies' in note and 'Classified flow focus' in note,note
+ shapes=page.evaluate("document.querySelector('#df-all-plot-SPY').layout.shapes")
+ assert all(x['xref']=='x' and x['x0']>='09:32:00' for x in shapes[-4:]),shapes
+ page.uncheck('#df-show-activity-pins')
+ page.wait_for_function("document.querySelector('#df-all-plot-SPY')._fullLayout.annotations.length===6")
+ page.uncheck('#df-show-opening-pins')
+ page.wait_for_function("document.querySelector('#df-all-plot-SPY')._fullLayout.annotations.length===4")
+ page.check('#df-show-opening-pins');page.check('#df-show-activity-pins')
+ page.select_option('#df-symbol','SPY')
+ page.wait_for_function("document.querySelector('#df-chart')._fullLayout.annotations.length===8")
+ assert 'Volume proxies' in page.locator('#df-pin-status').inner_text()
+ assert not errors,errors
+ results.append(dict(name='opening OI and 30m activity levels; separate flow; no backdated chart lines; independent toggles; all/single; desktop/mobile',note=note))
+ page.close()
+
 def run(out):
  global PLOTLY
  out.mkdir(parents=True,exist_ok=True);PLOTLY=out/'plotly.min.js'
@@ -215,6 +251,7 @@ def run(out):
    page.uncheck('#df-show-gex');page.wait_for_function("document.querySelector('#df-chart')._fullLayout.annotations.length===0")
    assert not errors,errors
    fault_checks(browser,url,out,results)
+   pin_checks(browser,url,out,results)
    browser.close()
  finally:
   (out/'report.json').write_text(json.dumps(results,indent=2));server.shutdown()

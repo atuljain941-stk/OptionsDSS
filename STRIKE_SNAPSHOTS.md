@@ -76,3 +76,37 @@ compact status/history only. POST `{ "enabled": false }` persists the switch.
 
 This release collects observations for later research; it does not fit patterns,
 generate entry alerts, execute orders, or infer institutional ownership.
+
+## Opening OI references and evolving activity proxies
+
+Delta Flow has separate default-on checkboxes for **Opening OI max pain / pin**
+and **Activity proxies (30m)**, on both the all-ETF and individual charts.
+
+The fixed opening map prefers one exact saved OI snapshot at or before 09:30 ET
+for the same expiry, with source/as-of shown. A missing 09:30 collector capture
+does not prevent this. The pre-open pin uses that snapshot's saved underlying
+price and IV at its source timestamp; it is explicitly a pre-open model, not an
+observed 09:30 gamma calculation. Missing spot/IV leaves the pin unavailable
+while max pain can still be shown. If no prior OI exists, an actual saved 09:30
+research snapshot is used; later snapshots are never relabelled as 09:30.
+
+The evolving pair uses session cumulative contract volume in place of OI:
+a hypothetical payout minimum (**volume MP proxy**) and the largest absolute
+net gamma concentration (**volume pin proxy**), using the same +call/-put model
+convention. Volume is never added to OI. Values update from saved half-hour
+snapshots, and stale/missing data or moving strike-window coverage is labelled.
+All calculations apply only to the stored selected strike window. These are
+activity measures, not live OI, dealer positions, or guaranteed price magnets.
+
+Available already-collected flow is recorded separately as the strike with the
+largest absolute classified net dollar-delta, its total directional bias,
+coverage and activation time. No flow collector is automatically started. Gaps,
+corrections, stale events and less than 70% classified-volume coverage suppress
+the flow focus. This evidence does not rewrite the OI or volume-based levels.
+
+New snapshots persist the metrics and flow evidence for later research.
+Existing stored contract snapshots can be calculated without fetching data or
+reconstructing missing observations. The chart API is
+`GET /gex/pin-references?expiry=YYYY-MM-DD`. Lines begin only when their input
+observation was available, preventing a later activity proxy from appearing to
+have been known at the open.

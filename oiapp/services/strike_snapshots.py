@@ -317,6 +317,12 @@ def capture(path, symbol, slot, loader=load, clock=None):
         finished = clock()
         payload = make_payload(symbol, slot, started, finished, data,
                                json.loads(previous[0]) if previous else None)
+        from .pin_references import calculate, checkpoint_flow, overnight
+        payload['pin_metrics'] = calculate(payload)
+        payload['flow_focus'] = checkpoint_flow(path, symbol, payload)
+        prior_payload=json.loads(previous[0]) if previous else {}
+        saved_opening=prior_payload.get('opening_oi_reference') if prior_payload.get('expiry')==payload.get('expiry') else None
+        payload['opening_oi_reference'] = saved_opening or overnight(path,symbol,payload.get('expiry'),finished)
         body, status, error = json.dumps(payload, allow_nan=False), payload['quality'], None
     except Exception as exc:
         # Never persist provider error text which could contain credentials.
