@@ -1,5 +1,7 @@
 """Read-only card metrics. Reuse execution candles after alert processing."""
 from time import monotonic
+from copy import deepcopy
+import threading
 import pandas as pd
 from . import execution_futures as futures, etf_pullback as pullback, momentum_radar as radar
 from .delta_flow import ET, number
@@ -8,6 +10,8 @@ from .reversal_monitor import candles, fetch
 
 WIDTHS={"2m":2,"5m":5,"15m":15,"1h":60,"2h":120,"4h":240}
 _cache={}
+_metrics_lock=threading.RLock()
+_published={}
 
 
 def diff(close):
@@ -94,21 +98,44 @@ def readings(entry,frames,start,previous,now):
 def warm(inputs,day):
     # The pre-alert path must be guaranteed not to fetch display history.
     # If a 5m request could be admitted, defer build() until after delivery.
-    return all(monotonic()<_cache.get((day,s,meta.get("contract")),{}).get("retry",0)
-               and monotonic()<_cache.get((day,s,meta.get("contract")),{}).get("five_retry",0)
-               for s,(_,meta) in inputs.items())
+    if not _metrics_lock.acquire(blocking=False):
+        return False
+    try:
+        return all(monotonic()<_cache.get((day,s,meta.get("contract")),{}).get("retry",0)
+                   and monotonic()<_cache.get((day,s,meta.get("contract")),{}).get("five_retry",0)
+                   for s,(_,meta) in inputs.items())
+    finally:
+        _metrics_lock.release()
 
 
 def build(inputs,day,previous,now):
     """One bounded prior-history cache for the selected slots and contracts."""
+    global _published
+    with _metrics_lock:
+        result=_build(inputs,day,previous,now)
+        published={key:value for key,value in _published.items() if key[0]==day}
+        for symbol,values in result.items():
+            published[(day,symbol,inputs[symbol][1].get('contract'))]=deepcopy(values)
+        _published=published
+        return result
+
+
+def _build(inputs,day,previous,now):
     if not inputs:
         return {}
     cal=schedule_for(now.year-2,day)
     start=cal.loc[day].market_open.tz_convert(ET)
     cut=cal.loc[previous].market_close.tz_convert(ET)
     ids={s:(day,s,meta.get("contract")) for s,(_,meta) in inputs.items()}
-    for old in _cache.keys()-set(ids.values()):
-        del _cache[old]
+    # The overview and execution slots can request different symbols. Keep
+    # their same-day history shared instead of repeatedly evicting each other.
+    for old in list(_cache):
+        if old[0]!=day:
+            del _cache[old]
+    while len(_cache)>64:
+        victim=next((key for key in _cache if key not in ids.values()),None)
+        if victim is None:break
+        del _cache[victim]
     entries={s:_cache.setdefault(key,{}) for s,key in ids.items()}
     five_count=int((now-start)//pd.Timedelta(minutes=5))
     five_end=start+five_count*pd.Timedelta(minutes=5) if five_count else cut
@@ -117,7 +144,7 @@ def build(inputs,day,previous,now):
     if five_due:
         # Only the newly requested 5m display field needs native 5m history.
         # Existing five readings retain their execution inputs/cache. This is
-        # the same post-alert display pipeline, never a page-triggered worker.
+        # the shared display pipeline; no trade or alert evaluation runs here.
         five=fetch(five_due,'5m','30d')
         for s in five_due:
             entries[s]['five_retry']=monotonic()+30
@@ -187,4 +214,78 @@ def build(inputs,day,previous,now):
         except (KeyError,AttributeError,ValueError,IndexError,TypeError):
             continue
     return result
+
+
+def display_context(now):
+    """RTH completed-candle targets, including holidays and early closes."""
+    calendar=schedule_for(now.year-2,str(now.date()))
+    eligible=calendar.loc[calendar.market_open<=now]
+    if len(eligible)<2:
+        raise ValueError('Session calendar unavailable')
+    day=str(eligible.index[-1].date())
+    previous=str(eligible.index[-2].date())
+    row=eligible.iloc[-1]
+    at=min(pd.Timestamp(now),row.market_close).tz_convert(ET)
+    start=row.market_open.tz_convert(ET)
+    cut=eligible.iloc[-2].market_close.tz_convert(ET)
+    targets={}
+    for tf,width in WIDTHS.items():
+        span=pd.Timedelta(minutes=width)
+        count=int((at-start)//span)
+        targets[tf]=(start+count*span if count else cut).isoformat()
+    return day,previous,at,targets
+
+
+def cached_display(day,targets):
+    """Immutable published readings: HTTP reads cannot wait behind a fetch."""
+    published=_published
+    rows=[]
+    for symbol in ('SPY','QQQ','IWM'):
+        points=deepcopy(published.get((day,symbol,None),{}))
+        for tf,p in points.items():
+            p['stale']=p.get('bar')!=targets.get(tf)
+        rows.append(dict(symbol=symbol,rsidiff90=points))
+    return rows
+
+
+def refresh_display(day,previous,now,targets):
+    """Refresh display data only. Never evaluate trades or enable a job."""
+    with _metrics_lock:
+        if all(all(not row['rsidiff90'].get(tf,{}).get('stale',True) for tf in WIDTHS)
+               for row in cached_display(day,targets)):
+            return dict(rows=cached_display(day,targets))
+        names=('SPY','QQQ','IWM')
+        missing=[s for s in names if _cache.get((day,s,None),{}).get('2m') is None]
+        seeded={}
+        if missing:
+            # Reuse the existing minute-price cache for one warm-up. No minute
+            # history is written to the research snapshot database.
+            raw=radar.minute_batch(missing,now,'5d')
+            for symbol in missing:
+                try:seeded[symbol]=radar.engine.bars(raw[symbol],now)
+                except (KeyError,ValueError,TypeError,IndexError):pass
+        frames=radar.live(names,now)
+        frames.update(seeded)
+        inputs={symbol:(value,{}) for symbol,value in frames.items() if symbol in names}
+        if inputs:
+            build(inputs,day,previous,now)
+        return dict(rows=cached_display(day,targets))
+
+
+_display_cache=None
+_display_init=threading.Lock()
+
+
+def display(now):
+    """Page-driven cache refresh, independent of scheduler/monitor switches."""
+    global _display_cache
+    from .gex_overview_cache import OverviewCache
+    day,previous,at,targets=display_context(now)
+    with _display_init:
+        if _display_cache is None:
+            _display_cache=OverviewCache(ttl=1,retry=15,limit=4)
+    packet=_display_cache.read((day,),('shared',),lambda _:refresh_display(day,previous,at,targets))
+    return dict(rows=cached_display(day,targets),pending=packet['pending'],
+                errors=packet['errors'],session='regular',day=day,
+                retry_after=2,source='Shared Trading Command Center indicator cache')
 

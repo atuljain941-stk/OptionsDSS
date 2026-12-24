@@ -51,6 +51,7 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/gex-analysis/api/delta-flow':
    body=flow(query.get('symbol',['SPY'])[0]);body['status']=query.get('flow_mode',['today'])[0]+' collecting'
    if query.get('flow_mode')==['next']:body['expiry']=(datetime.fromisoformat(DAY)+timedelta(days=1)).date().isoformat()
+  elif path=='/gex/shared-indicators':body=dict(rows=MONITOR['rows'],pending=False)
   elif path=='/gex/pin-references':body=dict(results=[])
   elif path=='/gex/strike-snapshots':body=archive_data()
   elif path=='/static/strike_snapshots.js':kind='application/javascript';body=(ROOT/'oiapp/static/strike_snapshots.js').read_text()
@@ -227,6 +228,13 @@ def run(out):
    assert page.locator('#grid .overview-commentary[open]').count()==0
    assert page.locator('#grid .clock:visible').count()==0
    assert page.locator('#grid .overview-key-levels').count()==3
+   reads=[]
+   page.on('request',lambda request:reads.append(request.url) if '/gex/shared-indicators' in request.url else None)
+   page.evaluate("gexRefresh.setOverride('overview','15')")
+   page.wait_for_function("!gexRefresh.state().running.includes('overview')")
+   page.wait_for_timeout(16000)
+   assert len(reads)>=2,reads
+   page.select_option('#interval','0')
    page.locator('#grid .overview-commentary summary').first.click()
    assert page.locator('#grid .overview-commentary[open]').count()==1
    page.locator('#grid .overview-commentary summary').first.click()

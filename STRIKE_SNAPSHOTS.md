@@ -129,9 +129,11 @@ and put/call ratios use the same cumulative observations as the new chart.
 
 The default card shows six shared Trading Command Center RSIDiff90 readings
 (2m, 5m, 15m, 1h, 2h, 4h), followed immediately by signed
-`(Close - EMA13) / Wilder ATR14` for 15m, 1h, 2h and 4h. It reads the existing
-`/momentum-radar/etfs` response; viewing the overview never starts a scanner,
-indicator worker or Delta Flow collector. Missing shared readings remain dashes.
+`(Close - EMA13) / Wilder ATR14` for 15m, 1h, 2h and 4h. It uses the existing Trading Command Center calculation engine and cache.
+`/gex/shared-indicators` refreshes that shared display cache on demand in one
+bounded background task, independently of trading-monitor and scheduler
+switches. No trade evaluation, alerts, scanner job or Delta Flow collector is
+started. Missing or stale readings remain dashes.
 The shared post-alert display pipeline adds native 5m history only for the
 previously missing 5m field, cached by completed bucket; the other five RSI
 readings retain their original formulas and inputs. ATR distances reuse its
@@ -145,3 +147,24 @@ interpretation live in a native details panel, collapsed on first load.
 An intentionally opened panel remains open across ordinary chart refreshes.
 Live Delta Flow collectors stay opt-in; the separate half-hour research
 recorder remains on by default as requested.
+
+## On-screen refresh interval
+
+Both indicator rows refresh with Market Overview's selected **Auto refresh**
+interval (or its inherited Global refresh interval). **Lag between tabs** only
+staggers view requests. **Refresh live view** also refreshes the indicator rows.
+Trading Command Center need not be open or its execution monitor enabled.
+The app must be running, and automatic display refresh requires a non-Off
+interval. No recurring indicator schedule is installed by this page.
+
+Each page request reads published values immediately and admits at most one
+shared refresh task. Completed-candle targets prevent unnecessary price reads
+and recalculation within an unchanged candle. Initial warm-up can be polled
+briefly; recurring updates follow the screen interval. TCC and the overview
+serialize access to the same calculation cache, keep each other's same-day
+history, and reuse the same minute-price/historical inputs. No one-minute
+history is added to research storage. Out-of-session requests use the last
+regular session, including exchange holidays and early closes.
+
+Values change only when a new completed candle is available. A 15-second
+display refresh does not turn the 4h reading into a 15-second indicator.

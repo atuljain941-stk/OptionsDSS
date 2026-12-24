@@ -36,6 +36,8 @@ class Cards(unittest.TestCase):
             assert str(r.DB_PATH).startswith(tmp.name)
             c.execute("DELETE FROM etf_decisions")
         metrics._cache.clear()
+        metrics._published={}
+        metrics._display_cache=None
         for mock in [patch.object(metrics,'schedule_for',return_value=self.cal),
                      patch.object(metrics.pullback,'seeds'),patch.object(metrics.pullback,'prior_quarters',return_value=self.quarter),
                      patch('oiapp.services.market_data_access.history',return_value=self.stock),
@@ -98,6 +100,36 @@ class Cards(unittest.TestCase):
             entry['retry']=float('inf')
             entry['five_retry']=0
         self.assertFalse(metrics.warm(self.inputs,DAY))
+
+    def test_overview_refresh_works_with_monitor_and_global_scheduler_off(self):
+        r.job_registry.set_global_pause(True)
+        self.addCleanup(r.job_registry.set_global_pause,False)
+        frames={s:self.frames for s in ('SPY','QQQ','IWM')}
+        raw={s:self.frames[0] for s in frames}
+        day,previous,at,targets=metrics.display_context(NOW)
+        with patch.object(metrics.radar,'live',return_value=frames) as live,patch.object(metrics.radar,'minute_batch',return_value=raw),patch.object(metrics.radar.engine,'bars',return_value=self.frames):
+            result=metrics.refresh_display(day,previous,at,targets)
+            self.assertEqual([row['symbol'] for row in result['rows']],['SPY','QQQ','IWM'])
+            self.assertTrue(all(len(row['rsidiff90'])==6 for row in result['rows']))
+            self.assertTrue(all('price_atr' in row['rsidiff90']['15m'] for row in result['rows']))
+            live.assert_called_once()
+        with patch.object(metrics.radar,'live',side_effect=AssertionError('Fresh shared cache must not fetch')):
+            again=metrics.refresh_display(day,previous,at,targets)
+        self.assertEqual(result,again)
+
+    def test_one_view_does_not_evict_another_views_same_day_history(self):
+        self.build(NOW)
+        key=(DAY,'SPY',None)
+        before=metrics._cache[key]
+        metrics.build({'QQQ':(self.frames,{})},DAY,SESSION[1],NOW)
+        self.assertIs(metrics._cache[key],before)
+
+    def test_display_marks_an_old_reading_stale_at_the_next_close(self):
+        self.build(NOW)
+        _,_,_,targets=metrics.display_context(NOW.replace(minute=2))
+        row=next(row for row in metrics.cached_display(DAY,targets) if row['symbol']=='SPY')
+        self.assertTrue(row['rsidiff90']['2m']['stale'])
+        self.assertFalse(row['rsidiff90']['5m']['stale'])
 
     def test_storage(self):
         etf.configure(dict(enabled=True,telegram=False,symbols=['SPY','/ES']))
