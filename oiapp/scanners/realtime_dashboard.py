@@ -1439,7 +1439,7 @@ _SETUP_HTML = """
     <p class="sub">Tastytrade requires OAuth2 — no username/password. Stored in oiapp's own settings database, same as your Telegram bot credentials.</p>
 
     <ol class="steps">
-      <li>Create an OAuth app at <a href="https://my.tastytrade.com/app.html#/manage/api-access/oauth-applications" target="_blank">my.tastytrade.com → API Access → OAuth Applications</a>. Add <code>http://localhost:8000</code> as a callback URL. Save the <b>client secret</b>.</li>
+      <li>Create an OAuth app at <a href="https://my.tastytrade.com/app.html#/manage/api-access/oauth-applications" target="_blank">my.tastytrade.com → API Access → OAuth Applications</a>. Save the <b>client secret</b>. This personal-grant connection does not use a browser callback.</li>
       <li>Go to <b>OAuth Applications → Manage → Create Grant</b> to generate a <b>refresh token</b> (it never expires). Save that too.</li>
       <li>Paste both below — this is a one-time setup.</li>
     </ol>

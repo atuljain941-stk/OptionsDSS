@@ -2,9 +2,9 @@ name: Chromium Trading Center and GEX visual checks
 on:
   push:
     branches: [fix/tastytrade-summary-collection]
-    paths: ['templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
+    paths: ['templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
   pull_request:
-    paths: ['templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
+    paths: ['templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
 permissions:
   contents: read
 jobs:
@@ -18,6 +18,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install playwright flask
       - run: python tests/gex_routes_regression.py
+      - run: node --check oiapp/static/strike_snapshots.js
       - run: python -m playwright install --with-deps chromium
       - run: python tests/visual/check_trading_ui.py --out visual-results
       - run: python tests/visual/check_notifier_policy.py --out visual-results

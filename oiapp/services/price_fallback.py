@@ -65,6 +65,9 @@ def _native_ticker(symbol):
 
 
 def history(symbol, *, period='1y', interval='1d', start=None, end=None, prepost=False, refresh=False):
+    from .alert_source_policy import current
+    if current() and not current().get('refresh_before_run',True):
+        raise ValueError('Live price refresh disabled for this alert source')
     if not enabled():
         raise ValueError('Yahoo price fallback is disabled')
     symbol = str(symbol).strip().upper()
@@ -165,6 +168,10 @@ def candle_events(feed, symbol, interval, start, **kwargs):
         return events, 'tastytrade', None
     except Exception as exc:
         reason = error_note(exc)
+    from .price_refresh import remaining
+    left = remaining()
+    if left is not None and left<=0:
+        raise TimeoutError('Price refresh deadline reached before Yahoo fallback')
     frame = history(symbol, interval=interval, start=fallback_start,
                     prepost=kwargs.get('extended_hours', False), refresh=fallback_refresh)
     events = [SimpleNamespace(time=int(stamp.timestamp()*1000),

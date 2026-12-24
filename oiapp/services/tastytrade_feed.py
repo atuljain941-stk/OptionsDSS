@@ -537,6 +537,9 @@ class TastytradeFeed:
         almost immediately and the old ceiling made every slow-path fetch
         painfully slow to wait out).
         Returns a list of raw Candle events; caller converts to a DataFrame."""
+        from .alert_source_policy import current
+        if current() and not current().get('refresh_before_run',True):
+            raise ValueError('Live candle refresh disabled for this alert source; use stored history')
         session = self._ensure_session()
         return self._run_coro(
             self._fetch_candles_async(session, symbol, interval, start_time, extended_hours, idle_timeout),
@@ -1489,6 +1492,9 @@ class TastytradeFeed:
     # Market data
     # ---------------------------------------------------------------
     def get_snapshot(self, symbol: str, instrument_type=None) -> dict:
+        from .alert_source_policy import current
+        if current() and not current().get('refresh_before_run',True):
+            return dict(symbol=symbol,status='disabled',error='Live price refresh disabled for this alert source')
         try:
             session = self._ensure_session()
         except Exception as e:  # noqa: BLE001

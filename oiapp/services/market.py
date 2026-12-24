@@ -196,6 +196,21 @@ def get_spot_snapshot(symbol: str):
     from .price_fallback import spot as fallback_spot, error_note
     from .tastytrade_feed import feed
     symbol = sanitize_symbol(symbol)
+    from .alert_source_policy import current
+    if current() and not current().get('refresh_before_run',True):
+        try:
+            from ..scanners.scanner_builder import _history
+            frame = _history(symbol,'1d')
+            if frame is None or frame.empty:
+                return None
+            price = _finite_float(frame.Close.iloc[-1])
+            if price is None or price<=0:
+                return None
+            return dict(symbol=symbol,price=price,source='local_cache',price_field='stored_close',
+                        timestamp=str(frame.index[-1]),stale=True,freshness='stored',fallback=False,
+                        prev_close=None,change_pct=None)
+        except Exception:
+            return None
     try:
         snap=feed.get_snapshot(symbol)
     except Exception as exc:

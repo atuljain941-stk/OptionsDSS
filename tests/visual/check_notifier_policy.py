@@ -13,7 +13,8 @@ ROOT=Path(__file__).resolve().parents[2]
 APP=Flask(__name__,template_folder=str(ROOT/'templates'))
 SOURCE=dict(id=1,kind='scanner_query',label='EMA13_EMA50_1h_CO',enabled=1,
             interval_sec=3600,watchlist_id='1',benchmark='SPY',query_text='CrossAbove(ema13("1h"),ema50("1h"))',
-            run_session='regular',candle_session='regular',refresh_before_run=1)
+            run_session='regular',candle_session='regular',refresh_before_run=1,
+            last_error='Partial price refresh: 18/40 symbols ready; 22 skipped. No stale prices used.')
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -53,19 +54,25 @@ def run(out):
    response=page.goto(f'http://127.0.0.1:{server.server_port}/signal-notifier/');assert response.status==200
    page.locator('[data-action="edit"]').first.wait_for(state='attached')
    if not page.locator('[data-action="edit"]').first.is_visible():page.locator('#sn-sources-title > span').click()
+   assert 'Partial price refresh: 18/40' in page.locator('body').inner_text()
+   page.screenshot(path=str(out/'notifier-partial-price-refresh.png'),full_page=True)
    page.locator('[data-action="edit"]').first.click()
    page.select_option('#sn-f-run-session','extended');page.select_option('#sn-f-candle-session','extended')
    assert page.locator('#sn-f-refresh-prices').is_checked()
+   page.locator('#sn-f-refresh-prices').uncheck()
    page.screenshot(path=str(out/'notifier-source-policy-desktop.png'),full_page=True)
    page.locator('#sn-modal-save').click()
    page.wait_for_function("document.querySelector('#sn-modal-backdrop').style.display==='none'")
-   assert SOURCE['refresh_before_run'] is True and SOURCE['run_session']=='extended' and SOURCE['candle_session']=='extended',SOURCE
+   assert SOURCE['refresh_before_run'] is False and SOURCE['run_session']=='extended' and SOURCE['candle_session']=='extended',SOURCE
    page.reload();page.locator('[data-action="edit"]').first.wait_for(state='attached')
    if not page.locator('[data-action="edit"]').first.is_visible():page.locator('#sn-sources-title > span').click()
    page.locator('[data-action="edit"]').first.click()
    assert page.locator('#sn-f-run-session').input_value()=='extended'
    assert page.locator('#sn-f-candle-session').input_value()=='extended'
    assert page.locator('#sn-f-interval').input_value()=='60'
+   assert not page.locator('#sn-f-refresh-prices').is_checked()
+   for tab in page.locator('.sn-kind-tab').all():
+    tab.click();assert page.locator('#sn-f-refresh-prices').is_visible()
    page.set_viewport_size({'width':390,'height':844});page.screenshot(path=str(out/'notifier-source-policy-mobile.png'),full_page=True)
    assert not errors,errors
    (out/'notifier-report.json').write_text(json.dumps({'http':200,'saved_policy':{k:SOURCE[k] for k in ['refresh_before_run','run_session','candle_session']},'page_errors':errors},indent=2))
@@ -75,3 +82,4 @@ def run(out):
 
 if __name__=='__main__':
  parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,default=Path('visual-results'));args=parser.parse_args();run(args.out)
+

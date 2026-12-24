@@ -131,7 +131,10 @@ class PriceFallback(unittest.TestCase):
 
     def test_batch_failure_does_not_discard_other_symbols(self):
         frame=candles();frame.attrs['source']='yfinance'
-        with patch.object(adapter,'history',side_effect=[frame,ValueError('unavailable')]):
+        def fetch(symbol,**kwargs):
+            if symbol=='BAD':raise ValueError('unavailable')
+            return frame
+        with patch.object(adapter,'history',side_effect=fetch):
             result=adapter.download(['SPY','BAD'],group_by='ticker')
         self.assertIn('SPY',result.columns.get_level_values(0))
         self.assertEqual(result.attrs['providers'],{'SPY':'yfinance'})
@@ -185,6 +188,7 @@ class Diagnostics(unittest.TestCase):
         self.assertTrue(all(r['status']=='pass' for r in rows))
         self.assertEqual(client.post.call_args.args[0],'https://api.tastyworks.com/oauth/token')
         self.assertEqual(client.post.call_args.kwargs['json']['refresh_token'],'fixture-refresh')
+        self.assertNotIn('redirect_uri',client.post.call_args.kwargs['json'])
         self.assertEqual(client.get.call_args.kwargs['params'],{'equity':'SPY'})
         self.assertNotIn('fixture-access',json.dumps(rows));self.assertEqual(rows[-1]['timestamp'],'provider-time')
 

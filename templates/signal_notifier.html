@@ -391,8 +391,8 @@
         </div>
       </div>
       <div class="sn-field">
-        <label><input id="sn-f-refresh-prices" type="checkbox" checked> Refresh prices and indicators before each run</label>
-        <div class="sn-help">Fetch candles before evaluating the query. EMA signals use the latest completed candle; a forming candle does not confirm a cross.</div>
+        <label><input id="sn-f-refresh-prices" type="checkbox" checked> Fetch live prices and refresh query indicators before each run</label>
+        <div class="sn-help">Saved separately for every source. On: fetch fresh candles and compute the indicators the query needs. Off: use stored candles without a forced live refresh; missing data is skipped. EMA crosses use completed candles. Required indicator dependencies and selected scoring filters may add calculations.</div>
       </div>
       <div class="sn-row2">
         <div class="sn-field"><label>Run during</label>

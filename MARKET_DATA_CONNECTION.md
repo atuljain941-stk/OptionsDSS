@@ -20,7 +20,25 @@ matching production grant still returns `invalid_grant / Invalid JWT` on the dir
 test, contact Tastytrade API support with the error and test time, without sending
 credentials. Regenerating a client secret invalidates its previous grants.
 
+The personal-grant/refresh-token flow does not use a browser callback. A previous
+setup example used `http://localhost:8000`; changing its port to the app's `5050`
+does not repair `invalid_grant`. A future authorization-code integration would
+need a real callback handler and an exactly matching registered redirect URI.
+
 ## Automatic Yahoo price fallback
+
+Each Signal Notifier source has its own saved **Fetch live prices and refresh
+query indicators before each run** switch. On requests fresh candles before
+query evaluation. Off uses stored candles, suppresses provider price/candle
+fetches and does not queue automatic backfills; unavailable history is skipped.
+The source's regular/extended candle setting and run window remain independent.
+
+Scanner query indicators are calculated on demand using the existing formulas.
+An EMA13/EMA50 query does not eagerly calculate RSI, MACD or other EMA periods.
+RSIDiff90 calculates RSI14 and its EMA90 dependency and retains its maturity
+requirement. Partial query snapshots never enter the shared full-snapshot caches.
+Conviction is computed only when its source threshold requests it; explicitly
+selected trade/scoring filters and result expressions can require extra data.
 
 The page's switch is saved as `yahoo_price_fallback` in the existing settings table.
 It defaults on for this requested fallback. It does not enable any scheduler or
@@ -46,6 +64,14 @@ network timeouts. Invalid OAuth grants have a 60-second retry cooldown across th
 shared feed; saving new credentials clears it immediately. Signal Notifier's
 refresh-before-run policy bypasses positive adapter/fallback history caches while
 retaining short failure backoff. Scanner outputs include `price_providers`.
+
+Scanner refreshes prioritize SPY and custom benchmarks before the watchlist.
+One shared two-worker pool services downloads across overlapping requests. The
+scan's deadline is inherited by the adapter and worker contexts: completed
+symbols are retained, expired work is not queued, and outstanding provider calls
+keep their worker slots until they finish. A blocked symbol cannot force an
+executor shutdown wait on the request thread. Partial coverage is shown on the
+notifier source row; unavailable symbols never fall back to stale price records.
 
 ## Validation
 
