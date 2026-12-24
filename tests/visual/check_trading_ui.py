@@ -27,6 +27,9 @@ def gamma(symbol):
 def flow(symbol):
  p=PRICES[SYMS.index(symbol)]
  return dict(symbol=symbol,expiry=DAY,status='collecting',seen=100,classified=97,rows=[dict(time=DAY+f'T{9+(30+2*i)//60:02d}:{(30+2*i)%60:02d}:00-05:00',price=p+math.sin(i/5),ema13=p+.3*math.sin(i/7),ema50=p,call=-i*1e6,put=-i*.7e6) for i in range(60)],assessment=dict(status='No qualified reversal',levels=[]),momentum=[],opportunity={})
+ARCHIVE_ENABLED=True
+def archive_data():
+ return dict(enabled=ARCHIVE_ENABLED,day=DAY,rows=[dict(symbol=s,slot=DAY+'T10:00:00-05:00',captured_at=DAY+'T10:00:08-05:00',expiry=DAY,atm=p,contracts=42,status='OBSERVED',underlying=dict(price=p,change_pct_since_previous=.15,session_vwap=p-.2,vwap_method='provider_30m_vwap_volume_weighted',coverage='COMPLETE')) for s,p in zip(SYMS,PRICES)])
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def do_GET(self):
@@ -46,12 +49,16 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/gex-analysis/api/delta-flow':
    body=flow(query.get('symbol',['SPY'])[0]);body['status']=query.get('flow_mode',['today'])[0]+' collecting'
    if query.get('flow_mode')==['next']:body['expiry']=(datetime.fromisoformat(DAY)+timedelta(days=1)).date().isoformat()
+  elif path=='/gex/strike-snapshots':body=archive_data()
+  elif path=='/static/strike_snapshots.js':kind='application/javascript';body=(ROOT/'oiapp/static/strike_snapshots.js').read_text()
   elif path=='/plotly.js':kind='application/javascript';body=PLOTLY.read_text()
   else:status=404;body=dict(error='No fixture for '+path)
   if not isinstance(body,str):body=json.dumps(body)
   self.send_response(status);self.send_header('Content-Type',kind+'; charset=utf-8');self.end_headers();self.wfile.write(body.encode())
  def do_POST(self):
-  self.rfile.read(int(self.headers.get('Content-Length',0)))
+  global ARCHIVE_ENABLED
+  body=self.rfile.read(int(self.headers.get('Content-Length',0)))
+  if urlparse(self.path).path=='/gex/strike-snapshots':ARCHIVE_ENABLED=json.loads(body)['enabled']
   self.do_GET()
 
 def fault_checks(browser,url,out,results):
@@ -174,6 +181,25 @@ def run(out):
    page.set_viewport_size(dict(width=1920,height=1080));response=page.goto(url+'/gex/market-overview');assert response.status==200
    page.wait_for_function("document.querySelectorAll('#grid .card').length===3");page.screenshot(path=str(out/'gex-overview-flask.png'),full_page=True)
    results.append(dict(name='production Flask HTML route',status=response.status,cards=page.locator('#grid .card').count()))
+   page.locator('#strike-archive').evaluate('(el)=>el.open=true')
+   page.wait_for_function("document.querySelector('#strike-archive-status').textContent.includes('Recorder ON')")
+   assert page.locator('#strike-archive-enabled').is_checked()
+   assert page.locator('#strike-archive-history tr').count()==4
+   page.uncheck('#strike-archive-enabled')
+   page.wait_for_function("document.querySelector('#strike-archive-status').textContent.includes('Recorder OFF')")
+   page.reload()
+   page.wait_for_function("document.querySelector('#strike-archive-status').textContent.includes('Recorder OFF')")
+   assert not page.locator('#strike-archive-enabled').is_checked()
+   page.locator('#strike-archive').evaluate('(el)=>el.open=true')
+   page.check('#strike-archive-enabled')
+   page.wait_for_function("document.querySelector('#strike-archive-status').textContent.includes('Recorder ON')")
+   for width,height in [(1366,768),(390,844)]:
+    page.set_viewport_size(dict(width=width,height=height))
+    page.screenshot(path=str(out/f'strike-snapshots-{width}.png'),full_page=True)
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
+   results.append(dict(name='strike snapshots default on; toggle saved/reloaded; prices and VWAP; desktop/mobile'))
+   page.locator('#strike-archive').evaluate('(el)=>el.open=false')
+   page.set_viewport_size(dict(width=1920,height=1080))
    page.locator('#flow-tab').click()
    page.wait_for_function("document.querySelector('#df-all-plot-SPY')?._fullLayout?.annotations?.length===4")
    for width,height in [(1920,1080),(1366,768),(390,844)]:

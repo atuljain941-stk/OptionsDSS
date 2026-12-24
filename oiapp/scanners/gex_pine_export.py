@@ -77,7 +77,8 @@ def gex_live_dashboard():
 
 
 # ── GEX Market Overview (on-demand only) ─────────────────────────────────
-# No scheduler, timer, worker, or write is associated with this page.
+# Page refresh is read-only. The separately controlled research recorder is
+# installed by app_factory and does not depend on page refresh or flow start.
 
 _MARKET_OVERVIEW_SYMBOLS = ("SPY", "QQQ", "IWM")
 
@@ -546,6 +547,27 @@ def gex_market_overview():
     return response, 202 if result["pending"] else 200
 
 
+@gex_pine_bp.route('/strike-snapshots', methods=['GET', 'POST'])
+def strike_snapshots_api():
+    from ..config import DB_PATH
+    from ..services import strike_snapshots as archive
+    try:
+        if request.method == 'POST':
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict) or type(body.get('enabled')) is not bool:
+                return jsonify(error='enabled must be true or false'), 400
+            archive.set_enabled(DB_PATH, body['enabled'])
+        result = archive.read(DB_PATH, day=request.args.get('day'),
+                              symbol=request.args.get('symbol'),
+                              details=request.args.get('download') == '1')
+    except ValueError:
+        return jsonify(error='Choose a valid date and SPY, QQQ or IWM'), 400
+    headers = {'Cache-Control': 'no-store'}
+    if request.args.get('download') == '1':
+        headers['Content-Disposition'] = 'attachment; filename="strike-snapshots-'+result['day']+'.json"'
+    return jsonify(result), 200, headers
+
+
 @gex_pine_bp.route("/market-overview.js")
 def gex_market_overview_script():
     """Same-origin renderer; avoids inline-script CSP restrictions."""
@@ -684,9 +706,10 @@ body{background:#0b1120;color:#e5e7eb;font:14px system-ui;margin:24px}.top{displ
 @media(max-width:900px){#df-all{grid-template-columns:minmax(0,1fr)!important}}
 </style>
 <style>.hidden{display:none!important}.toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap}.field{display:flex;flex-direction:column;gap:4px}.note{color:#9ca3af;font-size:12px}select,input{background:#111827;color:#e5e7eb;border:1px solid #334155;padding:7px;border-radius:5px}</style>
+<details class="card" style="margin-bottom:12px" id="strike-archive"><summary><b>30-minute strike snapshots</b> · SPY / QQQ / IWM · ATM ±10</summary><p class="note">Both calls and puts · nearest listed expiry · regular session open, every 30 minutes and close. Price, change %, completed 30m OHLCV and session VWAP; no 1m history. VWAP uses provider bar VWAP where available, otherwise a labeled 30m HLC3 approximation. Runs with the app, independently of page refresh and flow collectors. Missing slots are not backfilled. OI is a provider observation; its clearing date is unverified.</p><div class="toolbar"><label><input type="checkbox" id="strike-archive-enabled" disabled> Record snapshots (on by default)</label><label class="field">History date<input id="strike-archive-day" type="date"></label><button id="strike-archive-refresh">Refresh history</button><a id="strike-archive-export" href="/gex/strike-snapshots?download=1">Export day JSON</a></div><p id="strike-archive-status" class="note" aria-live="polite">Loading recorder status…</p><div id="strike-archive-history" class="note" style="overflow-x:auto;max-width:100%"></div></details>
 <div class=toolbar style="margin-bottom:10px"><label class=field>Global refresh<select id=global-refresh><option value=15>15 sec</option><option value=30>30 sec</option><option value=60 selected>1 min</option><option value=120>2 min</option><option value=300>5 min</option></select></label><label class=field>Lag between tabs<select id=global-lag><option value=0>0 sec</option><option value=2>2 sec</option><option value=5 selected>5 sec</option><option value=10>10 sec</option><option value=15>15 sec</option></select></label><button id=global-start>Start all refresh</button><button id=global-stop>Stop all refresh</button><button id=global-collect-start>Start both flow collectors</button><button id=global-collect-stop>Stop selected flow collectors</button><span id=global-collect-status class=note></span></div><p id=global-refresh-status class=note aria-live=polite></p><div class=controls><button id=gex-tab class=active>Market Overview</button><button id=flow-tab>Delta Flow · 0DTE</button><button id=next-flow-tab>Forward Positioning Intelligence</button></div><div id=gex-panel><div class=top><h2>GEX Market Overview</h2><button id=refresh>Refresh live view</button><a id=apiDebug target=_blank href="/gex/market-overview?format=json" class=muted>Open API debug</a><label class=muted>Auto refresh <select id=interval><option value=inherit selected>Use global</option><option value=0>Off</option><option value=15>15 sec</option><option value=30>30 sec</option><option value=60>1 minute</option><option value=300>5 minutes</option><option value=900>15 minutes</option></select></label><div class=controls><button data-mode=net class=active>Net gamma</button><button data-mode=absolute>Absolute gamma</button><button data-mode=split>Put / call gamma</button></div><span class=muted id=status>Live 0DTE GEX + tomorrow-expiry flow</span></div><p id=diagnostic class=muted>Diagnostics v20260930.4: page loaded; waiting for browser script.</p><div id=grid class=grid><p class=muted>Loading GEX cards…</p></div>
 </div><section id="flow-panel" class="card hidden"><h2 id="df-title">Delta Flow &amp; Estimated Hedging Pressure</h2><div class="toolbar"><label class="field">Symbol<select id="df-symbol"><option value="ALL">All Symbols</option><option>SPY</option><option>QQQ</option><option>IWM</option></select></label><label class="field">Interval<select id="df-interval"><option>1</option><option selected>2</option><option>5</option><option>15</option><option>30</option></select></label><label class="field">Strikes per side<input id="df-width" type="number" min="1" max="20" value="10"></label><label class="field">Refresh every<select id="df-refresh"><option value="inherit" selected>Use global</option><option value="0">Off</option><option value="2">2 sec</option><option value="5">5 sec</option><option value="10">10 sec</option><option value="15">15 sec</option><option value="30">30 sec</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label><label id="df-window-field" class="field hidden">Afternoon window<select id="df-window"><option value="570" selected>Full session</option><option value="840">2 PM</option><option value="870">2:30 PM</option><option value="900">3 PM</option><option value="930">3:30 PM</option></select></label><label id="df-expiry-field" class="field hidden">Forward expiry<select id="df-expiry"><option value="next">Next session</option><option value="1">1 calendar DTE</option><option value="2">2 calendar DTE</option><option value="3">3 calendar DTE</option><option value="4">4 calendar DTE</option><option value="5">5 calendar DTE</option><option value="7">7 calendar DTE</option><option value="14">14 calendar DTE</option><option value="weekly">Upcoming weekly</option><option value="next_weekly">Following weekly</option><option value="custom">Custom date</option></select><input id="df-custom" type="date" class="hidden"></label><button id="df-oi" class="hidden">Compare saved OI</button><button id="df-start">Start collectors</button><button id="df-stop">Stop collectors</button><button id="df-manual">Refresh now</button></div><p class="note" id="df-status">Collection disabled until explicitly started.</p><div id="df-analytics" class="note"></div><div id="df-opportunity" class="note"></div><details><summary>Opportunity history / outcomes</summary><button id="df-history-load">Load latest 200 observations</button><button id="df-forward-history">Forward positioning outcomes</button><div id="df-history"></div></details><label class="note"><input type="checkbox" id="df-show-assessment" checked> Interpretation</label> <label class="note"><input type="checkbox" id="df-show-levels" checked> Entry / invalidation / targets</label> <label class="note"><input type="checkbox" id="df-show-gex" checked> Top 2 call / put GEX</label><div id="df-assessment" class="note"></div><div id="df-chart" style="height:520px"></div><div id="df-all" class="hidden" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;width:100%;min-width:0"></div><div id="df-gamma" class="hidden" style="height:350px"></div><div id="df-positioning" class="note"></div><div id="df-strikes"></div><details><summary>Feed validation diagnostics</summary><pre id="df-diagnostics"></pre></details><p class="note">GEX uses ATM ±10 listed strikes (up to 21); strength is within that window. Partial ATM flow coverage from activation; not actual dealer inventory. EMAs require 500 native completed candles. Corrections are not reconciled; prototype only.</p></section>
-<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script><script src="/gex/market-overview.js?v=20261223.2"></script><script src="/gex/delta-flow.js?v=20261223.2"></script>"""
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script><script src="/gex/market-overview.js?v=20261223.2"></script><script src="/gex/delta-flow.js?v=20261223.2"></script><script src="/static/strike_snapshots.js?v=20261224.1"></script>"""
 
 
 

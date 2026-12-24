@@ -733,6 +733,10 @@ def create_app():
         from .services.task_executor import pool_health
         return jsonify(active=active,slow_requests=slow,pools=pool_health())
 
+    from .services.strike_snapshots import install as install_strike_snapshots
+    from .config import DB_PATH as strike_snapshot_db_path
+    install_strike_snapshots(strike_snapshot_db_path)
+
     from .scanners.mrt_monitor import bp as mrt_live_bp
     from .services.mrt_monitor import install as install_mrt_live
     install_mrt_live()  # additive tables; opt-in through saved master switch
