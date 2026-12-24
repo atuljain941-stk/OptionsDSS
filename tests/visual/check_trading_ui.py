@@ -20,10 +20,12 @@ sys.path.insert(0,str(ROOT/'tests'))
 from gex_route_fixture import create_route_app
 GEX_APP=create_route_app()
 DATA=dict(date=DAY,member_count=223,watchlists=[dict(id=1,name='Options Watchlist')],watchlist=1,default_watchlist=1,markets=[dict(symbol=s,close=PRICES[i] if i<3 else 25,d1=1.15,d5=3.13,as_of=DAY) for i,s in enumerate(SYMS+['^VIX','^TNX','DX-Y.NYB','CL=F'])],sectors=[dict(symbol=s,name=s+' sector',quadrant=i%4+1,quad_label=['BULLISH','RECOVERING','EXTENDED','BEARISH'][i%4],d5=2,rsi_diff=10,as_of=DAY,leaders=[dict(symbol=x,relative5=2) for x in ['AAA','BBB','CCC']]) for i,s in enumerate(SECTORS)],plan=None,errors={},past_earnings=[],upcoming_earnings=[],focus=[],previous_earnings=[],previous_session=DAY)
-MONITOR=dict(now=datetime.now().timestamp(),symbols=SYMS,enabled=False,selected=False,telegram=False,mode='classic',alerts=[],rows=[dict(symbol=s,state='Watch',price=p,reason='Near OR low · wait for reaction',anchor=p-.16,support=p-.16,resistance=p+.5,daily=1,weekly=-1,hour=1,quarter=-1,rsidiff90={tf:dict(value=-2.72) for tf in ['2m','15m','1h','2h','4h']}) for s,p in zip(SYMS,PRICES)])
+MONITOR=dict(now=datetime.now().timestamp(),symbols=SYMS,enabled=False,selected=False,telegram=False,mode='classic',alerts=[],rows=[dict(symbol=s,state='Watch',price=p,reason='Near OR low · wait for reaction',anchor=p-.16,support=p-.16,resistance=p+.5,daily=1,weekly=-1,hour=1,quarter=-1,rsidiff90={tf:dict(value=-2.72,price_atr=-.65,bar=DAY+'T10:00:00-05:00') for tf in ['2m','5m','15m','1h','2h','4h']}) for s,p in zip(SYMS,PRICES)])
 def gamma(symbol):
  p=PRICES[SYMS.index(symbol)]
- return dict(symbol=symbol,expiry=DAY,gex_quality='OK',top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
+ volumes=[dict(strike=p+i,call=1000+300*i*i,put=700+200*(i-2)**2) for i in range(-10,11)]
+ gamma_rows=[dict(strike=p+i,call=(12-abs(i))*1e6,put=(11-abs(i+1))*1e6) for i in range(-10,11)]
+ return dict(symbol=symbol,expiry=DAY,dte=0,chain_source='Synthetic layout fixture',regime='Synthetic fixture',location='Selected strike window',trade_read='Synthetic data for layout verification',gex_quality='OK',spot=p,pin=p,max_pain=p-.5,gamma_flip=p+.25,oi_walls=dict(calls=[dict(strike=p+i,oi=21000-i*1000) for i in (1,2)],puts=[dict(strike=p-i,oi=23000-i*1000) for i in (1,2)]),volume_quality='COMPLETE',volume_observed_contracts=42,volume_expected_contracts=42,volume_by_strike=volumes,gamma_by_strike=gamma_rows,gamma_totals=dict(call=sum(r['call'] for r in gamma_rows),put=sum(r['put'] for r in gamma_rows)),live_volume=dict(quality='COMPLETE',call_volume=sum(r['call'] for r in volumes),put_volume=sum(r['put'] for r in volumes)),top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
 def flow(symbol):
  p=PRICES[SYMS.index(symbol)]
  return dict(symbol=symbol,expiry=DAY,status='collecting',seen=100,classified=97,rows=[dict(time=DAY+f'T{9+(30+2*i)//60:02d}:{(30+2*i)%60:02d}:00-05:00',price=p+math.sin(i/5),ema13=p+.3*math.sin(i/7),ema50=p,call=-i*1e6,put=-i*.7e6) for i in range(60)],assessment=dict(status='No qualified reversal',levels=[]),momentum=[],opportunity={})
@@ -49,6 +51,8 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/gex-analysis/api/delta-flow':
    body=flow(query.get('symbol',['SPY'])[0]);body['status']=query.get('flow_mode',['today'])[0]+' collecting'
    if query.get('flow_mode')==['next']:body['expiry']=(datetime.fromisoformat(DAY)+timedelta(days=1)).date().isoformat()
+  elif path=='/gex/shared-indicators':body=dict(rows=MONITOR['rows'],pending=False)
+  elif path=='/gex/pin-references':body=dict(results=[])
   elif path=='/gex/strike-snapshots':body=archive_data()
   elif path=='/static/strike_snapshots.js':kind='application/javascript';body=(ROOT/'oiapp/static/strike_snapshots.js').read_text()
   elif path=='/plotly.js':kind='application/javascript';body=PLOTLY.read_text()
@@ -151,6 +155,41 @@ def fault_checks(browser,url,out,results):
  results.append(dict(name='expired QQQ/IWM recover despite fresh bundle timestamp; removed traces stay absent after refresh',requests=len(requests),traces=names))
  page.close()
 
+def pin_checks(browser,url,out,results):
+ page=browser.new_page(viewport=dict(width=1440,height=1000));errors=[]
+ page.on('pageerror',lambda e:errors.append(str(e)))
+ def references(route):
+  expiry=parse_qs(urlparse(route.request.url).query)['expiry'][0]
+  rows=[]
+  for s,p in zip(SYMS,PRICES):
+   opening=dict(slot=DAY+'T09:30:00-05:00',captured_at=DAY+'T09:30:10-05:00',oi=dict(max_pain=p-.8,pin=p+.8),strikes=[p-10,p+10])
+   current=dict(slot=DAY+'T10:30:00-05:00',captured_at=DAY+'T10:30:10-05:00',activity=dict(max_pain=p-.4,pin=p+.4),flow=dict(focus=p,bias='positive',coverage=.92),strikes=[p-10,p+10])
+   rows.append(dict(symbol=s,expiry=expiry,day=DAY,opening=opening,latest=current,stale=False))
+  route.fulfill(json=dict(results=rows))
+ page.route('**/gex/pin-references?*',references)
+ page.goto(url+'/gex/market-overview');page.locator('#flow-tab').click()
+ page.wait_for_function("['SPY','QQQ','IWM'].every(s=>document.querySelector('#df-all-plot-'+s)?._fullLayout?.annotations?.length===8)")
+ for width,height in [(1440,1000),(390,844)]:
+  page.set_viewport_size(dict(width=width,height=height));page.wait_for_timeout(500)
+  page.screenshot(path=str(out/f'gex-opening-activity-pins-{width}.png'),full_page=True)
+  assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+ page.set_viewport_size(dict(width=1440,height=1000))
+ note=page.locator('#df-all-pins-SPY').inner_text()
+ assert 'Opening OI MP' in note and 'Volume proxies' in note and 'Classified flow focus' in note,note
+ shapes=page.evaluate("document.querySelector('#df-all-plot-SPY').layout.shapes")
+ assert all(x['xref']=='x' and x['x0']>='09:32:00' for x in shapes[-4:]),shapes
+ page.uncheck('#df-show-activity-pins')
+ page.wait_for_function("document.querySelector('#df-all-plot-SPY')._fullLayout.annotations.length===6")
+ page.uncheck('#df-show-opening-pins')
+ page.wait_for_function("document.querySelector('#df-all-plot-SPY')._fullLayout.annotations.length===4")
+ page.check('#df-show-opening-pins');page.check('#df-show-activity-pins')
+ page.select_option('#df-symbol','SPY')
+ page.wait_for_function("document.querySelector('#df-chart')?._fullLayout?.annotations?.length===8")
+ assert 'Volume proxies' in page.locator('#df-pin-status').inner_text()
+ assert not errors,errors
+ results.append(dict(name='opening OI and 30m activity levels; separate flow; no backdated chart lines; independent toggles; all/single; desktop/mobile',note=note))
+ page.close()
+
 def run(out):
  global PLOTLY
  out.mkdir(parents=True,exist_ok=True);PLOTLY=out/'plotly.min.js'
@@ -181,6 +220,38 @@ def run(out):
    page.set_viewport_size(dict(width=1920,height=1080));response=page.goto(url+'/gex/market-overview');assert response.status==200
    page.wait_for_function("document.querySelectorAll('#grid .card').length===3");page.screenshot(path=str(out/'gex-overview-flask.png'),full_page=True)
    results.append(dict(name='production Flask HTML route',status=response.status,cards=page.locator('#grid .card').count()))
+   assert page.locator('#grid .strike-volume svg').count()==3
+   assert page.locator('#grid .gamma').count()==3
+   page.wait_for_function("document.querySelectorAll('#grid .overview-rsi').length===3 && [...document.querySelectorAll('#grid .overview-rsi')].every(el=>el.textContent.includes('-2.72'))")
+   assert page.locator('#grid .overview-rsi b').count()==30
+   assert page.locator('#grid .overview-atr').count()==3
+   assert page.locator('#grid .overview-commentary[open]').count()==0
+   assert page.locator('#grid .clock:visible').count()==0
+   assert page.locator('#grid .overview-key-levels').count()==3
+   reads=[]
+   page.on('request',lambda request:reads.append(request.url) if '/gex/shared-indicators' in request.url else None)
+   page.evaluate("gexRefresh.setOverride('overview','15')")
+   page.wait_for_function("!gexRefresh.state().running.includes('overview')")
+   # The configured cross-tab lag can delay the first refresh. Observe two
+   # real requests instead of assuming the override starts synchronously.
+   page.wait_for_event('request',predicate=lambda request:'/gex/shared-indicators' in request.url and len(reads)>=2,timeout=35000)
+   assert len(reads)>=2,reads
+   page.select_option('#interval','0')
+   page.locator('#grid .overview-commentary summary').first.click()
+   assert page.locator('#grid .overview-commentary[open]').count()==1
+   page.locator('#grid .overview-commentary summary').first.click()
+   volumes=page.locator('#grid .strike-volume').evaluate_all('(els)=>els.map(el=>el.innerHTML)')
+   page.locator('[data-mode="split"]').click()
+   assert volumes==page.locator('#grid .strike-volume').evaluate_all('(els)=>els.map(el=>el.innerHTML)')
+   page.locator('[data-mode="net"]').click()
+   for width,height in [(1440,1000),(390,844)]:
+    page.set_viewport_size(dict(width=width,height=height));page.wait_for_timeout(500)
+    assert page.locator('#grid .volume-call').count()==63
+    assert page.locator('#grid .volume-put').count()==63
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.screenshot(path=str(out/f'overview-strike-volume-{width}.png'),full_page=True)
+   results.append(dict(name='compact ETF overview; shared six TCC RSI values and four ATR distances; top-two OI walls; collapsed commentary; gamma/volume; desktop/mobile'))
+   page.set_viewport_size(dict(width=1920,height=1080))
    page.locator('#strike-archive').evaluate('(el)=>el.open=true')
    page.wait_for_function("document.querySelector('#strike-archive-status').textContent.includes('Recorder ON')")
    assert page.locator('#strike-archive-enabled').is_checked()
@@ -215,6 +286,7 @@ def run(out):
    page.uncheck('#df-show-gex');page.wait_for_function("document.querySelector('#df-chart')._fullLayout.annotations.length===0")
    assert not errors,errors
    fault_checks(browser,url,out,results)
+   pin_checks(browser,url,out,results)
    browser.close()
  finally:
   (out/'report.json').write_text(json.dumps(results,indent=2));server.shutdown()

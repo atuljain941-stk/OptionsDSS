@@ -438,6 +438,7 @@ def _market_overview_row(symbol, target_expiry=None):
     if gex_input_signature.get("gex_quality") != "OK" or gex.get("model_quality") != "OK":
         score, confidence, regime = 0, min(confidence, 30), "UNQUALIFIED GEX SNAPSHOT"
     top_puts, top_calls = wall_strength.get("top_put_walls") or [], wall_strength.get("top_call_walls") or []
+    oi_walls = _score_gex_walls(rows, spot, gex_info=gex, side=2)
     put_wall = _number(wall_strength.get("support"))
     call_wall = _number(wall_strength.get("resistance"))
 
@@ -448,9 +449,13 @@ def _market_overview_row(symbol, target_expiry=None):
     gamma_by_strike.sort(key=lambda item: item["strike"])
     gamma_totals = {"call": round(sum(item["call"] for item in gamma_by_strike), 2), "put": round(sum(item["put"] for item in gamma_by_strike), 2)}
 
-    live = {"available": bool(live_rows), "call_volume": sum(int(row.get("volume") or 0) for row in rows if row["type"] == "call"), "put_volume": sum(int(row.get("volume") or 0) for row in rows if row["type"] == "put")}
+    from ..services.strike_volume import by_strike
+    volume = by_strike(canonical_input.get('volume_rows') or [])
+    live = {"available": volume['observed_contracts']>0,
+            "call_volume": volume['totals']['call'], "put_volume": volume['totals']['put'],
+            "quality": volume['quality']}
     saved = _saved_volume_snapshot(symbol, expiry)
-    live_pcv = round(live["put_volume"] / max(live["call_volume"], 1), 3) if live["available"] else None
+    live_pcv = round(volume['put_call_ratio'],3) if volume['put_call_ratio'] is not None else None
     tomorrow_expiry = _first_expiry_on_or_after(live_expiries, today + timedelta(days=1))
     tomorrow_flow = _volume_flow_summary(symbol, tomorrow_expiry, spot, now_et) if tomorrow_expiry else {"available": False, "error": "No tomorrow expiry is listed."}
     return {
@@ -474,8 +479,12 @@ def _market_overview_row(symbol, target_expiry=None):
         "net_gex_share_pct": _number(gex.get("net_gex_share_pct"), 0),
         "gamma_flip": _number(gex.get("gamma_flip")),
         "pin": _number(gex.get("pin_strike")), "max_pain": _number(gex.get("max_pain")), "put_wall": put_wall, "call_wall": call_wall,
+        "oi_walls": {"calls": oi_walls.get('top_call_walls',[])[:2], "puts": oi_walls.get('top_put_walls',[])[:2], "method": oi_walls.get('method')},
         "location": _overview_location(spot, _number(gex.get("gamma_flip")), put_wall, call_wall),
         "gamma_by_strike": gamma_by_strike, "gamma_totals": gamma_totals,
+        "volume_by_strike": volume['rows'], "volume_quality": volume['quality'],
+        "volume_observed_contracts": volume['observed_contracts'], "volume_expected_contracts": volume['expected_contracts'],
+        "volume_asof": canonical_input.get('fetched_at'), "volume_basis": volume['basis'],
         "top_gex_levels": top_gex_levels, "gex_strength_basis": "Percent of same-side gross GEX in the computed strike window; not a hold probability",
         "live_volume": live, "saved_volume": saved, "live_pcv": live_pcv,
         "tomorrow_flow": tomorrow_flow,
@@ -545,6 +554,29 @@ def gex_market_overview():
     response = jsonify(result)
     response.headers["Cache-Control"] = "no-store"
     return response, 202 if result["pending"] else 200
+
+
+@gex_pine_bp.route('/shared-indicators')
+def overview_shared_indicators():
+    from ..services import execution_rsi
+    from ..services.market_clock import market_now
+    try:
+        data=execution_rsi.display(market_now())
+        return jsonify(data),200,{'Cache-Control':'no-store'}
+    except (ValueError,RuntimeError):
+        return jsonify(rows=[],pending=False,error='Shared indicators unavailable'),200,{'Cache-Control':'no-store'}
+
+
+@gex_pine_bp.route('/pin-references')
+def pin_references_api():
+    from ..config import DB_PATH
+    from ..services.pin_references import read
+    expiry=request.args.get('expiry') or str(market_today())
+    try:
+        datetime.strptime(expiry,'%Y-%m-%d')
+    except ValueError:
+        return jsonify(error='Invalid expiry'),400
+    return jsonify(results=[read(DB_PATH,symbol,expiry) for symbol in _MARKET_OVERVIEW_SYMBOLS]),200,{'Cache-Control':'no-store'}
 
 
 @gex_pine_bp.route('/strike-snapshots', methods=['GET', 'POST'])
@@ -665,12 +697,58 @@ function gammaSpotPct(data,spot){
   return center(data.length-1);
 }
 function gammaChart(x){var data=x.gamma_by_strike||[];if(!data.length)return '<p class=muted>No gamma data for this expiry.</p>';var firstStrike=data[0].strike,lastStrike=data[data.length-1].strike,spotPct=gammaSpotPct(data,x.spot);var values=[];data.forEach(function(d){if(mode==='net')values.push(d.call-d.put);else if(mode==='absolute')values.push(d.call+d.put);else{values.push(d.call);values.push(-d.put)}});var scale=Math.max.apply(null,values.map(Math.abs))||1,split=mode!=='absolute',zero=split?50:92,html='<div class="gamma"><b class="gamma-title">'+({net:'Net gamma exposure',absolute:'Absolute gamma exposure',split:'Call vs put gamma exposure'}[mode])+'</b>';if(split)html+='<i class="gamma-zero" style="top:50%"></i>';data.forEach(function(d,i){var step=100/data.length,left=i*step+step*.14,width=Math.max(.55,step*(mode==='split'?.31:.68));function bar(value,color,shift){var height=Math.max(value?1:0,Math.abs(value)/scale*44),top=value>=0?zero-height:zero;return '<span class="gamma-bar" title="'+x.symbol+' $'+d.strike+' gamma: '+n(value)+'" style="left:'+(left+(shift||0))+'%;width:'+width+'%;top:'+top+'%;height:'+height+'%;background:'+color+'"></span>'}if(mode==='net'){var net=d.call-d.put;html+=bar(net,net>=0?'#5790e8':'#f0646b',0)}else if(mode==='absolute'){html+=bar(d.call+d.put,'#5790e8',0)}else{html+=bar(d.call,'#5790e8',0)+bar(-d.put,'#f0646b',width+step*.08)}});html+='<small class="gamma-label left">'+n(firstStrike)+'</small><small class="gamma-label right">'+n(lastStrike)+'</small>';if(spotPct!==null)html+='<i class="gamma-spotline" style="left:'+spotPct+'%"></i><small class="gamma-label spot" style="left:'+spotPct+'%">Spot '+n(x.spot)+(spotPct===0||spotPct===100?' (outside range)':'')+'</small>';html+='</div>';return html}
+function volumeChart(x){
+ var data=Array.isArray(x.volume_by_strike)?x.volume_by_strike:[],valid=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
+ data=data.filter(d=>typeof d.strike==='number'&&Number.isFinite(d.strike)&&d.strike>0).slice().sort((a,b)=>a.strike-b.strike);
+ if(!data.some(d=>valid(d.call)||valid(d.put)))return '<p class="muted volume-unavailable">Session volume by strike unavailable.</p>';
+ var max=Math.max(1,...data.flatMap(d=>[valid(d.call)?d.call:0,valid(d.put)?d.put:0])),left=55,right=500,zero=117,height=76,step=(right-left)/data.length,width=Math.min(16,step*.66);
+ var symbol=String(x.symbol||'').replace(/[<>&"']/g,''),html='<div class="strike-volume"><svg viewBox="0 0 520 238" width="100%" role="img" aria-label="'+symbol+' session option volume by strike; calls above zero, puts below zero"><title>'+symbol+' session volume by strike</title><text x="55" y="16" fill="#e5e7eb" font-size="12" font-weight="600">Session contracts · Calls ↑ / Puts ↓</text>';
+ for(var value of [-max,0,max]){var y=zero-value/max*height;html+='<line x1="'+left+'" x2="'+right+'" y1="'+y+'" y2="'+y+'" stroke="#334155" stroke-dasharray="'+(value?'2 4':'none')+'"/><text x="49" y="'+(y+3)+'" fill="#94a3b8" text-anchor="end" font-size="9">'+(value>0?'+':'')+n(Math.round(value))+'</text>';}
+ data.forEach(function(d,i){var center=left+step*(i+.5);for(var side of ['call','put']){var v=d[side];if(!valid(v))continue;var h=v/max*height,y=side==='call'?zero-h:zero;html+='<rect class="volume-bar volume-'+side+'" data-strike="'+d.strike+'" data-volume="'+v+'" x="'+(center-width/2)+'" y="'+y+'" width="'+width+'" height="'+h+'" fill="'+(side==='call'?'#5790e8':'#f0646b')+'"><title>'+symbol+' $'+d.strike+' '+side+' session volume: '+n(v)+' contracts</title></rect>';}
+ if(i===0||i===data.length-1||i%Math.max(1,Math.ceil(data.length/5))===0)html+='<text x="'+center+'" y="211" fill="#94a3b8" text-anchor="middle" font-size="9">'+n(d.strike)+'</text>';});
+ var spot=typeof x.spot==='number'&&Number.isFinite(x.spot)?x.spot:null;
+ if(spot!==null){var centers=data.map((d,i)=>left+step*(i+.5)),at=centers[0];if(spot>=data[data.length-1].strike)at=centers[centers.length-1];else for(var i=1;i<data.length;i++)if(spot<data[i].strike){at=centers[i-1]+(centers[i]-centers[i-1])*(spot-data[i-1].strike)/(data[i].strike-data[i-1].strike);break;}at=Math.max(left,Math.min(right,at));html+='<line x1="'+at+'" x2="'+at+'" y1="28" y2="196" stroke="#60a5fa" stroke-dasharray="4 3"/><text x="500" y="229" text-anchor="end" fill="#60a5fa" font-size="9">Spot '+n(spot)+'</text>';}
+ html+='</svg><p class="muted volume-coverage" style="font-size:11px;margin:0">'+(x.volume_quality==='COMPLETE'?'Observed session volume':'Partial volume coverage: '+(x.volume_observed_contracts??'—')+'/'+(x.volume_expected_contracts??'—')+' contracts; missing values are unavailable')+' · Selected strike window</p></div>';return html;
+}
 function levels(items,side){return(items||[]).map(function(x){return '$'+n(x.strike)+' ('+n(x[side+'_volume'])+')'}).join(', ')||'—'}
 function tomorrow(x){var f=x.tomorrow_flow||{};if(!f.available)return '<div class=flow><b>Tomorrow view</b><p class=muted>'+((f.error)||'Tomorrow expiry unavailable.')+'</p></div>';return '<div class=flow><b>Tomorrow view — '+f.expiry+' (today\'s volume)</b><p>'+f.commentary+'</p><p class=muted>Top calls: '+levels(f.top_calls,'call')+'<br>Top puts: '+levels(f.top_puts,'put')+'<br>Tomorrow-expiry P/C volume: '+n(f.put_call_volume_ratio)+'</p></div>'}
 function thetaClock(x){var t=x.theta_clock||{};if(!t.available)return '<div class=clock><b>0DTE Theta Clock</b><p class=muted>'+((t.note)||'Unavailable.')+'</p></div>';function d(v){return v==null?'—':(v.dollars>=0?'+':'')+n(v.dollars)+' ('+n(v.remaining_em)+'× remaining EM)'}var c=t.trade_commentary||{};var commentary=c.label?'<div class=trade-commentary><b>Trade commentary — '+c.label+'</b><p><b>Strategy:</b> '+c.strategy+'</p><p><b>Trigger:</b> '+c.trigger+'</p><p><b>Invalidation:</b> '+c.invalidation+'</p><p class=muted>'+c.risk+'</p></div>':'';return '<div class=clock><b>0DTE Theta Clock — '+n(t.minutes_remaining)+' min remaining</b>'+row('ATM / ATM IV',n(t.atm_strike)+' / '+n(t.atm_iv_pct)+'%')+row('Daily / remaining EM',n(t.daily_expected_move)+' / '+n(t.remaining_expected_move))+row('Half-EM shelves',n(t.half_shelves.lower)+' / '+n(t.half_shelves.upper))+row('ATM straddle model now',n(t.model_atm_straddle))+row('Model time value spent',n(t.model_time_value_spent))+row('Pin distance',d(t.pin_distance))+row('Put / call wall distance',d(t.put_wall_distance)+' / '+d(t.call_wall_distance))+'<p><b>Posture:</b> '+t.posture+'</p>'+commentary+'<p class=muted>'+t.note+'</p></div>'}
-function card(x){var l=x.live_volume||{},s=x.saved_volume||{},g=x.gamma_totals||{},q=x.gex_input||{},dc=(l.call_volume||0)-(s.call_volume||0),dp=(l.put_volume||0)-(s.put_volume||0),klass=(x.regime||'').toLowerCase().includes('positive')?'good':'bad',quality=x.gex_quality||'UNKNOWN',netText=n(x.net_gex)+(quality==='OK'?' ('+n(x.net_gex_share_pct)+'% of gross)':' (unqualified)');return '<section class=card><h2>'+x.symbol+' <small class=muted>'+x.expiry+' • '+x.dte+' DTE</small></h2><p class=muted>Chain: '+x.chain_source+'</p>'+row('GEX snapshot quality',quality)+(quality==='OK'?'':row('Call / put OI balance',n(q.oi_balance_pct)+'%'))+row('Regime',x.regime,klass)+row('Live spot',n(x.spot))+row('Price location',x.location)+row('Net GEX',netText)+row('Gamma flip',n(x.gamma_flip))+row('Balance pin',n(x.pin))+row('Max pain',n(x.max_pain))+row('Scored OI put / call level',n(x.put_wall)+' / '+n(x.call_wall))+row('Live call / put volume',n(l.call_volume)+' / '+n(l.put_volume))+row('Live put/call volume',n(x.live_pcv))+row('Chart call / put gamma',n(g.call)+' / '+n(g.put))+row('Volume vs saved','C '+(dc>=0?'+':'')+n(dc)+' • P '+(dp>=0?'+':'')+n(dp))+'<p><b>Read:</b> '+x.trade_read+'</p>'+thetaClock(x)+tomorrow(x)+gammaChart(x)+'</section>'}
-function draw(){grid.innerHTML=overviewRows.map(card).join('')||'<p>No GEX data is available.</p>'}document.querySelectorAll('[data-mode]').forEach(function(b){b.onclick=function(){mode=b.dataset.mode;document.querySelectorAll('[data-mode]').forEach(function(x){x.classList.toggle('active',x===b)});draw()}});let overviewPoll=null;
+var overviewRsiRows=[];
+function rsiStrip(symbol){
+ var row=overviewRsiRows.find(r=>r.symbol===symbol),readings=row?.rsidiff90||{},html='<div class="overview-rsi" data-rsi-symbol="'+symbol+'"><small>RSIDiff90</small><div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;text-align:center">';
+ for(var tf of ['2m','5m','15m','1h','2h','4h']){
+  var point=readings[tf],value=point?.value,valid=typeof value==='number'&&Number.isFinite(value)&&!point?.stale,title=point?.bar?(point.stale?'Awaiting current close; last ':'Closed ')+point.bar+' · shared Trading Command Center reading':'No confirmed Trading Command Center reading';
+  html+='<span title="'+title+'"><small style="display:block;color:#94a3b8">'+tf+'</small><b style="color:'+(valid?(value>0?'#60a5fa':'#f87171'):'#94a3b8')+';'+(valid&&Math.abs(value)>20?'text-decoration:underline;':'')+'">'+(valid?(value>0?'+':'')+value.toFixed(2):'—')+'</b></span>';
+ }
+ html+='</div><small style="display:block;margin-top:8px">(Close − EMA13) / ATR14</small><div class="overview-atr" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;text-align:center">';
+ for(var tf of ['15m','1h','2h','4h']){var point=readings[tf],v=point?.price_atr,valid=typeof v==='number'&&Number.isFinite(v)&&!point?.stale;html+='<span title="'+(point?.bar?'Closed '+point.bar+' · (Close − EMA13) / ATR14':'No confirmed shared candle reading')+'"><small style="display:block;color:#94a3b8">'+tf+'</small><b style="color:'+(valid?(v>=0?'#60a5fa':'#f87171'):'#94a3b8')+'">'+(valid?(v>0?'+':'')+v.toFixed(2)+'×':'—')+'</b></span>';}
+ return html+'</div></div>';
+}
+function wallText(items){return (items||[]).slice(0,2).map(w=>'$'+n(w.strike)+' · '+n(w.oi)+' OI').join(' | ')||'—';}
+function card(x){
+ var l=x.live_volume||{},s=x.saved_volume||{},g=x.gamma_totals||{},q=x.gex_input||{},dc=l.quality==='COMPLETE'&&typeof l.call_volume==='number'&&typeof s.call_volume==='number'?l.call_volume-s.call_volume:null,dp=l.quality==='COMPLETE'&&typeof l.put_volume==='number'&&typeof s.put_volume==='number'?l.put_volume-s.put_volume:null,klass=(x.regime||'').toLowerCase().includes('positive')?'good':'bad',quality=x.gex_quality||'UNKNOWN',netText=n(x.net_gex)+(quality==='OK'?' ('+n(x.net_gex_share_pct)+'% of gross)':' (unqualified)'),walls=x.oi_walls||{};
+ var compact='<section class="card overview-card" data-symbol="'+x.symbol+'"><h2>'+x.symbol+' <small class=muted>'+x.expiry+' · Spot '+n(x.spot)+'</small></h2>'+rsiStrip(x.symbol)+row('Call OI walls',wallText(walls.calls))+row('Put OI walls',wallText(walls.puts))+'<div class="overview-key-levels" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;text-align:center;margin-top:10px">'+[['Balance pin',x.pin],['Max pain',x.max_pain],['Gamma flip',x.gamma_flip]].map(v=>'<span><small class=muted style="display:block">'+v[0]+'</small><b>'+n(v[1])+'</b></span>').join('')+'</div>'+gammaChart(x)+volumeChart(x);
+ return compact+'<details class="overview-commentary"><summary>Commentary &amp; details</summary>'+'<p class=muted>Chain: '+x.chain_source+'</p>'+row('GEX snapshot quality',quality)+(quality==='OK'?'':row('Call / put OI balance',n(q.oi_balance_pct)+'%'))+row('Regime',x.regime,klass)+row('Live spot',n(x.spot))+row('Price location',x.location)+row('Net GEX',netText)+row('Gamma flip',n(x.gamma_flip))+row('Balance pin',n(x.pin))+row('Max pain',n(x.max_pain))+row('Scored OI put / call level',n(x.put_wall)+' / '+n(x.call_wall))+row('Session call / put volume'+(l.quality==='PARTIAL'?' (partial)':''),n(l.call_volume)+' / '+n(l.put_volume))+row('Live put/call volume',n(x.live_pcv))+row('Chart call / put gamma',n(g.call)+' / '+n(g.put))+row('Volume vs saved','C '+(dc==null?'—':(dc>=0?'+':'')+n(dc))+' • P '+(dp==null?'—':(dp>=0?'+':'')+n(dp)))+'<p><b>Read:</b> '+x.trade_read+'</p>'+thetaClock(x)+tomorrow(x)+'</details></section>';
+}
+function draw(){var opened=new Set([...grid.querySelectorAll('.overview-card')].filter(el=>el.querySelector('.overview-commentary')?.open).map(el=>el.dataset.symbol));grid.innerHTML=overviewRows.map(card).join('')||'<p>No GEX data is available.</p>';for(var el of grid.querySelectorAll('.overview-card'))if(opened.has(el.dataset.symbol))el.querySelector('.overview-commentary').open=true;}document.querySelectorAll('[data-mode]').forEach(function(b){b.onclick=function(){mode=b.dataset.mode;document.querySelectorAll('[data-mode]').forEach(function(x){x.classList.toggle('active',x===b)});draw()}});let overviewPoll=null;
+let overviewRsiFlight=null,overviewRsiPoll=null,overviewRsiController=null;
+async function loadOverviewRsi(){
+ if(overviewRsiFlight)return overviewRsiFlight;
+ clearTimeout(overviewRsiPoll);overviewRsiController=new AbortController();
+ overviewRsiFlight=(async()=>{
+  try{const r=await gexFetch('/gex/shared-indicators',{cache:'no-store',signal:overviewRsiController.signal,timeoutMs:8000});if(!r.ok)return;const data=await r.json();overviewRsiRows=data.rows||[];for(const root of grid.querySelectorAll('[data-rsi-symbol]')){const wrapper=document.createElement('div');wrapper.innerHTML=rsiStrip(root.dataset.rsiSymbol);root.replaceWith(wrapper.firstElementChild);}
+   // Poll only the initial warm-up. Recurring updates follow the overview's
+   // selected interval, and backend candle/indicator caches are shared.
+   if(data.pending&&!overviewRsiRows.some(row=>Object.keys(row.rsidiff90||{}).length)&&gexRefresh.isActive('overview'))overviewRsiPoll=setTimeout(loadOverviewRsi,Math.max(1,data.retry_after||2)*1000);
+  }
+  catch(_){/* Missing or stale readings stay unavailable; no collector starts. */}
+  finally{overviewRsiFlight=null;overviewRsiController=null;}
+ })();return overviewRsiFlight;
+}
+function stopOverviewRsi(){clearTimeout(overviewRsiPoll);overviewRsiController?.abort();}
+document.getElementById('global-stop').addEventListener('click',stopOverviewRsi);window.addEventListener('pagehide',stopOverviewRsi);
 async function load(signal){
+ loadOverviewRsi();
  clearTimeout(overviewPoll);
  statusEl.textContent=overviewRows.length?'Refreshing overview; showing timestamped snapshot…':'Loading overview snapshot…';
  diagnostic('requesting overview snapshot');
@@ -705,11 +783,11 @@ body{background:#0b1120;color:#e5e7eb;font:14px system-ui;margin:24px}.top{displ
 
 @media(max-width:900px){#df-all{grid-template-columns:minmax(0,1fr)!important}}
 </style>
-<style>.hidden{display:none!important}.toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap}.field{display:flex;flex-direction:column;gap:4px}.note{color:#9ca3af;font-size:12px}select,input{background:#111827;color:#e5e7eb;border:1px solid #334155;padding:7px;border-radius:5px}</style>
+<style>.overview-rsi{font-size:12px;padding:8px 0;border-bottom:1px solid #1f2937}.overview-card .metric b{text-align:right;overflow-wrap:anywhere}.overview-commentary summary{cursor:pointer;color:#94a3b8;margin-top:12px}.hidden{display:none!important}.toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap}.field{display:flex;flex-direction:column;gap:4px}.note{color:#9ca3af;font-size:12px}select,input{background:#111827;color:#e5e7eb;border:1px solid #334155;padding:7px;border-radius:5px}</style>
 <details class="card" style="margin-bottom:12px" id="strike-archive"><summary><b>30-minute strike snapshots</b> · SPY / QQQ / IWM · ATM ±10</summary><p class="note">Both calls and puts · nearest listed expiry · regular session open, every 30 minutes and close. Price, change %, completed 30m OHLCV and session VWAP; no 1m history. VWAP uses provider bar VWAP where available, otherwise a labeled 30m HLC3 approximation. Runs with the app, independently of page refresh and flow collectors. Missing slots are not backfilled. OI is a provider observation; its clearing date is unverified.</p><div class="toolbar"><label><input type="checkbox" id="strike-archive-enabled" disabled> Record snapshots (on by default)</label><label class="field">History date<input id="strike-archive-day" type="date"></label><button id="strike-archive-refresh">Refresh history</button><a id="strike-archive-export" href="/gex/strike-snapshots?download=1">Export day JSON</a></div><p id="strike-archive-status" class="note" aria-live="polite">Loading recorder status…</p><div id="strike-archive-history" class="note" style="overflow-x:auto;max-width:100%"></div></details>
 <div class=toolbar style="margin-bottom:10px"><label class=field>Global refresh<select id=global-refresh><option value=15>15 sec</option><option value=30>30 sec</option><option value=60 selected>1 min</option><option value=120>2 min</option><option value=300>5 min</option></select></label><label class=field>Lag between tabs<select id=global-lag><option value=0>0 sec</option><option value=2>2 sec</option><option value=5 selected>5 sec</option><option value=10>10 sec</option><option value=15>15 sec</option></select></label><button id=global-start>Start all refresh</button><button id=global-stop>Stop all refresh</button><button id=global-collect-start>Start both flow collectors</button><button id=global-collect-stop>Stop selected flow collectors</button><span id=global-collect-status class=note></span></div><p id=global-refresh-status class=note aria-live=polite></p><div class=controls><button id=gex-tab class=active>Market Overview</button><button id=flow-tab>Delta Flow · 0DTE</button><button id=next-flow-tab>Forward Positioning Intelligence</button></div><div id=gex-panel><div class=top><h2>GEX Market Overview</h2><button id=refresh>Refresh live view</button><a id=apiDebug target=_blank href="/gex/market-overview?format=json" class=muted>Open API debug</a><label class=muted>Auto refresh <select id=interval><option value=inherit selected>Use global</option><option value=0>Off</option><option value=15>15 sec</option><option value=30>30 sec</option><option value=60>1 minute</option><option value=300>5 minutes</option><option value=900>15 minutes</option></select></label><div class=controls><button data-mode=net class=active>Net gamma</button><button data-mode=absolute>Absolute gamma</button><button data-mode=split>Put / call gamma</button></div><span class=muted id=status>Live 0DTE GEX + tomorrow-expiry flow</span></div><p id=diagnostic class=muted>Diagnostics v20260930.4: page loaded; waiting for browser script.</p><div id=grid class=grid><p class=muted>Loading GEX cards…</p></div>
-</div><section id="flow-panel" class="card hidden"><h2 id="df-title">Delta Flow &amp; Estimated Hedging Pressure</h2><div class="toolbar"><label class="field">Symbol<select id="df-symbol"><option value="ALL">All Symbols</option><option>SPY</option><option>QQQ</option><option>IWM</option></select></label><label class="field">Interval<select id="df-interval"><option>1</option><option selected>2</option><option>5</option><option>15</option><option>30</option></select></label><label class="field">Strikes per side<input id="df-width" type="number" min="1" max="20" value="10"></label><label class="field">Refresh every<select id="df-refresh"><option value="inherit" selected>Use global</option><option value="0">Off</option><option value="2">2 sec</option><option value="5">5 sec</option><option value="10">10 sec</option><option value="15">15 sec</option><option value="30">30 sec</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label><label id="df-window-field" class="field hidden">Afternoon window<select id="df-window"><option value="570" selected>Full session</option><option value="840">2 PM</option><option value="870">2:30 PM</option><option value="900">3 PM</option><option value="930">3:30 PM</option></select></label><label id="df-expiry-field" class="field hidden">Forward expiry<select id="df-expiry"><option value="next">Next session</option><option value="1">1 calendar DTE</option><option value="2">2 calendar DTE</option><option value="3">3 calendar DTE</option><option value="4">4 calendar DTE</option><option value="5">5 calendar DTE</option><option value="7">7 calendar DTE</option><option value="14">14 calendar DTE</option><option value="weekly">Upcoming weekly</option><option value="next_weekly">Following weekly</option><option value="custom">Custom date</option></select><input id="df-custom" type="date" class="hidden"></label><button id="df-oi" class="hidden">Compare saved OI</button><button id="df-start">Start collectors</button><button id="df-stop">Stop collectors</button><button id="df-manual">Refresh now</button></div><p class="note" id="df-status">Collection disabled until explicitly started.</p><div id="df-analytics" class="note"></div><div id="df-opportunity" class="note"></div><details><summary>Opportunity history / outcomes</summary><button id="df-history-load">Load latest 200 observations</button><button id="df-forward-history">Forward positioning outcomes</button><div id="df-history"></div></details><label class="note"><input type="checkbox" id="df-show-assessment" checked> Interpretation</label> <label class="note"><input type="checkbox" id="df-show-levels" checked> Entry / invalidation / targets</label> <label class="note"><input type="checkbox" id="df-show-gex" checked> Top 2 call / put GEX</label><div id="df-assessment" class="note"></div><div id="df-chart" style="height:520px"></div><div id="df-all" class="hidden" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;width:100%;min-width:0"></div><div id="df-gamma" class="hidden" style="height:350px"></div><div id="df-positioning" class="note"></div><div id="df-strikes"></div><details><summary>Feed validation diagnostics</summary><pre id="df-diagnostics"></pre></details><p class="note">GEX uses ATM ±10 listed strikes (up to 21); strength is within that window. Partial ATM flow coverage from activation; not actual dealer inventory. EMAs require 500 native completed candles. Corrections are not reconciled; prototype only.</p></section>
-<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script><script src="/gex/market-overview.js?v=20261223.2"></script><script src="/gex/delta-flow.js?v=20261223.2"></script><script src="/static/strike_snapshots.js?v=20261224.1"></script>"""
+</div><section id="flow-panel" class="card hidden"><h2 id="df-title">Delta Flow &amp; Estimated Hedging Pressure</h2><div class="toolbar"><label class="field">Symbol<select id="df-symbol"><option value="ALL">All Symbols</option><option>SPY</option><option>QQQ</option><option>IWM</option></select></label><label class="field">Interval<select id="df-interval"><option>1</option><option selected>2</option><option>5</option><option>15</option><option>30</option></select></label><label class="field">Strikes per side<input id="df-width" type="number" min="1" max="20" value="10"></label><label class="field">Refresh every<select id="df-refresh"><option value="inherit" selected>Use global</option><option value="0">Off</option><option value="2">2 sec</option><option value="5">5 sec</option><option value="10">10 sec</option><option value="15">15 sec</option><option value="30">30 sec</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label><label id="df-window-field" class="field hidden">Afternoon window<select id="df-window"><option value="570" selected>Full session</option><option value="840">2 PM</option><option value="870">2:30 PM</option><option value="900">3 PM</option><option value="930">3:30 PM</option></select></label><label id="df-expiry-field" class="field hidden">Forward expiry<select id="df-expiry"><option value="next">Next session</option><option value="1">1 calendar DTE</option><option value="2">2 calendar DTE</option><option value="3">3 calendar DTE</option><option value="4">4 calendar DTE</option><option value="5">5 calendar DTE</option><option value="7">7 calendar DTE</option><option value="14">14 calendar DTE</option><option value="weekly">Upcoming weekly</option><option value="next_weekly">Following weekly</option><option value="custom">Custom date</option></select><input id="df-custom" type="date" class="hidden"></label><button id="df-oi" class="hidden">Compare saved OI</button><button id="df-start">Start collectors</button><button id="df-stop">Stop collectors</button><button id="df-manual">Refresh now</button></div><p class="note" id="df-status">Collection disabled until explicitly started.</p><div id="df-analytics" class="note"></div><div id="df-opportunity" class="note"></div><details><summary>Opportunity history / outcomes</summary><button id="df-history-load">Load latest 200 observations</button><button id="df-forward-history">Forward positioning outcomes</button><div id="df-history"></div></details><label class="note"><input type="checkbox" id="df-show-assessment" checked> Interpretation</label> <label class="note"><input type="checkbox" id="df-show-levels" checked> Entry / invalidation / targets</label> <label class="note"><input type="checkbox" id="df-show-gex" checked> Top 2 call / put GEX</label> <label class="note"><input type="checkbox" id="df-show-opening-pins" checked> Opening OI max pain / pin</label> <label class="note"><input type="checkbox" id="df-show-activity-pins" checked> Activity proxies (30m)</label><p id="df-pin-status" class="note"></p><div id="df-assessment" class="note"></div><div id="df-chart" style="height:520px"></div><div id="df-all" class="hidden" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;width:100%;min-width:0"></div><div id="df-gamma" class="hidden" style="height:350px"></div><div id="df-positioning" class="note"></div><div id="df-strikes"></div><details><summary>Feed validation diagnostics</summary><pre id="df-diagnostics"></pre></details><p class="note">GEX uses ATM ±10 listed strikes (up to 21); strength is within that window. Partial ATM flow coverage from activation; not actual dealer inventory. EMAs require 500 native completed candles. Corrections are not reconciled; prototype only.</p></section>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script><script src="/gex/market-overview.js?v=20261224.6"></script><script src="/gex/delta-flow.js?v=20261224.3"></script><script src="/static/strike_snapshots.js?v=20261224.1"></script>"""
 
 
 
@@ -721,7 +799,7 @@ def delta_flow_script():
 _DELTA_FLOW_SCRIPT = r"""
 (function(){
  const $=id=>document.getElementById(id);let flowMode="today",visible=false; const scheduler=window.gexRefresh;
- const configIds=["df-symbol","df-interval","df-width","df-window","df-expiry","df-custom","df-show-gex","df-show-assessment","df-show-levels"];
+ const configIds=["df-symbol","df-interval","df-width","df-window","df-expiry","df-custom","df-show-gex","df-show-assessment","df-show-levels","df-show-opening-pins","df-show-activity-pins"];
  function readConfig(){return Object.fromEntries(configIds.map(id=>[id,$(id).type==="checkbox"?$(id).checked:$(id).value]));}
  const configs={today:readConfig(),next:readConfig()}, cached={};
  function saveConfig(){configs[flowMode]=readConfig();}
@@ -756,7 +834,7 @@ _DELTA_FLOW_SCRIPT = r"""
      const good=results.filter(r=>r.status==='fulfilled');
      if(!good.length)throw Error(results.map(r=>r.reason?.message||'Unavailable').join(' | '));
      // Optional overlays refresh independently; candle/flow charts render first.
-     if(c['df-show-gex']&&action!=='stop_all')for(const expiry of new Set(good.map(r=>r.value.expiry||(mode==='today'?todayET():null)).filter(Boolean)))gammaRefresh(expiry);
+     if((c['df-show-gex']||c['df-show-opening-pins']||c['df-show-activity-pins'])&&action!=='stop_all')for(const expiry of new Set(good.map(r=>r.value.expiry||(mode==='today'?todayET():null)).filter(Boolean)))gammaRefresh(expiry);
      if(good.length<names.length)throw Error('Partial ETF refresh: '+names.filter((s,i)=>results[i].status==='rejected').join(', '));
    }catch(e){if(signal?.aborted)return;if(visible&&flowMode===mode&&key===configKey(configs[mode]))$('df-status').textContent='Could not fully refresh: '+e.message;throw e;}
  }
@@ -767,7 +845,48 @@ _DELTA_FLOW_SCRIPT = r"""
  scheduler.register("next","Forward",signal=>fetchMode("next",null,false,null,signal));
  let gammaRows={},gammaFetched=0;
  const gammaCache=new Map(),gammaInFlight=new Map(),gammaRetry=new Map(),gammaErrors=new Map(),gammaControllers=new Map();
+ const pinCache=new Map(),pinPending=new Map();
+ async function pinRefresh(expiry){
+   const prior=pinCache.get(expiry);if(prior&&Date.now()-prior.at<60000)return;
+   if(pinPending.has(expiry))return;
+   const controller=new AbortController();pinPending.set(expiry,controller);
+   try{
+     const r=await gexFetch('/gex/pin-references?expiry='+encodeURIComponent(expiry),{cache:'no-store',signal:controller.signal,timeoutMs:8000});
+     const data=await r.json();if(!r.ok)throw Error(data.error||r.status);
+     if(pinCache.size>=12&&!pinCache.has(expiry))pinCache.delete(pinCache.keys().next().value);
+     pinCache.set(expiry,{at:Date.now(),rows:Object.fromEntries((data.results||[]).map(row=>[row.symbol,row]))});
+   }catch(error){if(!controller.signal.aborted)pinCache.set(expiry,{at:Date.now(),rows:{},error:'Saved pin references unavailable'});}
+   finally{pinPending.delete(expiry);const packet=cached[flowMode];if(visible&&packet)renderPacket(packet).catch(()=>{});}
+ }
+ function pinReferences(symbol,expiry,rows){
+   const p=pinCache.get(expiry)?.rows?.[symbol],levels=[];
+   if(!$('df-show-opening-pins').checked&&!$('df-show-activity-pins').checked)return {levels,note:''};
+   if(!p||p.day!==todayET()||p.expiry!==expiry)return {levels,note:pinCache.get(expiry)?.error||'Opening / activity references: awaiting matching saved snapshots'};
+   const fmt=v=>Number.isFinite(v)?Number(v).toFixed(2):'—',time=v=>v?new Date(v).toLocaleTimeString('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit'}):'—';
+   function add(item,values,prefix,colors){
+     if(!item||!values)return;
+     const start=rows.find(r=>new Date(r.time)>=new Date(item.captured_at));
+     // A reference only appears at/after the capture that established it.
+     if(!start||!rows.length)return;
+     for(const [i,key] of ['max_pain','pin'].entries())if(Number.isFinite(values[key])&&values[key]>0)levels.push({label:prefix+(i?' Pin':' MP'),price:values[key],reference:true,shift:(prefix==='Open OI'?0:28)+i*14,color:colors[i],start:start.time.slice(11,19),end:rows[rows.length-1].time.slice(11,19)});
+   }
+   const opening=p.opening,current=p.latest,notes=[];
+   if($('df-show-opening-pins').checked){
+     notes.push(opening?'Opening OI MP '+fmt(opening.oi?.max_pain)+' / Pin '+fmt(opening.oi?.pin)+' · inputs '+new Date(opening.captured_at).toLocaleString('en-US',{timeZone:'America/New_York'})+(opening.reference_kind==='overnight_oi'?' · pre-open model':''):'09:30 reference unavailable');
+     add(opening,opening?.oi,'Open OI',['#fbbf24','#a78bfa']);
+   }
+   if($('df-show-activity-pins').checked){
+     notes.push(current?'Volume proxies '+time(current.captured_at)+': MP '+fmt(current.activity?.max_pain)+' / Pin '+fmt(current.activity?.pin)+(p.stale?' · STALE':''):'Activity proxies unavailable');
+     if(!p.stale)add(current,current?.activity,'Vol proxy',['#22d3ee','#34d399']);
+     const f=current?.flow;notes.push(f?.focus!=null?'Classified flow focus '+fmt(f.focus)+' · '+f.bias+' · '+Math.round((f.coverage||0)*100)+'% coverage':'Classified flow unavailable');
+   }
+   if(current?.window_changed||opening&&current&&JSON.stringify(opening.strikes)!==JSON.stringify(current.strikes))notes.push('ATM window changed; level shifts also reflect changed coverage');
+   if(notes.length)notes.push('Selected strike window; volume proxies are not live OI or guaranteed magnets');
+   return {levels,note:notes.join(' · ')};
+ }
  async function gammaRefresh(expiry){
+   if($('df-show-opening-pins').checked||$('df-show-activity-pins').checked)pinRefresh(expiry);
+   if(!$('df-show-gex').checked)return;
    const old=gammaCache.get(expiry);
    // Freshness belongs to each ETF, never to the response/bundle timestamp.
    if(old&&!old.pending&&['SPY','QQQ','IWM'].every(symbol=>{const row=old.rows[symbol],at=row?.overview_cached_at?row.overview_cached_at*1000:old.at;return row?.expiry===expiry&&Date.now()-at>=0&&Date.now()-at<60000;}))return;
@@ -785,7 +904,7 @@ _DELTA_FLOW_SCRIPT = r"""
     finally{gammaInFlight.delete(expiry);gammaControllers.delete(expiry);}
    })();gammaInFlight.set(expiry,work);return work;
  }
- function clearOverlayPoll(){allowOverlayPoll=false;for(const timer of gammaRetry.values())clearTimeout(timer);gammaRetry.clear();for(const controller of gammaControllers.values())controller.abort();}
+ function clearOverlayPoll(){allowOverlayPoll=false;for(const timer of gammaRetry.values())clearTimeout(timer);gammaRetry.clear();for(const controller of gammaControllers.values())controller.abort();for(const controller of pinPending.values())controller.abort();}
  $('global-stop').addEventListener('click',clearOverlayPoll);window.addEventListener('pagehide',clearOverlayPoll);
  $('global-start').addEventListener('click',()=>{allowOverlayPoll=true;});
  const gammaNotes={};
@@ -814,7 +933,7 @@ _DELTA_FLOW_SCRIPT = r"""
  const selected=$('df-symbol').value,interval=$('df-interval').value,symbol=selected==='ALL'?'SPY':selected,d=packet.first;
  const g=gammaCache.get(packet.expiry);gammaRows=g?.rows||{};gammaFetched=g?.at||0;
  $('df-all').classList.toggle('hidden',selected!=='ALL');$('df-chart').classList.toggle('hidden',selected==='ALL');
- if(selected==='ALL'){await renderAll(packet.results);return;}
+ if(selected==='ALL'){$('df-pin-status').textContent='';await renderAll(packet.results);return;}
  $('df-gamma').classList.toggle('hidden',flowMode!=='next');
  $('df-opportunity').textContent=opportunityText(d);
  $('df-status').textContent=[d.status,d.coverage,d.contracts==null?'':d.contracts+' contracts',d.seen?Math.round(100*d.classified/d.seen)+'% classified':'No classified coverage yet',d.stale?'Stale / awaiting prints':'',d.corrections?'Corrections observed; totals provisional':'',d.ema_status||'',d.gap?'Collection gap; flow incomplete':'',d.error||''].filter(Boolean).join(' · ');
@@ -824,11 +943,12 @@ _DELTA_FLOW_SCRIPT = r"""
  const traces=[['price','Price','#e5e7eb'],['ema13','EMA13','#eab308'],['ema50','EMA50','#a78bfa'],['call','Call delta','#3b82f6'],['put','Put delta','#ef4444'],['flow_ema5','Flow EMA5','#f59e0b'],['provider_net','Provider flow','#14b8a6'],['model_net','Model flow','#94a3b8'],['bar_net','Bar delta','#64748b']].map(([key,name,color])=>({x,y:rows.map(r=>key==='net'?(r.call==null||r.put==null?null:r.call+r.put):r[key]),name,visible:['flow_ema13','provider_net','model_net','bar_net'].includes(key)?'legendonly':true,type:key==='bar_net'?'bar':'scatter',mode:'lines',connectgaps:false,yaxis:['call','put','net','flow_ema5','flow_ema13','provider_net','model_net','bar_net'].includes(key)?'y2':'y',line:{color,width:2,dash:['call','put','net','flow_ema5','flow_ema13','provider_net','model_net','bar_net'].includes(key)?'dash':'solid'}}));
  if(flowMode==='next')Plotly.react('df-gamma',[{x,y:rows.map(r=>r.call_gamma),name:'Call gamma flow',type:'scatter',line:{color:'#22c55e'}},{x,y:rows.map(r=>r.put_gamma),name:'Put gamma flow',type:'scatter',line:{color:'#38bdf8'}}],{title:'Cumulative signed gamma flow ($ per 1% move)',paper_bgcolor:'transparent',plot_bgcolor:'transparent',font:{color:'#cbd5e1'},yaxis:{tickformat:'~s'},legend:{orientation:'h'}},{responsive:true});
  const assessment=d.assessment||{},showAssessment=$('df-show-assessment').checked,showLevels=$('df-show-levels').checked;
- const levels=[...(showLevels?(assessment.levels||[]):[]),...gammaLevels(symbol,d.expiry)];
+ const pins=pinReferences(symbol,d.expiry||packet.expiry,rows);$('df-pin-status').textContent=pins.note;
+ const levels=[...(showLevels?(assessment.levels||[]):[]),...gammaLevels(symbol,d.expiry),...pins.levels];
  $('df-assessment').textContent=showAssessment?[assessment.status||'Waiting for flow',assessment.coverage==null?'':'Recent classified '+Math.round(assessment.coverage*100)+'%',assessment.note||'',...levels.map(l=>gammaLabel(l))].filter(Boolean).join(' · '):'';
  if(gammaNotes[symbol])$('df-status').textContent+=' · '+gammaNotes[symbol];
- const shapes=levels.map(l=>({type:'line',xref:'paper',x0:0,x1:1,yref:'y',y0:l.price,y1:l.price,line:{color:l.color||(l.label==='Invalidation'?'#ef4444':l.label.includes('target')?'#22c55e':'#60a5fa'),dash:l.gex?'dash':'dot',width:l.gex?1.5:1}}));
- const annotations=levels.map(l=>({xref:'paper',x:l.gex?(l.label[0]==='C'?0.02:0.98):1,yref:'y',y:l.price,text:gammaLabel(l),showarrow:false,xanchor:l.gex?(l.label[0]==='C'?'left':'right'):'right',yanchor:'bottom',yshift:l.gex?(l.label[0]==='C'?10:-10):0,font:{size:10,color:l.color||(l.label==='Invalidation'?'#f87171':'#cbd5e1')},bgcolor:'#111827'}));
+ const shapes=levels.map(l=>({type:'line',xref:l.reference?'x':'paper',x0:l.reference?l.start:0,x1:l.reference?l.end:1,yref:'y',y0:l.price,y1:l.price,line:{color:l.color||(l.label==='Invalidation'?'#ef4444':l.label.includes('target')?'#22c55e':'#60a5fa'),dash:l.gex?'dash':'dot',width:l.gex?1.5:1}}));
+ const annotations=levels.map(l=>({xref:'paper',x:l.reference?0.5:l.gex?(l.label[0]==='C'?0.02:0.98):1,yref:'y',y:l.price,text:gammaLabel(l),showarrow:false,xanchor:l.reference?'center':l.gex?(l.label[0]==='C'?'left':'right'):'right',yanchor:'bottom',yshift:l.reference?l.shift:l.gex?(l.label[0]==='C'?10:-10):0,font:{size:10,color:l.color||(l.label==='Invalidation'?'#f87171':'#cbd5e1')},bgcolor:'#111827'}));
  if(showAssessment&&assessment.direction&&assessment.time){const t=assessment.time.slice(11,19),r=rows.find(r=>r.time.slice(11,19)===t);if(r)annotations.push({x:t,y:r.price,xref:'x',yref:'y',text:assessment.status,showarrow:true,arrowhead:2,ax:-65,ay:-40,font:{color:assessment.confirmed?'#e5e7eb':'#fbbf24',size:11},bgcolor:'#111827'});}
  await Plotly.react('df-chart',traces,{shapes,annotations,paper_bgcolor:'transparent',plot_bgcolor:'transparent',font:{color:'#cbd5e1'},margin:{l:65,r:75,t:25,b:60},xaxis:{title:'Time ET',type:'category',gridcolor:'rgba(148,163,184,0.16)',griddash:'dot',gridwidth:1,nticks:14},yaxis:{title:'Price',gridcolor:'rgba(148,163,184,0.16)',griddash:'dot',gridwidth:1,zeroline:false},yaxis2:{title:'Signed delta notional ($)',overlaying:'y',side:'right',tickformat:'~s',showgrid:false,zeroline:false,visible:rows.some(r=>r.call!=null||r.put!=null)},legend:{orientation:'h'},uirevision:symbol+interval},{responsive:true});
  }catch(e){$('df-status').textContent=e.message;throw e;}
@@ -841,7 +961,7 @@ _DELTA_FLOW_SCRIPT = r"""
  $('df-history-load').onclick=async()=>{const root=$('df-history');root.textContent='Loading';try{const res=await gexFetch('/gex-analysis/api/delta-opportunity-history');if(!res.ok)throw Error(res.status);const d=await res.json();root.replaceChildren();for(const [items,fields] of [[d.summary,['symbol','version','status','setup','samples','target','stop','other']],[d.rows,['symbol','day','status','outcome']]]){const t=document.createElement('table');const h=t.insertRow();fields.forEach(k=>{const c=document.createElement('th');c.textContent=k;h.append(c)});items.forEach(r=>{const tr=t.insertRow();fields.forEach(k=>{tr.insertCell().textContent=r[k]??'—'});if(r.decision)tr.insertCell().textContent=opportunityText({opportunity:r.decision});});root.append(t);}}catch(e){root.textContent='History unavailable: '+e.message;}};
  async function renderAll(results){
  const expectedMode=flowMode,expectedKey=configKey(configs[flowMode]);
- const root=$('df-all');if(!root.children.length){for(const sym of ['SPY','QQQ','IWM']){const card=document.createElement('div');card.className='card';card.style.cssText='min-width:0;padding:6px;overflow:hidden';const heading=document.createElement('h3');heading.id='df-all-title-'+sym;heading.style.cssText='font-size:12px;margin:4px 0;min-height:32px';const gexNote=document.createElement('p');gexNote.id='df-all-gex-'+sym;gexNote.className='note';const plot=document.createElement('div');plot.id='df-all-plot-'+sym;plot.style.cssText='height:clamp(220px,calc(100vh - 300px),620px);width:100%;min-width:0';card.append(heading,gexNote,plot);root.append(card);}}
+ const root=$('df-all');if(!root.children.length){for(const sym of ['SPY','QQQ','IWM']){const card=document.createElement('div');card.className='card';card.style.cssText='min-width:0;padding:6px;overflow:hidden';const heading=document.createElement('h3');heading.id='df-all-title-'+sym;heading.style.cssText='font-size:12px;margin:4px 0;min-height:32px';const gexNote=document.createElement('p');gexNote.id='df-all-gex-'+sym;gexNote.className='note';const plot=document.createElement('div');plot.id='df-all-plot-'+sym;plot.style.cssText='height:clamp(220px,calc(100vh - 300px),620px);width:100%;min-width:0';const pinNote=document.createElement('p');pinNote.id='df-all-pins-'+sym;pinNote.className='note';card.append(heading,gexNote,pinNote,plot);root.append(card);}}
  if(!results)return;
  if($('df-symbol').value!=='ALL')return;
  $('df-status').textContent='All symbols · independent collectors · selected interval';$('df-analytics').textContent='';$('df-assessment').textContent='';$('df-diagnostics').textContent='Select an individual symbol for feed diagnostics.';$('df-positioning').textContent='';$('df-strikes').replaceChildren();$('df-gamma').classList.add('hidden');
@@ -849,9 +969,10 @@ _DELTA_FLOW_SCRIPT = r"""
  for(const [i,sym] of ['SPY','QQQ','IWM'].entries()){if(!visible||flowMode!==expectedMode||configKey(configs[flowMode])!==expectedKey)return;const result=results[i],d=result.status==='fulfilled'?result.value:{status:result.status==='pending'?'Loading snapshot…':'Unavailable: '+(result.reason?.message||'request failed'),rows:[]},rows=d.rows||[],a=d.assessment||{},x=rows.map(r=>r.time.slice(11,19));
  $('df-all-title-'+sym).textContent=[sym,d.status,$('df-show-assessment').checked?a.status:'',d.seen?Math.round(100*d.classified/d.seen)+'% classified':'',...((d.momentum||[]).filter(m=>[2,5,15].includes(m.minutes)).map(m=>m.minutes+'m '+(m.net==null?'—':(m.net/1e6).toFixed(1)+'M')))].filter(Boolean).join(' · ');
  const traces=[['price','Price','#e5e7eb'],['ema13','EMA13','#eab308'],['ema50','EMA50','#a78bfa'],['call','Call delta','#3b82f6'],['put','Put delta','#ef4444'],['flow_ema5','Flow EMA5','#f59e0b'],['provider_net','Provider flow','#14b8a6'],['model_net','Model flow','#94a3b8'],['bar_net','Bar delta','#64748b']].map(([key,name,color])=>({x,y:rows.map(r=>key==='net'?(r.call==null||r.put==null?null:r.call+r.put):r[key]),name,visible:['flow_ema13','provider_net','model_net','bar_net'].includes(key)?'legendonly':true,type:key==='bar_net'?'bar':'scatter',mode:'lines',connectgaps:false,yaxis:['call','put','net','flow_ema5','flow_ema13','provider_net','model_net','bar_net'].includes(key)?'y2':'y',line:{color,width:2,dash:['call','put','net','flow_ema5','flow_ema13','provider_net','model_net','bar_net'].includes(key)?'dash':'solid'}}));
- const levels=[...($('df-show-levels').checked?a.levels||[]:[]),...gammaLevels(sym,d.expiry)];
+ const pins=pinReferences(sym,d.expiry||(flowMode==='today'?todayET():null),rows);$('df-all-pins-'+sym).textContent=pins.note;
+ const levels=[...($('df-show-levels').checked?a.levels||[]:[]),...gammaLevels(sym,d.expiry),...pins.levels];
  $('df-all-gex-'+sym).textContent=levels.filter(l=>l.gex).map(gammaLabel).join(' | ')+(gammaNotes[sym]?' · '+gammaNotes[sym]:'');
- await Plotly.react('df-all-plot-'+sym,traces,{paper_bgcolor:'transparent',plot_bgcolor:'transparent',font:{color:'#cbd5e1',size:10},margin:{l:55,r:48,t:8,b:55},xaxis:{type:'category',nticks:7,gridcolor:'rgba(148,163,184,0.16)',griddash:'dot'},yaxis:{gridcolor:'rgba(148,163,184,0.16)',griddash:'dot'},yaxis2:{overlaying:'y',side:'right',tickformat:'~s',showgrid:false,visible:rows.some(r=>r.call!=null||r.put!=null)},legend:{orientation:'h'},shapes:levels.map(l=>({type:'line',xref:'paper',x0:0,x1:1,yref:'y',y0:l.price,y1:l.price,line:{color:l.color||(l.label==='Invalidation'?'#ef4444':'#60a5fa'),dash:l.gex?'dash':'dot',width:l.gex?1.5:1}})),annotations:levels.map(l=>({xref:'paper',x:l.gex?(l.label[0]==='C'?0.02:0.98):1,yref:'y',y:l.price,text:gammaLabel(l),showarrow:false,xanchor:l.gex?(l.label[0]==='C'?'left':'right'):'right',yanchor:'bottom',yshift:l.gex?(l.label[0]==='C'?10:-10):0,font:{size:9,color:l.color||'#cbd5e1'},bgcolor:'#111827'})),uirevision:sym+$('df-interval').value},{responsive:true});}
+ await Plotly.react('df-all-plot-'+sym,traces,{paper_bgcolor:'transparent',plot_bgcolor:'transparent',font:{color:'#cbd5e1',size:10},margin:{l:55,r:48,t:8,b:55},xaxis:{type:'category',nticks:7,gridcolor:'rgba(148,163,184,0.16)',griddash:'dot'},yaxis:{gridcolor:'rgba(148,163,184,0.16)',griddash:'dot'},yaxis2:{overlaying:'y',side:'right',tickformat:'~s',showgrid:false,visible:rows.some(r=>r.call!=null||r.put!=null)},legend:{orientation:'h'},shapes:levels.map(l=>({type:'line',xref:l.reference?'x':'paper',x0:l.reference?l.start:0,x1:l.reference?l.end:1,yref:'y',y0:l.price,y1:l.price,line:{color:l.color||(l.label==='Invalidation'?'#ef4444':'#60a5fa'),dash:l.gex?'dash':'dot',width:l.gex?1.5:1}})),annotations:levels.map(l=>({xref:'paper',x:l.reference?0.5:l.gex?(l.label[0]==='C'?0.02:0.98):1,yref:'y',y:l.price,text:gammaLabel(l),showarrow:false,xanchor:l.reference?'center':l.gex?(l.label[0]==='C'?'left':'right'):'right',yanchor:'bottom',yshift:l.reference?l.shift:l.gex?(l.label[0]==='C'?10:-10):0,font:{size:9,color:l.color||'#cbd5e1'},bgcolor:'#111827'})),uirevision:sym+$('df-interval').value},{responsive:true});}
  }
  function tab(flow,next=false){
    saveConfig();visible=flow;flowMode=next?'next':'today';restoreConfig();$('df-refresh').value=scheduler.value(flowMode);
@@ -863,7 +984,7 @@ _DELTA_FLOW_SCRIPT = r"""
    if(flow){const p=cached[flowMode];if(p&&p.key===configKey(configs[flowMode]))renderPacket(p).catch(e=>$('df-status').textContent=e.message);else{$('df-status').textContent='Loading selected view…';$('df-chart').classList.add('hidden');$('df-all').classList.add('hidden');request();}}else if(!overviewRows.length)scheduler.request('overview');
  }
  $('gex-tab').onclick=()=>tab(false);$('flow-tab').onclick=()=>tab(true);$('next-flow-tab').onclick=()=>tab(true,true);
- for(const id of configIds)$(id).onchange=()=>{saveConfig();$('df-custom').classList.toggle('hidden',$('df-expiry').value!=='custom');if(flowMode==='next'&&!selection(configs[flowMode]))return;const p=cached[flowMode];if($(id).type==='checkbox'&&p&&p.key===configKey(configs[flowMode])){renderPacket(p).catch(e=>$('df-status').textContent=e.message);if(id==='df-show-gex'&&$(id).checked&&p.expiry)gammaRefresh(p.expiry);}else request();};
+ for(const id of configIds)$(id).onchange=()=>{saveConfig();$('df-custom').classList.toggle('hidden',$('df-expiry').value!=='custom');if(flowMode==='next'&&!selection(configs[flowMode]))return;const p=cached[flowMode];if($(id).type==='checkbox'&&p&&p.key===configKey(configs[flowMode])){renderPacket(p).catch(e=>$('df-status').textContent=e.message);if(['df-show-gex','df-show-opening-pins','df-show-activity-pins'].includes(id)&&$(id).checked&&p.expiry)gammaRefresh(p.expiry);}else request();};
  $('df-refresh').onchange=()=>scheduler.setOverride(flowMode,$('df-refresh').value);
  $('df-oi').onclick=()=>request(flowMode,null,true);$('df-manual').onclick=()=>request();
  $('df-start').onclick=()=>request(flowMode,'start_all');$('df-stop').onclick=()=>request(flowMode,'stop_all');
