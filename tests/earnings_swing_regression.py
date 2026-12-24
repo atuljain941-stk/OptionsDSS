@@ -416,7 +416,8 @@ def notifier_namespace(path):
     selected += [node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in names]
     module=ast.fix_missing_locations(ast.Module(body=selected,type_ignores=[]))
     namespace=dict(__package__=PKG+'.scanners',DB_PATH=path,sqlite3=sqlite3,json=json,datetime=datetime,
-        date=datetime,scan_prices=types.SimpleNamespace(scoped=lambda fn:fn),
+        date=datetime,scan_prices=types.SimpleNamespace(scoped=lambda fn:fn,
+            summary=lambda:dict(cached=0,refreshed=0,unavailable=0),partial_warning=lambda stats:None),
         alert_source_policy=importlib.import_module(PKG+'.services.alert_source_policy'),
         SOURCE_KINDS=('earnings_swing','scanner_query'),VALID_DIRECTION_TAGS=('MRT','BULLISH','BEARISH','SIDEWAYS'))
     exec(compile(module,'signal_notifier-isolated','exec'),namespace)
