@@ -167,7 +167,7 @@ def pin_checks(browser,url,out,results):
  page.goto(url+'/gex/market-overview');page.locator('#flow-tab').click()
  page.wait_for_function("['SPY','QQQ','IWM'].every(s=>document.querySelector('#df-all-plot-'+s)?._fullLayout?.annotations?.length===8)")
  for width,height in [(1440,1000),(390,844)]:
-  page.set_viewport_size(dict(width=width,height=height))
+  page.set_viewport_size(dict(width=width,height=height));page.wait_for_timeout(500)
   page.screenshot(path=str(out/f'gex-opening-activity-pins-{width}.png'),full_page=True)
   assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
  page.set_viewport_size(dict(width=1440,height=1000))
