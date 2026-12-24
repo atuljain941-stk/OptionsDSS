@@ -181,7 +181,7 @@ def pin_checks(browser,url,out,results):
  page.wait_for_function("document.querySelector('#df-all-plot-SPY')._fullLayout.annotations.length===4")
  page.check('#df-show-opening-pins');page.check('#df-show-activity-pins')
  page.select_option('#df-symbol','SPY')
- page.wait_for_function("document.querySelector('#df-chart')._fullLayout.annotations.length===8")
+ page.wait_for_function("document.querySelector('#df-chart')?._fullLayout?.annotations?.length===8")
  assert 'Volume proxies' in page.locator('#df-pin-status').inner_text()
  assert not errors,errors
  results.append(dict(name='opening OI and 30m activity levels; separate flow; no backdated chart lines; independent toggles; all/single; desktop/mobile',note=note))
