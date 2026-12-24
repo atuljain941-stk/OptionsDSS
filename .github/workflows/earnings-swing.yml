@@ -37,6 +37,7 @@ jobs:
       - run: python tests/query_indicators_regression.py
       - run: python tests/strike_snapshots_regression.py
       - run: python tests/pin_references_regression.py
+      - run: python tests/strike_volume_regression.py
       - run: python tests/gex_refresh_regression.py
       - run: python tests/gex_routes_regression.py
       - run: python tests/notifier_policy_regression.py

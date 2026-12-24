@@ -55,6 +55,7 @@ class StrikeTests(unittest.TestCase):
         self.assertEqual({r['strike'] for r in result['rows']},set(range(90,111)))
         self.assertEqual(result['signature']['strike_window'],10)
         self.assertEqual(len(result['rows']),42)
+        self.assertEqual(len(result['volume_rows']),42)
 
     def test_atm_plus_ten_each_side_and_short_chain(self):
         self.assertEqual(window.select_strikes(range(50,151),100),set(range(90,111)))

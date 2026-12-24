@@ -85,6 +85,7 @@ def _live_chain_rows(symbol, expiry):
                     "type": kind, "strike": strike,
                     "oi": _finite_number(option.get("openInterest")),
                     "volume": _finite_number(option.get("volume")),
+                    "session_volume": _finite_number(option.get("day_volume")),
                     "iv": _finite_number(option.get("impliedVolatility")),
                     "gamma": None, "expiration":expiry,
                     "multiplier": _finite_number(option.get("contract_multiplier"),100),
@@ -188,6 +189,7 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
     if limited:
         rows = clip_rows(rows, spot)
         saved_rows = clip_rows(saved_rows, spot)
+        live_rows = clip_rows(live_rows, spot)
     # OI change enriches the same canonical rows for every plan/overview wall.
     try:
         changes = {(r['type'],float(r['strike'])):r for r in _oi_rows(symbol,expiry)}
@@ -240,6 +242,7 @@ def _canonical_gex_input(symbol, expiry, fallback_spot, fallback_iv=20.0):
     signature['valuation_at'] = valuation_at
     out = {
         "rows": rows, "source": source, "live_error": live_error,
+        "volume_rows": live_rows,
         "live_available": bool(live_rows),
         "spot": spot, "spot_snapshot": spot_snapshot, "iv_atm": iv_atm,
         "signature": signature, "fetched_epoch": now,

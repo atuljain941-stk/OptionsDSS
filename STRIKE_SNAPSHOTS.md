@@ -110,3 +110,17 @@ reconstructing missing observations. The chart API is
 `GET /gex/pin-references?expiry=YYYY-MM-DD`. Lines begin only when their input
 observation was available, preventing a later activity proxy from appearing to
 have been known at the open.
+
+## Market Overview volume chart
+
+Each SPY/QQQ/IWM overview card includes a session-volume-by-strike chart below
+gamma. Calls appear above zero in blue; puts are mirrored below zero in red.
+The vertical units are contracts, with positive contract counts in hover titles.
+Gamma-mode controls do not change volume. Both charts use the same selected
+expiry and existing bounded chain observation, with no additional provider fetch.
+
+The overview retains the provider's session-validated cumulative `day_volume`
+separately from the short capture's trade size. Saved OI and saved volume are
+never substituted for missing current-session volume. Missing sides remain null,
+known zero remains zero, and incomplete coverage is labelled. Overview totals
+and put/call ratios use the same cumulative observations as the new chart.

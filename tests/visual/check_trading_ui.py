@@ -23,7 +23,7 @@ DATA=dict(date=DAY,member_count=223,watchlists=[dict(id=1,name='Options Watchlis
 MONITOR=dict(now=datetime.now().timestamp(),symbols=SYMS,enabled=False,selected=False,telegram=False,mode='classic',alerts=[],rows=[dict(symbol=s,state='Watch',price=p,reason='Near OR low · wait for reaction',anchor=p-.16,support=p-.16,resistance=p+.5,daily=1,weekly=-1,hour=1,quarter=-1,rsidiff90={tf:dict(value=-2.72) for tf in ['2m','15m','1h','2h','4h']}) for s,p in zip(SYMS,PRICES)])
 def gamma(symbol):
  p=PRICES[SYMS.index(symbol)]
- return dict(symbol=symbol,expiry=DAY,gex_quality='OK',top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
+ return dict(symbol=symbol,expiry=DAY,gex_quality='OK',spot=p,volume_quality='COMPLETE',volume_observed_contracts=42,volume_expected_contracts=42,volume_by_strike=[dict(strike=p+i,call=1000+300*i*i,put=700+200*(i-2)**2) for i in range(-10,11)],top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
 def flow(symbol):
  p=PRICES[SYMS.index(symbol)]
  return dict(symbol=symbol,expiry=DAY,status='collecting',seen=100,classified=97,rows=[dict(time=DAY+f'T{9+(30+2*i)//60:02d}:{(30+2*i)%60:02d}:00-05:00',price=p+math.sin(i/5),ema13=p+.3*math.sin(i/7),ema50=p,call=-i*1e6,put=-i*.7e6) for i in range(60)],assessment=dict(status='No qualified reversal',levels=[]),momentum=[],opportunity={})
@@ -217,6 +217,19 @@ def run(out):
    page.set_viewport_size(dict(width=1920,height=1080));response=page.goto(url+'/gex/market-overview');assert response.status==200
    page.wait_for_function("document.querySelectorAll('#grid .card').length===3");page.screenshot(path=str(out/'gex-overview-flask.png'),full_page=True)
    results.append(dict(name='production Flask HTML route',status=response.status,cards=page.locator('#grid .card').count()))
+   assert page.locator('#grid .strike-volume svg').count()==3
+   volumes=page.locator('#grid .strike-volume').evaluate_all('(els)=>els.map(el=>el.innerHTML)')
+   page.locator('[data-mode="split"]').click()
+   assert volumes==page.locator('#grid .strike-volume').evaluate_all('(els)=>els.map(el=>el.innerHTML)')
+   page.locator('[data-mode="net"]').click()
+   for width,height in [(1440,1000),(390,844)]:
+    page.set_viewport_size(dict(width=width,height=height));page.wait_for_timeout(500)
+    assert page.locator('#grid .volume-call').count()==63
+    assert page.locator('#grid .volume-put').count()==63
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.screenshot(path=str(out/f'overview-strike-volume-{width}.png'),full_page=True)
+   results.append(dict(name='session volume for all three ETFs; calls above / puts below zero; independent of gamma mode; desktop/mobile'))
+   page.set_viewport_size(dict(width=1920,height=1080))
    page.locator('#strike-archive').evaluate('(el)=>el.open=true')
    page.wait_for_function("document.querySelector('#strike-archive-status').textContent.includes('Recorder ON')")
    assert page.locator('#strike-archive-enabled').is_checked()
