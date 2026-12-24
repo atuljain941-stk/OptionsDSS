@@ -6,7 +6,7 @@ from .delta_flow import ET, number
 from .mrt_bars import schedule_for
 from .reversal_monitor import candles, fetch
 
-WIDTHS={"2m":2,"15m":15,"1h":60,"2h":120,"4h":240}
+WIDTHS={"2m":2,"5m":5,"15m":15,"1h":60,"2h":120,"4h":240}
 _cache={}
 
 
@@ -27,6 +27,19 @@ def previous_closes(raw,calendar,cut,step,width):
     return candles(raw,calendar,width,step,cut,partial=True).Close.tail(850)
 
 
+def price_distance(bars):
+    """Signed (close-EMA13)/Wilder ATR14, using the same cached OHLC bars."""
+    if bars is None or len(bars)<501:
+        return None
+    from ..scanners.scanner_builder import _ema
+    close=bars.Close.astype(float)
+    previous=close.shift()
+    tr=pd.concat([bars.High-bars.Low,(bars.High-previous).abs(),(bars.Low-previous).abs()],axis=1).max(axis=1)
+    atr=number(tr.ewm(alpha=1/14,adjust=False).mean().iloc[-1])
+    value=number((float(close.iloc[-1])-float(_ema(close,13).iloc[-1]))/atr) if atr and atr>0 else None
+    return round(value,2) if value is not None else None
+
+
 def readings(entry,frames,start,previous,now):
     """Index the display by the candle close, always anchored to the 09:30 open."""
     two,quarter,hour,_=frames
@@ -38,6 +51,14 @@ def readings(entry,frames,start,previous,now):
         cached=entry.setdefault("values",{}).get(label)
         if cached and cached["bar"]==end.isoformat():
             result[label]=cached
+            continue
+        if width==5:
+            five=previous_closes(entry.get('5m_raw'),entry['calendar'],end,5,5)
+            if five.empty or five.index[-1]!=end:
+                continue
+            value=diff(five)
+            if value is not None:
+                result[label]=entry['values'][label]=dict(value=value,bar=end.isoformat())
             continue
         base=two if width==2 else quarter if width==15 else hour
         unit=min(width,60)
@@ -53,7 +74,20 @@ def readings(entry,frames,start,previous,now):
             continue
         value=diff(pd.concat([prior,today]))
         if value is not None:
-            result[label]=entry["values"][label]=dict(value=value,bar=end.isoformat())
+            point=dict(value=value,bar=end.isoformat())
+            if width>=15:
+                try:
+                    prior_bars=entry.get('distance_history',{}).get(label)
+                    if prior_bars is not None and not prior_bars.empty:
+                        current=candles(base,entry['calendar'],width,unit,end,partial=True)
+                        current=current.loc[current.index>previous]
+                        joined=pd.concat([prior_bars,current]).sort_index()
+                        joined=joined.loc[~joined.index.duplicated(keep='last')]
+                        if not joined.empty and joined.index[-1]==end:
+                            point['price_atr']=price_distance(joined)
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    point['price_atr']=None
+            result[label]=entry["values"][label]=point
     return result
 
 
@@ -73,6 +107,22 @@ def build(inputs,day,previous,now):
     for old in _cache.keys()-set(ids.values()):
         del _cache[old]
     entries={s:_cache.setdefault(key,{}) for s,key in ids.items()}
+    five_count=int((now-start)//pd.Timedelta(minutes=5))
+    five_end=start+five_count*pd.Timedelta(minutes=5) if five_count else cut
+    five_due=[s for s,e in entries.items() if e.get('five_end')!=five_end.isoformat()
+              and monotonic()>=e.get('five_retry',0)]
+    if five_due:
+        # Only the newly requested 5m display field needs native 5m history.
+        # Existing five readings retain their execution inputs/cache. This is
+        # the same post-alert display pipeline, never a page-triggered worker.
+        five=fetch(five_due,'5m','30d')
+        for s in five_due:
+            entries[s]['five_retry']=monotonic()+30
+            if s in five and five[s] is not None and not five[s].empty:
+                entries[s]['5m_raw']=five[s]
+                observed=previous_closes(five[s],cal,five_end,5,5)
+                if not observed.empty and observed.index[-1]==five_end:
+                    entries[s]['five_end']=five_end.isoformat()
     cold=[s for s,e in entries.items() if monotonic()>=e.get("retry",0)]
     equities=[s for s in cold if s not in futures.ROOTS]
     if equities:
@@ -99,6 +149,7 @@ def build(inputs,day,previous,now):
     result={}
     for s,(frames,meta) in inputs.items():
         entry=entries[s]
+        entry['calendar']=cal
         try:
             if s in cold:
                 entry["retry"]=monotonic()+1800
@@ -111,11 +162,26 @@ def build(inputs,day,previous,now):
                 entry["2m"]=prior.tail(850)
                 q=meta.get("15m") if s in futures.ROOTS else pullback.prior_quarters(day,s)
                 entry["15m"]=previous_closes(q,cal,cut,15,15)
-                for label,width in list(WIDTHS.items())[2:]:
+                entry['distance_history']={}
+                try:
+                    if q is not None and not q.empty:
+                        entry['distance_history']['15m']=candles(q,cal,15,15,cut,partial=True).tail(850)
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    pass
+                for label,width in WIDTHS.items():
+                    if width<60:
+                        continue
                     entry[label]=previous_closes(hourly.get(s),cal,cut,30 if s in futures.ROOTS else 60,width)
-                if all(not entry[k].empty and entry[k].index[-1]==cut for k in WIDTHS):
+                    try:
+                        raw=hourly.get(s)
+                        if raw is not None and not raw.empty:
+                            entry['distance_history'][label]=candles(raw,cal,width,30 if s in futures.ROOTS else 60,cut,partial=True).tail(850)
+                    except (ValueError,KeyError,TypeError,AttributeError):
+                        pass
+                if all(not entry[k].empty and entry[k].index[-1]==cut for k in WIDTHS if k!='5m'):
                     entry["retry"]=float("inf")
             result[s]=readings(entry,frames,start,cut,now)
         except (KeyError,AttributeError,ValueError,IndexError,TypeError):
             continue
     return result
+

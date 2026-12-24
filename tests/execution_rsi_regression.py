@@ -27,6 +27,7 @@ class Cards(unittest.TestCase):
         cls.stock=frame(opens[:-1],60,7)
         cls.future=frame(opens[:-1],30,13)
         cls.quarter=frame(opens[-28:-1],15,26)
+        cls.five=frame(opens[-15:],5,78)
         cls.frames=(frame(opens[-5:],2,195),frame(opens[-1:],15,26),frame(opens[-1:],60,7),0)
         cls.inputs={'SPY':(cls.frames,{}),'/ES':(cls.frames,{'contract':'/ESH7','stream':'/ESH27:XCME','15m':cls.quarter})}
 
@@ -38,7 +39,7 @@ class Cards(unittest.TestCase):
         for mock in [patch.object(metrics,'schedule_for',return_value=self.cal),
                      patch.object(metrics.pullback,'seeds'),patch.object(metrics.pullback,'prior_quarters',return_value=self.quarter),
                      patch('oiapp.services.market_data_access.history',return_value=self.stock),
-                     patch.object(metrics,'fetch',side_effect=AssertionError('unexpected download'))]:
+                     patch.object(metrics,'fetch',side_effect=lambda names,tf,period:{name:self.five for name in names} if tf=='5m' else (_ for _ in ()).throw(AssertionError('unexpected download')))]:
             mock.start()
             self.addCleanup(mock.stop)
 
@@ -51,7 +52,7 @@ class Cards(unittest.TestCase):
         values=self.build(now)
         for sym in self.inputs:
             self.assertEqual(list(values[sym]),list(metrics.WIDTHS))
-            self.assertEqual([v["bar"][11:16] for v in values[sym].values()],['13:28','13:15','12:30','11:30','16:00'])
+            self.assertEqual([v["bar"][11:16] for v in values[sym].values()],['13:28','13:25','13:15','12:30','11:30','16:00'])
             self.assertEqual(values[sym]['4h']['bar'][:10],SESSION[1])
         updated=self.build(now.replace(minute=30))
         self.assertTrue(all(v["bar"][11:16]=='13:30' for v in updated["SPY"].values()))
@@ -74,6 +75,23 @@ class Cards(unittest.TestCase):
         for s,data in self.build(NOW).items():
             self.assertEqual(data['2m']['bar'][11:16],'10:00')
 
+    def test_signed_price_distance_and_scale_invariance(self):
+        index=pd.date_range('2026-01-01',periods=650,freq='h',tz=r.ET)
+        for sign in (1,-1):
+            close=pd.Series(1000+sign*np.arange(650)*.1,index=index)
+            bars=pd.DataFrame(dict(Open=close,High=close+1,Low=close-1,Close=close))
+            self.assertAlmostEqual(metrics.price_distance(bars),sign*.3,places=2)
+            self.assertEqual(metrics.price_distance(bars),metrics.price_distance(bars*10))
+        flat=pd.DataFrame({k:100. for k in ['Open','High','Low','Close']},index=index)
+        self.assertIsNone(metrics.price_distance(flat))
+
+    def test_native_five_minute_data_is_reused_until_next_close(self):
+        with patch.object(metrics,'fetch',side_effect=lambda names,tf,period:{name:self.five for name in names} if tf=='5m' else {}) as native:
+            self.build(NOW)
+            self.build(NOW.replace(minute=2))
+            calls=[call for call in native.call_args_list if call.args[1]=='5m']
+            self.assertEqual(len(calls),1)
+
     def test_storage(self):
         etf.configure(dict(enabled=True,telegram=False,symbols=['SPY','/ES']))
         rows={s:dict(state="Wait",rsidiff90=v,expires=NOW.timestamp()+20) for s,v in self.build(NOW).items()}
@@ -81,7 +99,7 @@ class Cards(unittest.TestCase):
             etf.record(c,NOW,rows,etf.preferences(c))
         with patch.object(metrics,'build') as calc:
             for row in etf.view(NOW)["rows"]:
-                self.assertEqual(len(row["rsidiff90"]),5)
+                self.assertEqual(len(row["rsidiff90"]),6)
             calc.assert_not_called()
 
     def test_scheduled_card(self):
@@ -96,4 +114,5 @@ class Cards(unittest.TestCase):
             row=etf.view(now)['rows'][0]
             self.assertEqual(row['state'],'Watch')
             self.assertEqual(row['rsidiff90']['2h']['bar'][11:16],'11:30')
-            self.assertEqual(len(row['rsidiff90']),5)
+            self.assertEqual(len(row['rsidiff90']),6)
+

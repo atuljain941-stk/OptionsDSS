@@ -124,3 +124,24 @@ separately from the short capture's trade size. Saved OI and saved volume are
 never substituted for missing current-session volume. Missing sides remain null,
 known zero remains zero, and incomplete coverage is labelled. Overview totals
 and put/call ratios use the same cumulative observations as the new chart.
+
+## Compact Market Overview cards
+
+The default card shows six shared Trading Command Center RSIDiff90 readings
+(2m, 5m, 15m, 1h, 2h, 4h), followed immediately by signed
+`(Close - EMA13) / Wilder ATR14` for 15m, 1h, 2h and 4h. It reads the existing
+`/momentum-radar/etfs` response; viewing the overview never starts a scanner,
+indicator worker or Delta Flow collector. Missing shared readings remain dashes.
+The shared post-alert display pipeline adds native 5m history only for the
+previously missing 5m field, cached by completed bucket; the other five RSI
+readings retain their original formulas and inputs. ATR distances reuse its
+existing OHLC history without additional candle requests. TCC displays all six
+RSI timeframes too. Both screens show the exact same shared RSI values.
+
+Only the top two scored call OI walls and top two put OI walls, balance pin,
+max pain and gamma flip remain as default text metrics, alongside gamma and
+volume charts. Commentary, scores, regime, other metrics and next-expiry
+interpretation live in a native details panel, collapsed on first load.
+An intentionally opened panel remains open across ordinary chart refreshes.
+Live Delta Flow collectors stay opt-in; the separate half-hour research
+recorder remains on by default as requested.

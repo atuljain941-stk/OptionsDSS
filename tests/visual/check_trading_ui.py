@@ -20,12 +20,12 @@ sys.path.insert(0,str(ROOT/'tests'))
 from gex_route_fixture import create_route_app
 GEX_APP=create_route_app()
 DATA=dict(date=DAY,member_count=223,watchlists=[dict(id=1,name='Options Watchlist')],watchlist=1,default_watchlist=1,markets=[dict(symbol=s,close=PRICES[i] if i<3 else 25,d1=1.15,d5=3.13,as_of=DAY) for i,s in enumerate(SYMS+['^VIX','^TNX','DX-Y.NYB','CL=F'])],sectors=[dict(symbol=s,name=s+' sector',quadrant=i%4+1,quad_label=['BULLISH','RECOVERING','EXTENDED','BEARISH'][i%4],d5=2,rsi_diff=10,as_of=DAY,leaders=[dict(symbol=x,relative5=2) for x in ['AAA','BBB','CCC']]) for i,s in enumerate(SECTORS)],plan=None,errors={},past_earnings=[],upcoming_earnings=[],focus=[],previous_earnings=[],previous_session=DAY)
-MONITOR=dict(now=datetime.now().timestamp(),symbols=SYMS,enabled=False,selected=False,telegram=False,mode='classic',alerts=[],rows=[dict(symbol=s,state='Watch',price=p,reason='Near OR low · wait for reaction',anchor=p-.16,support=p-.16,resistance=p+.5,daily=1,weekly=-1,hour=1,quarter=-1,rsidiff90={tf:dict(value=-2.72) for tf in ['2m','15m','1h','2h','4h']}) for s,p in zip(SYMS,PRICES)])
+MONITOR=dict(now=datetime.now().timestamp(),symbols=SYMS,enabled=False,selected=False,telegram=False,mode='classic',alerts=[],rows=[dict(symbol=s,state='Watch',price=p,reason='Near OR low · wait for reaction',anchor=p-.16,support=p-.16,resistance=p+.5,daily=1,weekly=-1,hour=1,quarter=-1,rsidiff90={tf:dict(value=-2.72,price_atr=-.65,bar=DAY+'T10:00:00-05:00') for tf in ['2m','5m','15m','1h','2h','4h']}) for s,p in zip(SYMS,PRICES)])
 def gamma(symbol):
  p=PRICES[SYMS.index(symbol)]
  volumes=[dict(strike=p+i,call=1000+300*i*i,put=700+200*(i-2)**2) for i in range(-10,11)]
  gamma_rows=[dict(strike=p+i,call=(12-abs(i))*1e6,put=(11-abs(i+1))*1e6) for i in range(-10,11)]
- return dict(symbol=symbol,expiry=DAY,dte=0,chain_source='Synthetic layout fixture',regime='Synthetic fixture',location='Selected strike window',trade_read='Synthetic data for layout verification',gex_quality='OK',spot=p,volume_quality='COMPLETE',volume_observed_contracts=42,volume_expected_contracts=42,volume_by_strike=volumes,gamma_by_strike=gamma_rows,gamma_totals=dict(call=sum(r['call'] for r in gamma_rows),put=sum(r['put'] for r in gamma_rows)),live_volume=dict(quality='COMPLETE',call_volume=sum(r['call'] for r in volumes),put_volume=sum(r['put'] for r in volumes)),top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
+ return dict(symbol=symbol,expiry=DAY,dte=0,chain_source='Synthetic layout fixture',regime='Synthetic fixture',location='Selected strike window',trade_read='Synthetic data for layout verification',gex_quality='OK',spot=p,pin=p,max_pain=p-.5,gamma_flip=p+.25,oi_walls=dict(calls=[dict(strike=p+i,oi=21000-i*1000) for i in (1,2)],puts=[dict(strike=p-i,oi=23000-i*1000) for i in (1,2)]),volume_quality='COMPLETE',volume_observed_contracts=42,volume_expected_contracts=42,volume_by_strike=volumes,gamma_by_strike=gamma_rows,gamma_totals=dict(call=sum(r['call'] for r in gamma_rows),put=sum(r['put'] for r in gamma_rows)),live_volume=dict(quality='COMPLETE',call_volume=sum(r['call'] for r in volumes),put_volume=sum(r['put'] for r in volumes)),top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
 def flow(symbol):
  p=PRICES[SYMS.index(symbol)]
  return dict(symbol=symbol,expiry=DAY,status='collecting',seen=100,classified=97,rows=[dict(time=DAY+f'T{9+(30+2*i)//60:02d}:{(30+2*i)%60:02d}:00-05:00',price=p+math.sin(i/5),ema13=p+.3*math.sin(i/7),ema50=p,call=-i*1e6,put=-i*.7e6) for i in range(60)],assessment=dict(status='No qualified reversal',levels=[]),momentum=[],opportunity={})
@@ -221,6 +221,15 @@ def run(out):
    results.append(dict(name='production Flask HTML route',status=response.status,cards=page.locator('#grid .card').count()))
    assert page.locator('#grid .strike-volume svg').count()==3
    assert page.locator('#grid .gamma').count()==3
+   page.wait_for_function("document.querySelectorAll('#grid .overview-rsi').length===3 && [...document.querySelectorAll('#grid .overview-rsi')].every(el=>el.textContent.includes('-2.72'))")
+   assert page.locator('#grid .overview-rsi b').count()==30
+   assert page.locator('#grid .overview-atr').count()==3
+   assert page.locator('#grid .overview-commentary[open]').count()==0
+   assert page.locator('#grid .clock:visible').count()==0
+   assert page.locator('#grid .overview-key-levels').count()==3
+   page.locator('#grid .overview-commentary summary').first.click()
+   assert page.locator('#grid .overview-commentary[open]').count()==1
+   page.locator('#grid .overview-commentary summary').first.click()
    volumes=page.locator('#grid .strike-volume').evaluate_all('(els)=>els.map(el=>el.innerHTML)')
    page.locator('[data-mode="split"]').click()
    assert volumes==page.locator('#grid .strike-volume').evaluate_all('(els)=>els.map(el=>el.innerHTML)')
@@ -231,7 +240,7 @@ def run(out):
     assert page.locator('#grid .volume-put').count()==63
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.screenshot(path=str(out/f'overview-strike-volume-{width}.png'),full_page=True)
-   results.append(dict(name='session volume for all three ETFs; calls above / puts below zero; independent of gamma mode; desktop/mobile'))
+   results.append(dict(name='compact ETF overview; shared six TCC RSI values and four ATR distances; top-two OI walls; collapsed commentary; gamma/volume; desktop/mobile'))
    page.set_viewport_size(dict(width=1920,height=1080))
    page.locator('#strike-archive').evaluate('(el)=>el.open=true')
    page.wait_for_function("document.querySelector('#strike-archive-status').textContent.includes('Recorder ON')")
