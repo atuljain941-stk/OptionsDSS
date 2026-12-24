@@ -232,7 +232,9 @@ def run(out):
    page.on('request',lambda request:reads.append(request.url) if '/gex/shared-indicators' in request.url else None)
    page.evaluate("gexRefresh.setOverride('overview','15')")
    page.wait_for_function("!gexRefresh.state().running.includes('overview')")
-   page.wait_for_timeout(16000)
+   # The configured cross-tab lag can delay the first refresh. Observe two
+   # real requests instead of assuming the override starts synchronously.
+   page.wait_for_event('request',predicate=lambda request:'/gex/shared-indicators' in request.url and len(reads)>=2,timeout=35000)
    assert len(reads)>=2,reads
    page.select_option('#interval','0')
    page.locator('#grid .overview-commentary summary').first.click()
