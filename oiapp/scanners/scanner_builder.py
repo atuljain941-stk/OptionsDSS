@@ -8770,6 +8770,12 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
     if isinstance(node, FuncCallNode):
         fname = node.name.lower().strip()
         args = node.args
+        from ..services.query_indicators import INDICATORS
+        if fname in INDICATORS:
+            args2, tf = _split_timeframe_args(list(args), tf_default)
+            if args2:
+                raise ValueError(f'{fname}([timeframe]) accepts only an optional timeframe')
+            return _series_at(ctx,fname,shift=shift,tf_default=tf)
         if fname in {'cisdthenmss', 'cisdthenmssinfo'}:
             from ..services.price_action_patterns import sequence_value
             values = [_eval(a, ctx, shift=shift, tf_default=tf_default, stack=stack) for a in args]
