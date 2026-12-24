@@ -92,7 +92,10 @@ def readings(entry,frames,start,previous,now):
 
 
 def warm(inputs,day):
+    # The pre-alert path must be guaranteed not to fetch display history.
+    # If a 5m request could be admitted, defer build() until after delivery.
     return all(monotonic()<_cache.get((day,s,meta.get("contract")),{}).get("retry",0)
+               and monotonic()<_cache.get((day,s,meta.get("contract")),{}).get("five_retry",0)
                for s,(_,meta) in inputs.items())
 
 

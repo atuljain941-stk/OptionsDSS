@@ -92,6 +92,13 @@ class Cards(unittest.TestCase):
             calls=[call for call in native.call_args_list if call.args[1]=='5m']
             self.assertEqual(len(calls),1)
 
+    def test_display_fetch_is_deferred_until_after_alert_delivery(self):
+        self.build(NOW)
+        for entry in metrics._cache.values():
+            entry['retry']=float('inf')
+            entry['five_retry']=0
+        self.assertFalse(metrics.warm(self.inputs,DAY))
+
     def test_storage(self):
         etf.configure(dict(enabled=True,telegram=False,symbols=['SPY','/ES']))
         rows={s:dict(state="Wait",rsidiff90=v,expires=NOW.timestamp()+20) for s,v in self.build(NOW).items()}
