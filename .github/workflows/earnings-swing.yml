@@ -25,6 +25,7 @@ jobs:
       - run: python tests/mtf_sweep_cisd_regression.py
       - run: python tests/price_action_patterns_regression.py
       - run: python tests/scanner_help_regression.py
+      - run: python tests/mother_range_regression.py
       - run: python tests/trading_center_regression.py
       - run: python tests/oi_reliability_regression.py
       - run: python tests/premarket_action_regression.py

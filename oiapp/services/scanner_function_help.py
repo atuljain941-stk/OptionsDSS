@@ -498,6 +498,36 @@ def enrich(catalog, sources, parse, render):
     mtf['fields']=field_metadata([(name,kind,descriptions.get(name,name.replace('_',' ').capitalize()+'.'))
                                  for kind,names in mtf_types.items() for name in names])
 
+    from .mother_range import FIELDS as mother_fields
+    mother=by_name['motherrange']
+    mother.update(category='Price Action / Mother and Inside Bars',
+        help=('MotherRange uses configurable setupTF and lower triggerTF. A mother must have high-low range '
+              '>= strength times the mean high-low range of avgBars completed setup candles BEFORE it; '
+              'the mother itself is excluded. Defaults: 1w, 1h, 1.5x and 60. Insufficient baseline or zero '
+              'average cannot qualify. Keep the original strong mother while subsequent setup candles '
+              'stay STRICTLY inside it; they may expand relative to each other. Boundary equality or a '
+              'breach resets the mother. The MOST RECENT inside high/low supplies the breakout level. '
+              'Only completed trigger closes qualify, with the prior trigger close on the inside side. '
+              'Setup context is frozen for the containing setup bucket, including its final trigger close. '
+              'Shift/Lookback step completed triggerTF candles. Intraday candles use the notifier session; '
+              'daily and coarser candles use regular sessions. Missing/misaligned/stale data fails closed. '
+              'No provider IO or automatic alert-source startup. Legacy numeric (field, maxWeeks, minInside) '
+              'calls still select weekly/hourly defaults and apply the strength requirement.'),
+        examples=['MotherRange("bull_break", "1w", "1h", 52, 1, 1.5, 60)',
+                  'MotherRange("bear_break", "1w", "1h", 52, 1, 1.5, 60)',
+                  'MotherRange("bull_break", "1d", "1h", 52, 1, 1.5, 60)',
+                  'MotherRange("bear_break", "4h", "15m", 52, 2, 1.5, 60)',
+                  'MotherRange("mother_range_multiple", "1w", "1h")',
+                  'MotherRange("inside_high", "1w", "1h")'],
+        parameters=[parameter('field','Output field; see fields below.',optional=False),
+                    parameter('setupTF','Mother/inside timeframe: 15m, 1h, 2h, 4h, 1d, 1w, 1m or 3m. Must exceed triggerTF.','1w'),
+                    parameter('triggerTF','Lower confirmation timeframe: 5m, 15m, 1h, 2h, 4h, 1d, 1w or 1m.','1h'),
+                    parameter('maxBars','Maximum mother age in setup candles, 1–520; not elapsed weeks unless setupTF=1w.',52),
+                    parameter('minInside','Minimum consecutive inside setup candles, 1–maxBars.',1),
+                    parameter('strength','Minimum mother high-low / prior average high-low; positive.',1.5),
+                    parameter('avgBars','Prior setup candles in the average, excluding the mother; 1–520.',60)],
+        fields=field_metadata([(name,kind,description) for name,(kind,description) in mother_fields.items()]))
+
     def visit(node):
         if hasattr(node,'args') and hasattr(node,'name'):
             entry=by_name.get(node.name.lower())
@@ -590,3 +620,4 @@ def enrich(catalog, sources, parse, render):
             if call is not None:
                 entry['insert_text']=example if call is root else render(call)
                 break
+

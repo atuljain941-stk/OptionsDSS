@@ -22,6 +22,7 @@ from flask import Blueprint, jsonify, render_template, request
 
 from ..scanners.watchlist_manager import _ensure_tables as _ensure_watchlist_tables
 from ..services.mtf_sweep_presets import PRESETS as _MTF_SWEEP_PRESETS, columns as _mtf_sweep_columns
+from ..services.mother_range import PRESETS as _MOTHER_RANGE_PRESETS
 from ..services.price_action_presets import PRESETS as _PRICE_ACTION_PRESETS, columns as _price_action_columns
 from ..services.fundamentals import beta_info, get_beta
 from .earnings_calendar import get_earnings_info
@@ -333,6 +334,13 @@ FUNCTION_CATALOG.append({
     'return_type':'field-dependent','format':'raw','unit':'field-defined',
     'help':'Fields: match, weekly_bias, daily_bias, alignment, cisd_triggered, cisd_direction, sweep_level, cisd_level, invalidation, target, rr, structure_break, new_alignment, data_status. Shift/Lookback steps completed 1H bars.'})
 
+FUNCTION_CATALOG.append({
+    'name':'MotherRange',
+    'signature':'MotherRange(field[, setupTF=1w, triggerTF=1h, maxBars=52, minInside=1, strength=1.5, avgBars=60])',
+    'description':'Strong mother and inside candles on setupTF; completed triggerTF crosses the MOST RECENT inside high/low. Mother range >= strength times the preceding avgBars average.',
+    'return_type':'field-dependent','format':'raw','unit':'field-defined',
+    'help':'Both timeframes are parameters. Defaults: weekly setup, hourly trigger, mother range >=1.5x preceding 60 ranges. Shift/Lookback steps completed trigger candles. Legacy numeric calls remain supported.'})
+
 # Enrich autocomplete metadata with return type/unit/help. Keep the core
 # catalog compact above and apply metadata here so every API/catalog consumer
 # gets the same hover-help contract.
@@ -543,6 +551,7 @@ BUILTIN_SCANNERS = [
     {"name": "EMA13 Bounce 3M Tolerance", "category": "Price action / Trend", "description": "Same as EMA13 Bounce 3M Exact but allows the quarterly low to sit within 1% above EMA13 as a near-touch, since real data rarely hits a moving average to the exact tick", "query_text": 'close[3m] > ema(close, 13, "3m") AND low[3m] <= ema(close, 13, "3m") * 1.01'},
 ]
 
+BUILTIN_SCANNERS.extend(_MOTHER_RANGE_PRESETS)
 BUILTIN_SCANNERS.extend({**p,'category':'Price action / MTF CISD'} for p in _MTF_SWEEP_PRESETS)
 BUILTIN_SCANNERS.extend({**p,'category':'Price action / Ordered CISD and flags'} for p in _PRICE_ACTION_PRESETS)
 
@@ -737,7 +746,7 @@ def _seed_builtin_scanners(con: Optional[sqlite3.Connection] = None):
             """,
             [(name, desc, q, json.dumps([]), "SPY") for name, desc, q in rows],
         )
-        for preset in [*_MTF_SWEEP_PRESETS, *(p for p in _PRICE_ACTION_PRESETS if p.get('columns'))]:
+        for preset in [*_MOTHER_RANGE_PRESETS, *_MTF_SWEEP_PRESETS, *(p for p in _PRICE_ACTION_PRESETS if p.get('columns'))]:
             con.execute("UPDATE scanner_definitions SET result_columns_json=? WHERE name=? AND (result_columns_json IS NULL OR trim(result_columns_json) IN ('','[]'))",
                         (json.dumps(preset['columns']),preset['name']))
     finally:
@@ -7388,6 +7397,12 @@ def _required_timeframes(node: Node) -> List[str]:
             if fname in {'cisdthenmss', 'cisdthenmssinfo'}:
                 tf_pos = 1 if fname == 'cisdthenmss' else 2
                 tfs.add(_normalize_tf(n.args[tf_pos].value) if len(n.args)>tf_pos and isinstance(n.args[tf_pos],StringNode) else '1h')
+            if fname == 'motherrange':
+                from ..services.mother_range import settings as mother_settings
+                if any(not isinstance(a,(StringNode,NumberNode)) for a in n.args[1:]):
+                    raise ValueError('MotherRange settings must be quoted timeframes or numeric literals')
+                setup,trigger,*_=mother_settings([a.value for a in n.args[1:]])
+                tfs.update((setup,trigger))
             if fname == 'mtfsweepcisd':
                 from ..services.mtf_sweep_cisd import BIAS_FIELDS
                 field=n.args[0].value.lower() if n.args and isinstance(n.args[0],StringNode) else None
@@ -7548,6 +7563,8 @@ def _scan_timeframe_snapshot(symbol, benchmark, tf, pattern_tf=None, bar_offset=
         def refreshed(sym):
             if tf=="1d" and pattern_tf is None:
                 return scan_prices.query_daily(sym,history(sym,"1d"))
+            if tf in ("5m","15m"):
+                return scan_prices.native_intraday(sym,tf)
             if tf in ("1d","1w","1h","2h","4h"):
                 return history(sym,tf)
             return _resample_ohlcv(history(sym,"1d"),"3ME" if tf=="3m" else "ME")
@@ -7681,7 +7698,7 @@ def _price_only_filter(node):
         from ..services.query_indicators import INDICATORS
         if _normalize_indicator(node.name) in INDICATORS:
             return all(_price_only_filter(arg) for arg in node.args)
-        return node.name.lower().strip() in {"cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+        return node.name.lower().strip() in {"cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","motherrange","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
             "rangecompression","atrcompression","volumedryup","strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout",
             "iscupandhandle","is_cup_and_handle","isinvertedcupandhandle","cuphandledeveloping","invertedcuphandledeveloping",
             "strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout",
@@ -7924,7 +7941,7 @@ _COST_TIER_CHEAP_LOOKUP = {
 }
 _COST_TIER_INDICATOR = {
     "cisdthenmss", "cisdthenmssinfo", "isbullflag", "is_bull_flag", "isbearflag", "is_bear_flag",
-    "mtfsweepcisd",
+    "mtfsweepcisd", "motherrange",
     "rsi", "ema", "sma", "macd", "adx", "rsidiff90", "rsidiff90sma",
     "highest", "lowest", "stddev", "average", "atr", "vwap",
     "distancefromresistance", "distancefromsupport", "resistancestrength",
@@ -8788,6 +8805,12 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
             defaults[:len(values)] = values
             defaults[1] = _normalize_tf(defaults[1])
             return sequence_value(ctx, field, *defaults, shift=shift)
+        if fname == 'motherrange':
+            from ..services.mother_range import query_value
+            if not args:
+                raise ValueError('MotherRange requires an output field')
+            values=[_eval(a,ctx,shift=shift,tf_default=tf_default,stack=stack) for a in args]
+            return query_value(ctx,values[0],values[1:],shift)
         if fname == 'mtfsweepcisd':
             from ..services.mtf_sweep_cisd import query_value
             if not args:

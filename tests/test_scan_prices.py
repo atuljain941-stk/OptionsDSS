@@ -113,3 +113,37 @@ class TestScanPrices(TestCase):
             stack.enter_context(patch.object(sb,"_history",return_value=raw))
             self.assertEqual(sb.api_run()["count"],0)
             self.assertEqual(self.download.call_count,1)
+
+
+class TestNativeIntraday(TestCase):
+    def setUp(self):
+        self.now=at('10:31')
+        self.cal=pd.DataFrame({'market_open':[at('09:30')],'market_close':[at('16:00')]},
+                              index=pd.to_datetime(['2026-12-18']))
+        self.raw=pd.DataFrame([[100,102,99,101,500]]*13,
+                              index=pd.date_range(at('09:30'),periods=13,freq='5min'),columns=prices.COLS)
+        self.item={'quote':{'observed':self.now.isoformat()}}
+        token=prices._active.set({'items':{'SPY':self.item}})
+        self.addCleanup(prices._active.reset,token)
+        p=patch.object(prices,'schedule_for',return_value=self.cal);p.start();self.addCleanup(p.stop)
+        p=patch.object(prices.alert_source_policy,'current',return_value={'refresh_before_run':True});p.start();self.addCleanup(p.stop)
+
+    def test_native_five_minute_fetch_filters_forming_bar_and_reuses_query_item(self):
+        with patch.object(prices.yf,'download',return_value=self.raw) as fetch:
+            a=prices.native_intraday('SPY','5m');b=prices.native_intraday('SPY','5m')
+            self.assertEqual(len(a),12);self.assertEqual(a.index[-1],at('10:25'))
+            self.assertEqual(fetch.call_count,1);self.assertEqual(fetch.call_args.kwargs['interval'],'5m')
+            a.iloc[-1,0]=1;self.assertNotEqual(a.iloc[-1,0],b.iloc[-1,0])
+
+    def test_missing_native_latest_bucket_cannot_fall_back_to_hourly_or_stale_data(self):
+        with patch.object(prices.yf,'download',return_value=self.raw.iloc[:-2]),self.assertRaises(ValueError):
+            prices.native_intraday('SPY','5m')
+        self.assertNotIn('5m',self.item['native_intraday'])
+
+    def test_extended_native_request_uses_explicit_session(self):
+        extended=pd.DataFrame({'market_open':[at('04:00')],'market_close':[at('20:00')]},index=self.cal.index)
+        self.item['quote']['observed']=at('05:01').isoformat()
+        raw=self.raw.iloc[:5].copy();raw.index=pd.date_range(at('04:00'),periods=5,freq='15min')
+        with patch.object(prices.alert_source_policy,'current',return_value={'candle_session':'extended'}),patch.object(prices,'_extended_calendar',return_value=extended),patch.object(prices.yf,'download',return_value=raw) as fetch:
+            a=prices.native_intraday('SPY','15m')
+            self.assertEqual(a.index[-1],at('04:45'));self.assertTrue(fetch.call_args.kwargs['prepost'])
