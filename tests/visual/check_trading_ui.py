@@ -117,7 +117,11 @@ def fault_checks(browser,url,out,results):
  page.on('pageerror',lambda e:errors.append(str(e)))
  page.on('request',lambda request:posts.append(request.url) if request.method=='POST' and '/api/delta-flow?' in request.url else None)
  page.goto(url+'/gex/market-overview');page.select_option('#global-lag','0')
- page.locator('#flow-tab').click();page.locator('#df-start').click()
+ page.locator('#flow-tab').click()
+ # The scheduler's idle/off state can already be true before it dispatches
+ # this manual mutation. Wait for its actual response before counting POSTs.
+ with page.expect_response(lambda response: response.request.method=='POST' and '/api/delta-flow?' in response.url):
+  page.locator('#df-start').click()
  page.wait_for_function("document.querySelector('#global-refresh-status').textContent.includes('0DTE: Off') && gexRefresh.state().running.length===0")
  assert len(posts)==1,posts
  page.locator('#global-collect-start').click()
