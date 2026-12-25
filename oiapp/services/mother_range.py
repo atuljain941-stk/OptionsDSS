@@ -8,10 +8,10 @@ from .mrt_bars import schedule_for
 from .price_action_patterns import integer
 
 ET = 'America/New_York'
-MINUTES = {'5m':5, '15m':15, '1h':60, '2h':120, '4h':240}
+MINUTES = {'2m':2, '5m':5, '15m':15, '1h':60, '2h':120, '4h':240}
 PERIODS = {'1d':'D', '1w':'W-SUN', '1m':'M', '3m':'Q-DEC'}
 TIMEFRAMES = tuple(MINUTES)+tuple(PERIODS)
-ALIASES = {'5min':'5m','15min':'15m','60m':'1h','1hour':'1h','daily':'1d','weekly':'1w','1wk':'1w','monthly':'1m','1mo':'1m','quarterly':'3m'}
+ALIASES = {'2min':'2m','2minute':'2m','2minutes':'2m','5min':'5m','15min':'15m','60m':'1h','1hour':'1h','daily':'1d','weekly':'1w','1wk':'1w','monthly':'1m','1mo':'1m','quarterly':'3m'}
 FIELDS = {
     'active': ('boolean', 'A strong mother with at least minInside completed inside candles.'),
     'mother_high': ('price', 'High of the original strong mother candle.'),

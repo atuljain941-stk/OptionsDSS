@@ -135,6 +135,14 @@ class TestNativeIntraday(TestCase):
             self.assertEqual(fetch.call_count,1);self.assertEqual(fetch.call_args.kwargs['interval'],'5m')
             a.iloc[-1,0]=1;self.assertNotEqual(a.iloc[-1,0],b.iloc[-1,0])
 
+    def test_native_two_minute_fetch_is_not_derived_from_five_minute_bars(self):
+        raw=pd.DataFrame([[100,102,99,101,500]]*31,
+                         index=pd.date_range(at('09:30'),periods=31,freq='2min'),columns=prices.COLS)
+        with patch.object(prices.yf,'download',return_value=raw) as fetch:
+            a=prices.native_intraday('SPY','2m')
+            self.assertEqual(len(a),30);self.assertEqual(a.index[-1],at('10:28'))
+            self.assertEqual(fetch.call_args.kwargs['interval'],'2m')
+
     def test_missing_native_latest_bucket_cannot_fall_back_to_hourly_or_stale_data(self):
         with patch.object(prices.yf,'download',return_value=self.raw.iloc[:-2]),self.assertRaises(ValueError):
             prices.native_intraday('SPY','5m')

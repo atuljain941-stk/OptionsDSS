@@ -6,7 +6,7 @@ result columns. Do not guess executable arguments from display signatures.
 from copy import deepcopy
 
 
-TIMEFRAME_HELP = ('Supported: 5m, 15m, 1h, 2h, 4h, 1d, 1w, 1m (monthly), '
+TIMEFRAME_HELP = ('Supported: 2m, 5m, 15m, 1h, 2h, 4h, 1d, 1w, 1m (monthly), '
                   '3m (quarterly). Completion assumes regular-session NYSE equities; '
                   'check last_completed_at for stale cached data.')
 
@@ -521,12 +521,50 @@ def enrich(catalog, sources, parse, render):
                   'MotherRange("inside_high", "1w", "1h")'],
         parameters=[parameter('field','Output field; see fields below.',optional=False),
                     parameter('setupTF','Mother/inside timeframe: 15m, 1h, 2h, 4h, 1d, 1w, 1m or 3m. Must exceed triggerTF.','1w'),
-                    parameter('triggerTF','Lower confirmation timeframe: 5m, 15m, 1h, 2h, 4h, 1d, 1w or 1m.','1h'),
+                    parameter('triggerTF','Lower confirmation timeframe: 2m, 5m, 15m, 1h, 2h, 4h, 1d, 1w or 1m.','1h'),
                     parameter('maxBars','Maximum mother age in setup candles, 1–520; not elapsed weeks unless setupTF=1w.',52),
                     parameter('minInside','Minimum consecutive inside setup candles, 1–maxBars.',1),
                     parameter('strength','Minimum mother high-low / prior average high-low; positive.',1.5),
                     parameter('avgBars','Prior setup candles in the average, excluding the mother; 1–520.',60)],
         fields=field_metadata([(name,kind,description) for name,(kind,description) in mother_fields.items()]))
+
+    from .price_action_entry import FIELDS as pa_fields
+    pa=by_name['priceactionentry']
+    pa.update(category='Price Action / MTF Entries',
+        help=('Pure-price MTF sequences with a completed setup candle and STRICTLY LATER, fully available entry bars. '
+              'reclaim: setup sweeps prior levelBars low/high and closes back inside; entry waits for a confirmed '
+              'three-bar higher-low/lower-high near that level, then a close through its preceding entry-bar structure. '
+              'break_retest: setup closes beyond prior levelBars high/low; FIRST entry retest holds the level and '
+              'a LATER candle closes through the frozen retest extreme. '
+              'impulse_inside: directional mother range >=strength times previous avgBars average range, excluding '
+              'mother. Its directional body is >=50% of range and close is in the directional outer quarter; '
+              'subsequent inside setup candles remain within maxRetracePct of its extreme. Entry crosses '
+              'the latest inside level, retests on a LATER bar, then confirms on a STILL LATER close. '
+              'Setup levels stay frozen for each sequence. Expiry counts entry candles. Equality and wicks do not '
+              'confirm; invalidation or missing data suppresses the event. match is true only on the confirming '
+              'entry close; event ID stays stable. Shift/Lookback replays entry candles without future setup data. '
+              'Intraday source sessions follow notifier settings; daily and coarser use regular NYSE sessions. '
+              'room_r is advisory distance to an observed price obstacle, not predicted return or a mandatory '
+              'filter. No automatic stop, target, execution, alert-source enablement or new background job.'),
+        examples=['PriceActionEntry("match", "reclaim", "bull", "15m", "2m")',
+                  'PriceActionEntry("match", "reclaim", "bear", "1d", "1h")',
+                  'PriceActionEntry("match", "break_retest", "bull", "1h", "5m")',
+                  'PriceActionEntry("match", "break_retest", "bear", "15m", "2m")',
+                  'PriceActionEntry("match", "impulse_inside", "bull", "1w", "1h")',
+                  'PriceActionEntry("invalidation", "impulse_inside", "bear", "4h", "15m")'],
+        parameters=[parameter('field','Output field; see fields below.',optional=False),
+                    parameter('pattern','reclaim, break_retest or impulse_inside.','reclaim'),
+                    parameter('side','bull or bear.','bull'),
+                    parameter('setupTF','Higher setup/reference timeframe.','15m'),
+                    parameter('entryTF','Lower confirmation timeframe; native 2m supported.','2m'),
+                    parameter('levelBars','Prior setup bars defining reference levels; max mother age for impulse, 2–520.',20),
+                    parameter('maxWait','Entry candles allowed after setup availability, 3–200.',12),
+                    parameter('retestPct','Level proximity zone in PERCENT, 0–5; 0.10 means 0.10%.',0.10),
+                    parameter('strength','Impulse mother range / prior average range, positive.',1.5),
+                    parameter('avgBars','Prior setup ranges averaged for impulse strength, 1–520.',60),
+                    parameter('minInside','Inside setup candles for impulse, 1–levelBars.',1),
+                    parameter('maxRetracePct','Maximum impulse wick retracement, >0 to 100%; 50% default.',50)],
+        fields=field_metadata([(name,kind,description) for name,(kind,description) in pa_fields.items()]))
 
     def visit(node):
         if hasattr(node,'args') and hasattr(node,'name'):

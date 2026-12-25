@@ -11,7 +11,7 @@ from .market_clock import market_now
 from .mrt_bars import schedule_for
 
 VERSION = 'price-action-sequence-v1'
-TIMEFRAMES = ('5m', '15m', '1h', '2h', '4h', '1d', '1w', '1m', '3m')
+TIMEFRAMES = ('2m', '5m', '15m', '1h', '2h', '4h', '1d', '1w', '1m', '3m')
 FIELDS = frozenset(('match', 'status', 'direction', 'cisd_level', 'structure_level',
     'invalidation', 'cisd_time', 'mss_time', 'entry', 'signal_age', 'event_id',
     'last_completed_at', 'data_status', 'engine_version'))
@@ -59,9 +59,9 @@ def completed_frame(ctx, tf, shift=0):
                 end_year = max(local[-1].year, now.year)
                 schedule = schedule_for(local[0].year, f'{end_year + 1}-01-07')
                 days = local.tz_localize(None).normalize()
-                intraday = tf in ('5m', '15m', '1h', '2h', '4h')
+                intraday = tf in ('2m', '5m', '15m', '1h', '2h', '4h')
                 if intraday:
-                    step = pd.Timedelta(minutes={'5m': 5, '15m': 15, '1h': 60, '2h': 120, '4h': 240}[tf])
+                    step = pd.Timedelta(minutes={'2m': 2, '5m': 5, '15m': 15, '1h': 60, '2h': 120, '4h': 240}[tf])
                     opens = pd.DatetimeIndex(days.map(schedule.market_open))
                     ends = pd.DatetimeIndex(days.map(schedule.market_close))
                     right = local + step
@@ -227,3 +227,4 @@ def sequence_value(ctx, field='match', side='bull', tf='1h', lookback=20,
             frame = frame.tail(max(500, 2 * lookback + max_wait + signal_age + 4 * pivot_bars + 10))
             cache[key] = scan_sequence(frame, sign, lookback, max_wait, signal_age, pivot_bars, require_mss)
     return cache[key].get(field)
+

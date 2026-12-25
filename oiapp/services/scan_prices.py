@@ -238,9 +238,9 @@ def completed_intraday(symbol, tf):
 
 
 def native_intraday(symbol, tf):
-    """Query-scoped native 5m/15m history; never synthesize it from hourly bars."""
-    if tf not in ('5m','15m'):
-        raise ValueError('Native intraday timeframe must be 5m or 15m')
+    """Query-scoped native 2m/5m/15m history; never synthesize it from hourly bars."""
+    if tf not in ('2m','5m','15m'):
+        raise ValueError('Native intraday timeframe must be 2m, 5m or 15m')
     item = (_active.get() or {}).get('items',{}).get(symbol.upper())
     if item is None:
         raise ValueError('Fresh market prices unavailable for '+symbol)
