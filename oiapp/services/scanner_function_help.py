@@ -500,22 +500,32 @@ def enrich(catalog, sources, parse, render):
 
     from .mother_range import FIELDS as mother_fields
     mother=by_name['motherrange']
-    mother.update(category='Price Action / Weekly Inside Bars',
-        help=('MotherRange retains the original mother while every subsequent completed week is STRICTLY inside it. '
-              'Equal boundaries or a breach reset the mother. Inside weeks may expand relative to each other. '
-              'The latest completed INSIDE week supplies inside_high/inside_low, not the mother. '
-              'bull_break/bear_break require the previous hourly close on the inside side and the latest completed '
-              'hourly close strictly outside. Wick-only breaks and equality do not qualify. Weekly context is '
-              'frozen for the full trigger week, including its final close. Weekly candles use regular sessions; '
-              '1H follows the notifier candle-session setting. Session alignment/coverage must be valid. '
-              'Shift/Lookback steps closed 1H bars and replays prior weekly context. '
-              'No options/OI, indicators, provider calls, trade execution or automatic alert-source enablement.'),
-        examples=['MotherRange("bull_break", 52, 1)', 'MotherRange("bear_break", 52, 1)',
-                  'MotherRange("active", 52, 2)', 'MotherRange("mother_high", 52, 1)',
-                  'MotherRange("inside_high", 52, 1)', 'MotherRange("inside_count", 52, 1)'],
+    mother.update(category='Price Action / Mother and Inside Bars',
+        help=('MotherRange uses configurable setupTF and lower triggerTF. A mother must have high-low range '
+              '>= strength times the mean high-low range of avgBars completed setup candles BEFORE it; '
+              'the mother itself is excluded. Defaults: 1w, 1h, 1.5x and 60. Insufficient baseline or zero '
+              'average cannot qualify. Keep the original strong mother while subsequent setup candles '
+              'stay STRICTLY inside it; they may expand relative to each other. Boundary equality or a '
+              'breach resets the mother. The MOST RECENT inside high/low supplies the breakout level. '
+              'Only completed trigger closes qualify, with the prior trigger close on the inside side. '
+              'Setup context is frozen for the containing setup bucket, including its final trigger close. '
+              'Shift/Lookback step completed triggerTF candles. Intraday candles use the notifier session; '
+              'daily and coarser candles use regular sessions. Missing/misaligned/stale data fails closed. '
+              'No provider IO or automatic alert-source startup. Legacy numeric (field, maxWeeks, minInside) '
+              'calls still select weekly/hourly defaults and apply the strength requirement.'),
+        examples=['MotherRange("bull_break", "1w", "1h", 52, 1, 1.5, 60)',
+                  'MotherRange("bear_break", "1w", "1h", 52, 1, 1.5, 60)',
+                  'MotherRange("bull_break", "1d", "1h", 52, 1, 1.5, 60)',
+                  'MotherRange("bear_break", "4h", "15m", 52, 2, 1.5, 60)',
+                  'MotherRange("mother_range_multiple", "1w", "1h")',
+                  'MotherRange("inside_high", "1w", "1h")'],
         parameters=[parameter('field','Output field; see fields below.',optional=False),
-                    parameter('maxWeeks','Maximum age of the retained mother in completed weeks, 1–520.',52),
-                    parameter('minInside','Minimum consecutive inside weeks, 1–maxWeeks. One or more by default.',1)],
+                    parameter('setupTF','Mother/inside timeframe: 15m, 1h, 2h, 4h, 1d, 1w, 1m or 3m. Must exceed triggerTF.','1w'),
+                    parameter('triggerTF','Lower confirmation timeframe: 5m, 15m, 1h, 2h, 4h, 1d, 1w or 1m.','1h'),
+                    parameter('maxBars','Maximum mother age in setup candles, 1–520; not elapsed weeks unless setupTF=1w.',52),
+                    parameter('minInside','Minimum consecutive inside setup candles, 1–maxBars.',1),
+                    parameter('strength','Minimum mother high-low / prior average high-low; positive.',1.5),
+                    parameter('avgBars','Prior setup candles in the average, excluding the mother; 1–520.',60)],
         fields=field_metadata([(name,kind,description) for name,(kind,description) in mother_fields.items()]))
 
     def visit(node):

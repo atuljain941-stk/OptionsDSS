@@ -336,10 +336,10 @@ FUNCTION_CATALOG.append({
 
 FUNCTION_CATALOG.append({
     'name':'MotherRange',
-    'signature':'MotherRange(field[, maxWeeks=52, minInside=1])',
-    'description':'Retained weekly mother range across consecutive inside weeks; closed 1H breaks use the MOST RECENT inside high/low.',
+    'signature':'MotherRange(field[, setupTF=1w, triggerTF=1h, maxBars=52, minInside=1, strength=1.5, avgBars=60])',
+    'description':'Strong mother and inside candles on setupTF; completed triggerTF crosses the MOST RECENT inside high/low. Mother range >= strength times the preceding avgBars average.',
     'return_type':'field-dependent','format':'raw','unit':'field-defined',
-    'help':'Pure price action. Weekly context is frozen for the trigger week. Shift/Lookback steps completed 1H bars. No provider calls in the function.'})
+    'help':'Both timeframes are parameters. Defaults: weekly setup, hourly trigger, mother range >=1.5x preceding 60 ranges. Shift/Lookback steps completed trigger candles. Legacy numeric calls remain supported.'})
 
 # Enrich autocomplete metadata with return type/unit/help. Keep the core
 # catalog compact above and apply metadata here so every API/catalog consumer
@@ -7398,7 +7398,11 @@ def _required_timeframes(node: Node) -> List[str]:
                 tf_pos = 1 if fname == 'cisdthenmss' else 2
                 tfs.add(_normalize_tf(n.args[tf_pos].value) if len(n.args)>tf_pos and isinstance(n.args[tf_pos],StringNode) else '1h')
             if fname == 'motherrange':
-                tfs.update(('1w','1h'))
+                from ..services.mother_range import settings as mother_settings
+                if any(not isinstance(a,(StringNode,NumberNode)) for a in n.args[1:]):
+                    raise ValueError('MotherRange settings must be quoted timeframes or numeric literals')
+                setup,trigger,*_=mother_settings([a.value for a in n.args[1:]])
+                tfs.update((setup,trigger))
             if fname == 'mtfsweepcisd':
                 from ..services.mtf_sweep_cisd import BIAS_FIELDS
                 field=n.args[0].value.lower() if n.args and isinstance(n.args[0],StringNode) else None
@@ -7559,6 +7563,8 @@ def _scan_timeframe_snapshot(symbol, benchmark, tf, pattern_tf=None, bar_offset=
         def refreshed(sym):
             if tf=="1d" and pattern_tf is None:
                 return scan_prices.query_daily(sym,history(sym,"1d"))
+            if tf in ("5m","15m"):
+                return scan_prices.native_intraday(sym,tf)
             if tf in ("1d","1w","1h","2h","4h"):
                 return history(sym,tf)
             return _resample_ohlcv(history(sym,"1d"),"3ME" if tf=="3m" else "ME")

@@ -21,7 +21,7 @@ NOW = pd.Timestamp('2026-12-21 11:31', tz=ET)
 
 
 def calendar(*_):
-    idx = pd.bdate_range('2026-09-01', '2026-12-31').difference(pd.to_datetime(['2026-11-26','2026-12-25']))
+    idx = pd.bdate_range('2024-01-01', '2026-12-31').difference(pd.to_datetime(['2026-11-26','2026-12-25']))
     return pd.DataFrame(dict(market_open=[(d+pd.Timedelta(hours=9,minutes=30)).tz_localize(ET).tz_convert('UTC') for d in idx],
                              market_close=[(d+pd.Timedelta(hours=13 if str(d.date())=='2026-11-27' else 16)).tz_localize(ET).tz_convert('UTC') for d in idx]), index=idx)
 
@@ -30,8 +30,22 @@ def frame(rows, index):
     return pd.DataFrame(rows, columns=['Open','High','Low','Close'], index=pd.DatetimeIndex(index), dtype=float)
 
 
+def baseline(f, tf='1w', count=60):
+    if tf=='1w':
+        idx=pd.date_range(end=f.index[0]-pd.Timedelta(weeks=1),periods=count,freq='W-FRI')
+    elif tf=='1d':
+        idx=calendar().index[calendar().index<f.index[0]][-count:]
+    else:
+        starts=[]
+        for row in calendar().itertuples():
+            starts.extend(pd.date_range(row.market_open,row.market_close,freq=tf,inclusive='left'))
+        idx=pd.DatetimeIndex([t for t in starts if t<f.index[0]])[-count:]
+    return pd.concat([frame([(100,105,95,100)]*len(idx),idx),f])
+
+
 def context(now=NOW, closes=(110,116), forming=True):
     w = frame([(100,120,80,110),(105,112,90,100),(100,115,85,105)], ['2026-12-04','2026-12-11','2026-12-18'])
+    w = baseline(w)
     h = frame([(110,max(111,c),min(109,c),c) for c in closes], pd.date_range('2026-12-21 09:30',periods=len(closes),freq='h',tz=ET))
     if forming:
         h.loc[pd.Timestamp('2026-12-21 11:30',tz=ET)] = [116,150,70,140]
@@ -106,6 +120,7 @@ class EngineTests(unittest.TestCase):
         c=context(now=pd.Timestamp('2026-11-27 13:01',tz=ET),forming=False)
         w=frame([(100,120,80,110),(105,115,85,105)],['2026-11-13','2026-11-20'])
         h=frame([(110,111,109,110),(110,117,109,116)],pd.date_range('2026-11-27 11:30',periods=2,freq='h',tz=ET))
+        w=baseline(w)
         c['timeframes']={tf:dict(series={k.lower():f[k] for k in f}) for tf,f in [('1w',w),('1h',h)]}
         r=engine.evaluate(c);self.assertTrue(r['bull_break']);self.assertIn('13:00:00',r['signal_time'])
 
@@ -136,6 +151,63 @@ class EngineTests(unittest.TestCase):
         c=context();c['timeframes']['1h']['series']['close'].iloc[1]=float('nan')
         self.assertFalse(engine.evaluate(c)['bull_break'])
 
+    def test_daily_setup_and_hourly_trigger_are_both_parameters(self):
+        c=context()
+        d=baseline(frame([(100,120,80,110),(105,112,90,100),(100,115,85,105)],
+                         ['2026-12-16','2026-12-17','2026-12-18']),'1d')
+        c['timeframes']['1d']=dict(series={k.lower():d[k] for k in d})
+        self.assertTrue(engine.query_value(c,'bull_break',['1d','1h',52,1,1.5,60]))
+        self.assertEqual(engine.query_value(c,'setup_tf',['1d','1h']),'1d')
+        self.assertTrue(engine.query_value(context(),'bull_break',['1w','1h']))
+
+    def test_four_hour_setup_and_fifteen_minute_confirmation(self):
+        now=pd.Timestamp('2026-12-21 14:01',tz=ET)
+        setup=frame([(100,120,80,110),(105,112,90,100),(100,115,85,105)],
+                    [pd.Timestamp(t,tz=ET) for t in ['2026-12-18 09:30','2026-12-18 13:30','2026-12-21 09:30']])
+        # Use session-aligned 4h starts, including the shortened final bucket.
+        starts=[]
+        for row in calendar().itertuples():
+            starts.extend(pd.date_range(row.market_open,row.market_close,freq='4h',inclusive='left'))
+        idx=pd.DatetimeIndex([t for t in starts if t<setup.index[0]])[-60:]
+        setup=pd.concat([frame([(100,105,95,100)]*60,idx.tz_convert(ET)),setup])
+        trigger=frame([(110,111,109,110),(110,117,109,116)],pd.date_range('2026-12-21 13:30',periods=2,freq='15min',tz=ET))
+        c=dict(symbol='TFTEST',_price_action_asof=now,timeframes={tf:dict(series={k.lower():f[k] for k in f}) for tf,f in [('4h',setup),('15m',trigger)]})
+        self.assertTrue(engine.query_value(c,'bull_break',['4h','15m',52,1,1.5,60]))
+        self.assertEqual(engine.query_value(c,'inside_high',['4h','15m']),115)
+        self.assertFalse(engine.query_value(c,'bull_break',['4h','15m'],shift=1))
+
+    def test_mother_strength_uses_sixty_PRECEDING_ranges_and_includes_exact_threshold(self):
+        for size,wanted in [(14.99,False),(15,True),(16,True)]:
+            f=baseline(frame([(100,100+size,100,105),(105,110,102,106)],['2026-12-11','2026-12-18']))
+            r=engine.retained_range(f)
+            self.assertEqual(r['active'],wanted)
+            if wanted:
+                self.assertEqual(r['mother_avg_range'],10)
+                self.assertAlmostEqual(r['mother_range_multiple'],size/10)
+        f=frame([(100,120,80,110),(100,115,85,105)],['2026-12-11','2026-12-18'])
+        self.assertFalse(engine.retained_range(f)['active'])
+
+    def test_strong_body_with_small_range_is_not_a_range_filter_substitute(self):
+        c=context()
+        for s in c['timeframes']['1w']['series'].values():s.loc['2026-12-04']=100
+        c['timeframes']['1w']['series']['high'].loc['2026-12-04']=110
+        c['timeframes']['1w']['series']['low'].loc['2026-12-04']=99
+        c['timeframes']['1w']['series']['close'].loc['2026-12-04']=110
+        self.assertFalse(engine.query_value(c,'bull_break'))
+
+    def test_zero_or_insufficient_strength_baseline_never_qualifies(self):
+        f=baseline(frame([(100,120,80,110),(105,115,85,105)],['2026-12-11','2026-12-18']))
+        f.iloc[:60,f.columns.get_loc('High')]=100
+        f.iloc[:60,f.columns.get_loc('Low')]=100
+        self.assertFalse(engine.retained_range(f)['active'])
+        self.assertFalse(engine.retained_range(f.iloc[1:])['active'])
+
+    def test_settings_timeframe_order_strength_validation_and_legacy_compatibility(self):
+        self.assertEqual(engine.settings([52,1]),engine.settings(['1w','1h',52,1,1.5,60]))
+        for values in [['1h','1d'],['1d','1d'],['garbage','1h'],['1w','1h',52,1,0],
+                       ['1w','1h',52,1,float('nan')],['1w','1h',52,1,1.5,0],['1w','1h',52,1,1.5,60,2]]:
+            with self.subTest(values=values),self.assertRaises(ValueError):engine.settings(values)
+
 
 @unittest.skipUnless(importlib.util.find_spec('flask'), 'Full builder dependencies are exercised in CI')
 class ScannerIntegrationTests(unittest.TestCase):
@@ -154,6 +226,13 @@ class ScannerIntegrationTests(unittest.TestCase):
             with patch.object(self.real_engine,'schedule_for',calendar),patch.object(self.real_patterns,'schedule_for',calendar):
                 result=self.sb._eval(root,context())
             self.assertEqual(bool(result),'Bullish' in preset['name'])
+
+    def test_explicit_timeframe_planning_and_numeric_legacy_defaults(self):
+        for text,wanted in [('MotherRange("bull_break", "4h", "15m")',{'1d','4h','15m'}),
+                            ('MotherRange("bull_break", "1d", "1h")',{'1d','1h'}),
+                            ('MotherRange("bull_break", 52, 1)',{'1d','1w','1h'})]:
+            self.assertEqual(set(self.sb._required_timeframes(self.sb._parse_query(text))),wanted)
+        with self.assertRaises(ValueError):self.sb._required_timeframes(self.sb._parse_query('MotherRange("bull_break", "1h", "1d")'))
 
     def test_presets_seed_with_columns_and_preserve_custom_columns(self):
         with sqlite3.connect(':memory:') as c:
