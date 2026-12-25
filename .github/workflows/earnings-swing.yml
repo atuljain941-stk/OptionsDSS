@@ -37,6 +37,7 @@ jobs:
       - run: python tests/tasty_candle_reconnect_regression.py
       - run: python tests/market_data_connection_regression.py
       - run: python tests/price_refresh_regression.py
+      - run: python tests/daily_price_refresh_regression.py
       - run: python tests/query_indicators_regression.py
       - run: python tests/strike_snapshots_regression.py
       - run: python tests/pin_references_regression.py

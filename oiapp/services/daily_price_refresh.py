@@ -87,9 +87,5 @@ def refresh_prices(symbols, db, progress=lambda **kw: None):
             batch=symbols[offset:offset+400]
             current.update(r[0] for r in con.execute("SELECT symbol FROM price_cache WHERE date=? AND close>0 AND symbol IN ("+",".join("?" for _ in batch)+")",[session]+batch))
     from ..scanners import scanner_builder as sb
-    with sb._bulk_daily_history_lock:
-        sb._bulk_daily_history_cache.clear()
-    sb._local_daily_history_cached.cache_clear()
-    sb._resampled_history_cached.cache_clear()
-    sb._fetch_history_cached.cache_clear()
+    sb._clear_daily_history_caches()
     return dict(current=len(current),session=session,rows=rows_written,stale_symbols=sorted(set(symbols)-current),sample_errors=failures,processed=processed)

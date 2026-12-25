@@ -1358,6 +1358,17 @@ def _local_daily_history_cached_bucketed(symbol: str, _hour_bucket: int) -> Opti
     return _apply_split_adjustment(best.copy(), symbol)
 
 
+def _clear_daily_history_caches() -> None:
+    """Expose committed price writes to scans, including cached missing symbols."""
+    with _bulk_daily_history_lock:
+        _bulk_daily_history_cache.clear()
+    # The public daily reader is an undecorated hour-bucket wrapper. Clear
+    # the actual LRU rather than calling cache_clear on that plain function.
+    _local_daily_history_cached_bucketed.cache_clear()
+    _resampled_history_cached.cache_clear()
+    _fetch_history_cached.cache_clear()
+
+
 def _history_staleness_days(df: Optional[pd.DataFrame]) -> Optional[int]:
     try:
         if df is None or df.empty:
@@ -1635,8 +1646,7 @@ def _backfill_price_history_to_cache(symbol: str, months: int = 132, force_full:
         # served for the rest of the process's life, making the backfill
         # write successful but invisible to every future read.
         try:
-            _local_daily_history_cached.cache_clear()
-            _resampled_history_cached.cache_clear()
+            _clear_daily_history_caches()
         except Exception:
             pass
         return True
