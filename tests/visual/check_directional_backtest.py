@@ -58,8 +58,12 @@ def run(out):
    assert not POSTS,'No replay may start from opening the page'
    assert page.locator('[data-bt-tab="directional"]').count()==1
    assert page.locator('#dbt-form').is_visible()
+   assert page.locator('#dbt-watchlist-label').is_visible()
+   assert not page.locator('#dbt-symbols-label').is_visible()
    page.screenshot(path=str(out/'directional-backtest-form-1440.png'),full_page=True)
    page.select_option('#dbt-universe','symbols');page.fill('#dbt-symbols','SPY,QQQ,IWM')
+   assert not page.locator('#dbt-watchlist-label').is_visible()
+   assert page.locator('#dbt-symbols-label').is_visible()
    page.fill('#dbt-start','2026-01-01');page.fill('#dbt-end','2026-04-01');page.select_option('#dbt-timeframe','2h')
    page.select_option('#dbt-direction','bearish');page.select_option('#dbt-days','trading');page.select_option('#dbt-path','wick')
    page.select_option('#dbt-scanner','Hourly EMA Cross')
