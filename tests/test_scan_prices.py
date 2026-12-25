@@ -117,6 +117,8 @@ class TestScanPrices(TestCase):
 
 class TestNativeIntraday(TestCase):
     def setUp(self):
+        prices._native_cache.clear()
+        self.addCleanup(prices._native_cache.clear)
         self.now=at('10:31')
         self.cal=pd.DataFrame({'market_open':[at('09:30')],'market_close':[at('16:00')]},
                               index=pd.to_datetime(['2026-12-18']))
@@ -157,6 +159,23 @@ class TestNativeIntraday(TestCase):
             result=list(pool.map(lambda _:read(),range(4)))
             self.assertTrue(all(len(f)==12 for f in result))
             self.assertEqual(fetch.call_count,1)
+
+    def test_another_source_reuses_same_completed_native_candle(self):
+        with patch.object(prices.yf,'download',return_value=self.raw) as fetch:
+            prices.native_intraday('SPY','5m')
+            prices._active.get()['items']['SPY']={'quote':{'observed':self.now.isoformat()}}
+            a=prices.native_intraday('SPY','5m')
+            self.assertEqual(len(a),12);self.assertEqual(fetch.call_count,1)
+
+    def test_next_closed_bucket_refreshes_only_tail_and_merges_prior_history(self):
+        with patch.object(prices.yf,'download',return_value=self.raw):
+            prices.native_intraday('SPY','5m')
+        self.item['quote']['observed']=at('10:36').isoformat()
+        tail=self.raw.iloc[:2].copy();tail.index=pd.date_range(at('10:30'),periods=2,freq='5min')
+        with patch.object(prices.yf,'download',return_value=tail) as fetch:
+            a=prices.native_intraday('SPY','5m')
+            self.assertEqual(fetch.call_args.kwargs['period'],'1d')
+            self.assertEqual(len(a),13);self.assertEqual(a.index[-1],at('10:30'))
 
     def test_missing_native_latest_bucket_cannot_fall_back_to_hourly_or_stale_data(self):
         with patch.object(prices.yf,'download',return_value=self.raw.iloc[:-2]),self.assertRaises(ValueError):

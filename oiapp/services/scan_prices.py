@@ -17,6 +17,8 @@ from . import alert_source_policy
 
 _active = ContextVar("scan_prices", default=None)
 _cache = OrderedDict()
+_native_cache = OrderedDict()
+_native_guard = Lock()
 _lock = Lock()
 TTL = pd.Timedelta(hours=2)
 COLS = ["Open","High","Low","Close","Volume"]
@@ -238,44 +240,60 @@ def completed_intraday(symbol, tf):
 
 
 def native_intraday(symbol, tf):
-    """Query-scoped native 2m/5m/15m history; never synthesize it from hourly bars."""
+    """Native closed 2m/5m/15m candles, shared by candle across source runs."""
     if tf not in ('2m','5m','15m'):
         raise ValueError('Native intraday timeframe must be 2m, 5m or 15m')
     item = (_active.get() or {}).get('items',{}).get(symbol.upper())
     if item is None:
         raise ValueError('Fresh market prices unavailable for '+symbol)
-    # Benchmark history is requested by several symbol workers concurrently.
-    # One fetch per prepared item/timeframe; never a global provider lock.
-    with item.setdefault('_native_locks',{}).setdefault(tf,Lock()):
-        cache = item.setdefault('native_intraday',{})
-        if tf not in cache:
-            extended = alert_source_policy.current().get('candle_session') == 'extended'
-            raw = yf.download([symbol],period='59d',interval=tf,group_by='ticker',
-                              auto_adjust=False,progress=False,threads=False,prepost=extended,
-                              ignore_tz=False,timeout=7)
-            if raw is None or raw.empty:
-                raise ValueError('Missing native '+tf+' history for '+symbol)
-            if raw.attrs.get('provider_errors',{}).get(symbol):
-                raise ValueError('Native '+tf+' provider unavailable for '+symbol)
-            f = raw[symbol] if isinstance(raw.columns,pd.MultiIndex) else raw
-            f = f[COLS].apply(pd.to_numeric,errors='coerce').sort_index()
-            idx = pd.DatetimeIndex(f.index)
-            if idx.tz is None or idx.hasnans or idx.has_duplicates:
-                raise ValueError('Invalid native '+tf+' timestamps for '+symbol)
-            f.index = idx.tz_convert('UTC')
-            now = pd.Timestamp(item['quote']['observed'])
-            cal = _extended_calendar(now) if extended else schedule_for(f.index[0].year,str(now.date()))
-            result = _aggregate(f,cal,now,width=int(tf[:-1]),unit=int(tf[:-1]))
-            if result.empty:
-                raise ValueError('No completed native '+tf+' history for '+symbol)
-            span = pd.Timedelta(minutes=int(tf[:-1]))
-            expected = [t for row in cal.tail(2).itertuples()
-                        for t in pd.date_range(row.market_open,row.market_close,freq=span,inclusive='left')
-                        if min(t+span,row.market_close)<=now]
-            if not expected or result.index[-1]!=expected[-1]:
-                raise ValueError('Missing most recent completed native '+tf+' candle for '+symbol)
-            cache[tf] = result
-        return cache[tf].copy()
+    cache = item.setdefault('native_intraday',{})
+    extended = alert_source_policy.current().get('candle_session') == 'extended'
+    key = (symbol.upper(),tf,extended)
+    # Very short metadata lock; provider IO is single-flight per symbol/TF/session.
+    with _native_guard:
+        shared = _native_cache.setdefault(key,{'lock':Lock()})
+        _native_cache.move_to_end(key)
+        while len(_native_cache)>512:
+            victim=next((k for k,v in _native_cache.items() if k!=key and not v['lock'].locked()),None)
+            if victim is None:break
+            del _native_cache[victim]
+    with shared['lock']:
+        now = pd.Timestamp(item['quote']['observed'])
+        cal = _extended_calendar(now) if extended else _sessions(now)
+        span = pd.Timedelta(minutes=int(tf[:-1]))
+        expected = [t for row in cal.tail(2).itertuples()
+                    for t in pd.date_range(row.market_open,row.market_close,freq=span,inclusive='left')
+                    if min(t+span,row.market_close)<=now]
+        if not expected:
+            raise ValueError('No completed native '+tf+' bucket for '+symbol)
+        required = expected[-1]
+        if shared.get('last') == required:
+            cache[tf] = shared['frame']
+            return cache[tf].copy()
+        warm = ('frame' in shared and pd.Timedelta(0)<=now-shared['observed']<pd.Timedelta(days=3))
+        raw = yf.download([symbol],period='1d' if warm else '59d',interval=tf,group_by='ticker',
+                          auto_adjust=False,progress=False,threads=False,prepost=extended,
+                          ignore_tz=False,timeout=7)
+        if raw is None or raw.empty:
+            raise ValueError('Missing native '+tf+' history for '+symbol)
+        if raw.attrs.get('provider_errors',{}).get(symbol):
+            raise ValueError('Native '+tf+' provider unavailable for '+symbol)
+        f = raw[symbol] if isinstance(raw.columns,pd.MultiIndex) else raw
+        f = f[COLS].apply(pd.to_numeric,errors='coerce').sort_index()
+        idx = pd.DatetimeIndex(f.index)
+        if idx.tz is None or idx.hasnans or idx.has_duplicates:
+            raise ValueError('Invalid native '+tf+' timestamps for '+symbol)
+        f.index = idx.tz_convert('UTC')
+        if warm:
+            f = pd.concat([shared['frame'],f]).sort_index(kind='stable')
+            f = f.loc[~f.index.duplicated(keep='last')]
+        result = _aggregate(f,cal,now,width=int(tf[:-1]),unit=int(tf[:-1]))
+        if result.empty or result.index[-1]!=required:
+            raise ValueError('Missing most recent completed native '+tf+' candle for '+symbol)
+        result = result.loc[result.index>=now-pd.Timedelta(days=60)]
+        shared.update(frame=result,last=required,observed=now)
+        cache[tf] = result
+        return result.copy()
 
 
 def prepare(symbols, now=None, budget=90):

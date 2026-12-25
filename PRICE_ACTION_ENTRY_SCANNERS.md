@@ -113,6 +113,9 @@ There is no hidden minimum RR, target projection or option recommendation.
   and coarser use regular NYSE sessions. Holidays, early closes, final short
   session buckets and DST use the existing calendar. Overnight futures
   sessions are not supported by this equity/ETF calendar.
+- Native candles are shared across source runs by completed candle, with a
+  bounded memory cache and one provider fetch per symbol/TF/session at a time.
+  Warm updates fetch only the session tail; missing new candles fail closed.
 - Frames and pattern outputs are cached per query context/settings/offset.
   No new background job, persistent subscription or minute-bar research
   storage is added.
