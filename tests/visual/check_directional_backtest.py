@@ -10,7 +10,7 @@ app=(ROOT/'oiapp/static/app.js').read_text()
 mode=app[app.index('function _btSetTab(tab) {'):app.index('async function _loadBacktest()',app.index('function _btSetTab(tab) {'))]
 start=app.rindex('async function _loadBacktest() {');end=app.index('\nfunction _btApiDefaultTargetsText',start)
 mount=app[start:end]
-helpers=set(re.findall(r'\b(_(?:bt|rpl)\w+)\(',mount)) - {'_btSetTab'}
+helpers=(set(re.findall(r'\b(_(?:bt|rpl)\w+)\(',mount))|{'_btApplyScannerSelection'}) - {'_btSetTab'}
 bootstrap='\n'.join(f'window.{name}=()=>"";' for name in helpers)+"\nwindow._btTodayName=()=>\"Synthetic run\";window._btDefaultStart=()=>\"2026-01-01\";window._btEsc=x=>String(x??'');\n"+mode+mount+'\n_loadBacktest();'
 POSTS=[];STATE={'checks':0,'cancelled':False,'pending':False}
 RESULT=dict(ok=True,complete_universe=False,evaluated=120,skipped_contexts=2,elapsed_seconds=.5,

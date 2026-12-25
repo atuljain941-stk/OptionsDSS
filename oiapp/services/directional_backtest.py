@@ -202,9 +202,9 @@ def context_at(symbol,prepared,grids,snapshots,at,entry_tf,sb,min_bars=25):
     from .query_indicators import Context
     timeframes={}
     for tf,full in prepared.items():
-        expected=grids[tf].loc[grids[tf].end<=at]
+        expected_count=int(grids[tf].end.searchsorted(at,side='right'))
         n=int(full._closed_at.searchsorted(at,side='right'))
-        if n<min_bars or expected.empty or full._closed_at.iloc[n-1]!=expected.end.iloc[-1]:return None
+        if n<min_bars or not expected_count or full._closed_at.iloc[n-1]!=grids[tf].end.iloc[expected_count-1]:return None
         series=PrefixSeries(snapshots[tf]['series'],n)
         timeframes[tf]=dict(tf=tf,series=series,index=full.index[:n])
     values=dict(symbol=symbol,benchmark='SPY',timeframes=timeframes,benchmark_history={},
@@ -232,8 +232,8 @@ def maturity(entry,c,calendar):
 def score_trade(symbol,index,prices,grid,c,calendar):
     row=prices.iloc[index];at=row._closed_at;price=float(row.Close)
     target=maturity(at,c,calendar)
-    future=grid.loc[grid.end>=target] if target is not None else grid.iloc[:0]
-    expected_exit=future.end.iloc[0] if len(future) else None
+    exit_pos=int(grid.end.searchsorted(target,side='left')) if target is not None else len(grid)
+    expected_exit=grid.end.iloc[exit_pos] if exit_pos<len(grid) else None
     out=dict(symbol=symbol,entry_time=at.tz_convert(ET).isoformat(),entry_price=price,direction=c.direction,
              target_time=target.tz_convert(ET).isoformat() if target is not None else None,
              expected_exit_time=expected_exit.tz_convert(ET).isoformat() if expected_exit is not None else None,
@@ -241,9 +241,9 @@ def score_trade(symbol,index,prices,grid,c,calendar):
              stayed_favorable=None,first_breach_start=None,first_breach_end=None,return_pct=None,directional_return_pct=None,
              mfe_pct=None,mae_pct=None,missing_path_bars=None,status='incomplete_horizon')
     if expected_exit is None:return out
-    hits=np.flatnonzero((prices._closed_at==expected_exit).to_numpy())
-    if not len(hits):return out
-    end=int(hits[0]);path=prices.iloc[index+1:end+1]
+    end=int(prices._closed_at.searchsorted(expected_exit,side='left'))
+    if end>=len(prices) or prices._closed_at.iloc[end]!=expected_exit:return out
+    path=prices.iloc[index+1:end+1]
     if path.empty:return out
     direction=1 if c.direction=='bullish' else -1
     difference=direction*(float(prices.Close.iloc[end])-price)
@@ -251,7 +251,7 @@ def score_trade(symbol,index,prices,grid,c,calendar):
                ending_success=difference>0,ending_state='win' if difference>0 else 'loss' if difference<0 else 'flat',
                return_pct=(float(prices.Close.iloc[end])/price-1)*100,
                directional_return_pct=difference/price*100)
-    required=grid.loc[(grid.end>at)&(grid.end<=expected_exit)]
+    required=grid.iloc[int(grid.end.searchsorted(at,side='right')):exit_pos+1]
     missing=len(required)-len(path)
     out['missing_path_bars']=int(missing)
     if missing or not pd.DatetimeIndex(path._closed_at).equals(pd.DatetimeIndex(required.end)):
@@ -333,7 +333,11 @@ def run(payload,progress=lambda **kw:None,cancel=lambda:False,loader=load_histor
                 if interval not in raws:raws[interval]=loader(symbol,interval,warm,finish,c.fetch_missing)
                 raw,info=raws[interval];meta.append(dict(timeframe=tf,**info))
                 unit=60 if tf in ('1h','2h','4h') else WIDTHS.get(tf)
-                frames[tf],grids[tf]=prepare(raw,tf,calendar,unit)
+                grid_calendar=calendar
+                if tf in WIDTHS:
+                    first=frame(raw,True).index[0].tz_convert(ET).date() if raw is not None and not raw.empty else c.start
+                    grid_calendar=calendar.loc[str(min(first,c.start)):str(finish)]
+                frames[tf],grids[tf]=prepare(raw,tf,grid_calendar,unit)
                 if not frames[tf].empty:
                     frames[tf]=frames[tf].loc[frames[tf]._closed_at<=asof]
                     discontinuity=frames[tf].Open/frames[tf].Close.shift(1)
