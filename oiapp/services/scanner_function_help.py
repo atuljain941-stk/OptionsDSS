@@ -498,6 +498,26 @@ def enrich(catalog, sources, parse, render):
     mtf['fields']=field_metadata([(name,kind,descriptions.get(name,name.replace('_',' ').capitalize()+'.'))
                                  for kind,names in mtf_types.items() for name in names])
 
+    from .mother_range import FIELDS as mother_fields
+    mother=by_name['motherrange']
+    mother.update(category='Price Action / Weekly Inside Bars',
+        help=('MotherRange retains the original mother while every subsequent completed week is STRICTLY inside it. '
+              'Equal boundaries or a breach reset the mother. Inside weeks may expand relative to each other. '
+              'The latest completed INSIDE week supplies inside_high/inside_low, not the mother. '
+              'bull_break/bear_break require the previous hourly close on the inside side and the latest completed '
+              'hourly close strictly outside. Wick-only breaks and equality do not qualify. Weekly context is '
+              'frozen for the full trigger week, including its final close. Weekly candles use regular sessions; '
+              '1H follows the notifier candle-session setting. Session alignment/coverage must be valid. '
+              'Shift/Lookback steps closed 1H bars and replays prior weekly context. '
+              'No options/OI, indicators, provider calls, trade execution or automatic alert-source enablement.'),
+        examples=['MotherRange("bull_break", 52, 1)', 'MotherRange("bear_break", 52, 1)',
+                  'MotherRange("active", 52, 2)', 'MotherRange("mother_high", 52, 1)',
+                  'MotherRange("inside_high", 52, 1)', 'MotherRange("inside_count", 52, 1)'],
+        parameters=[parameter('field','Output field; see fields below.',optional=False),
+                    parameter('maxWeeks','Maximum age of the retained mother in completed weeks, 1–520.',52),
+                    parameter('minInside','Minimum consecutive inside weeks, 1–maxWeeks. One or more by default.',1)],
+        fields=field_metadata([(name,kind,description) for name,(kind,description) in mother_fields.items()]))
+
     def visit(node):
         if hasattr(node,'args') and hasattr(node,'name'):
             entry=by_name.get(node.name.lower())
@@ -590,3 +610,4 @@ def enrich(catalog, sources, parse, render):
             if call is not None:
                 entry['insert_text']=example if call is root else render(call)
                 break
+
