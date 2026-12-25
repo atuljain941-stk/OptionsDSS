@@ -143,12 +143,12 @@ def completed_bars(ctx, tf, now):
         grid.index=grid.index.start_time
         keys=local.tz_localize(None).to_period(freq).start_time
     if grid.empty:return None,None,'No '+tf+' trading buckets'
-    ends=pd.DatetimeIndex(keys.map(grid.end))
+    ends=pd.DatetimeIndex(pd.to_datetime(keys.map(grid.end),utc=True))
     mask=ends.notna() & (ends<=now)
     f=f.loc[mask].copy();f.index=keys[mask]
     if f.index.has_duplicates:return None,None,'Duplicate '+tf+' completed buckets'
     f['_closed_at']=ends[mask]
-    f['_opened_at']=pd.DatetimeIndex(f.index.map(grid.open))
+    f['_opened_at']=pd.DatetimeIndex(pd.to_datetime(f.index.map(grid.open),utc=True))
     f['_sequence']=pd.Series(range(len(grid)),index=grid.index).reindex(f.index).to_numpy()
     values=f[['Open','High','Low','Close']].apply(pd.to_numeric,errors='coerce')
     if (not len(f) or not np.isfinite(values.to_numpy()).all() or not (values>0).all().all()
