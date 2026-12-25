@@ -290,6 +290,7 @@ def native_intraday(symbol, tf):
         result = _aggregate(f,cal,now,width=int(tf[:-1]),unit=int(tf[:-1]))
         if result.empty or result.index[-1]!=required:
             raise ValueError('Missing most recent completed native '+tf+' candle for '+symbol)
+        result.index = pd.DatetimeIndex(result.index).tz_convert('UTC')
         result = result.loc[result.index>=now-pd.Timedelta(days=60)]
         shared.update(frame=result,last=required,observed=now)
         cache[tf] = result
