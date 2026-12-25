@@ -27,6 +27,7 @@ jobs:
       - run: python tests/scanner_help_regression.py
       - run: python tests/mother_range_regression.py
       - run: python tests/price_action_entry_regression.py
+      - run: python tests/directional_backtest_regression.py
       - run: python tests/trading_center_regression.py
       - run: python tests/oi_reliability_regression.py
       - run: python tests/premarket_action_regression.py
@@ -36,6 +37,7 @@ jobs:
       - run: python tests/tasty_candle_reconnect_regression.py
       - run: python tests/market_data_connection_regression.py
       - run: python tests/price_refresh_regression.py
+      - run: python tests/daily_price_refresh_regression.py
       - run: python tests/query_indicators_regression.py
       - run: python tests/strike_snapshots_regression.py
       - run: python tests/pin_references_regression.py
@@ -52,4 +54,6 @@ jobs:
       - run: python -m compileall -q oiapp/services oiapp/scanners oiapp/app_factory.py
       - run: node --check oiapp/static/earnings_swing.js && node --check oiapp/static/signal_notifier.js && node --check oiapp/static/broker_security.js && node --check oiapp/static/sql_inspection.js
       - run: node --check oiapp/static/market_data_connection.js
+      - run: node --check oiapp/static/app.js
+      - run: node --check oiapp/static/directional_backtest.js
 
