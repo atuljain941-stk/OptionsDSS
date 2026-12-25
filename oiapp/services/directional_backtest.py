@@ -1,0 +1,420 @@
+"""Manual, point-in-time price replay. No alerts, orders, schema changes or jobs at import."""
+from collections import OrderedDict
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+import re
+import sqlite3
+import threading
+from time import monotonic
+import uuid
+
+import numpy as np
+import pandas as pd
+from .market_clock import market_now
+from .mrt_bars import schedule_for
+
+ET='America/New_York'
+WIDTHS={'2m':2,'5m':5,'15m':15,'1h':60,'2h':120,'4h':240}
+PERIODS={'1d':'D','1w':'W-SUN','1m':'M','3m':'Q-DEC'}
+TFS=tuple(WIDTHS)+tuple(PERIODS)
+COLS=['Open','High','Low','Close','Volume']
+
+
+@dataclass(frozen=True)
+class Config:
+    start:date
+    end:date
+    entry_tf:str='1h'
+    direction:str='bullish'
+    holding_days:int=5
+    day_mode:str='calendar'
+    path_mode:str='close'
+    touches_allowed:bool=True
+    overlap:bool=True
+    fetch_missing:bool=False
+    max_symbols:int=250
+    max_evaluations:int=200000
+    timeout:int=600
+
+
+def boolean(value,name):
+    if type(value) is not bool:raise ValueError(name+' must be true or false')
+    return value
+
+
+def integer(value,name,lo,hi):
+    if isinstance(value,bool):raise ValueError(name+' must be an integer')
+    try:n=float(value)
+    except (TypeError,ValueError):raise ValueError(name+' must be an integer') from None
+    if not np.isfinite(n) or n!=int(n) or not lo<=n<=hi:raise ValueError(f'{name} must be {lo}–{hi}')
+    return int(n)
+
+
+def config(payload):
+    try:start=date.fromisoformat(str(payload.get('start_date','')));end=date.fromisoformat(str(payload.get('end_date','')))
+    except ValueError:raise ValueError('Start and end must be YYYY-MM-DD dates') from None
+    if start>end:raise ValueError('Start must not be after end')
+    tf=str(payload.get('entry_timeframe','1h')).strip().lower()
+    direction=str(payload.get('direction','bullish')).lower()
+    daymode=str(payload.get('day_mode','calendar')).lower();pathmode=str(payload.get('path_mode','close')).lower()
+    if tf not in TFS:raise ValueError('Unsupported entry timeframe')
+    if direction not in ('bullish','bearish'):raise ValueError('Direction must be bullish or bearish')
+    if daymode not in ('calendar','trading'):raise ValueError('Holding unit must be calendar or trading')
+    if pathmode not in ('close','wick'):raise ValueError('Path checks must be close or wick')
+    if (end-start).days>3653:raise ValueError('Use a date range of at most ten years')
+    return Config(start,end,tf,direction,integer(payload.get('holding_days',5),'Holding days',1,365),daymode,pathmode,
+                  boolean(payload.get('touches_allowed',True),'Touches allowed'),
+                  boolean(payload.get('allow_overlap',True),'Overlap'),boolean(payload.get('fetch_missing',False),'Fetch missing'),
+                  integer(payload.get('max_symbols',250),'Max symbols',1,500),
+                  integer(payload.get('max_evaluations',200000),'Max evaluations',1,500000),
+                  integer(payload.get('timeout_sec',600),'Time limit',10,900))
+
+
+def frame(raw,intraday=False,naive_zone=ET):
+    if raw is None or raw.empty:return pd.DataFrame(columns=COLS)
+    f=raw.copy();f.columns=[str(c).title() for c in f.columns]
+    if not set(COLS)<=set(f.columns):raise ValueError('OHLCV fields missing')
+    idx=pd.DatetimeIndex(pd.to_datetime(f.index,errors='coerce'))
+    if idx.hasnans or idx.has_duplicates:raise ValueError('Invalid/duplicate candle timestamps')
+    if intraday:
+        idx=idx.tz_localize(naive_zone,ambiguous='raise',nonexistent='raise') if idx.tz is None else idx
+        idx=idx.tz_convert('UTC')
+    else:
+        if idx.tz is not None:idx=idx.tz_convert(ET).tz_localize(None)
+        idx=idx.normalize()
+        if idx.has_duplicates:raise ValueError('Duplicate daily observations')
+    f=f[COLS].apply(pd.to_numeric,errors='coerce');f.index=idx
+    valid=np.isfinite(f.to_numpy()).all(axis=1)&(f[['Open','High','Low','Close']]>0).all(axis=1)&(f.Volume>=0)
+    valid &= (f.High>=f[['Open','Low','Close']].max(axis=1))&(f.Low<=f[['Open','High','Close']].min(axis=1))
+    # Invalid rows remain gaps; they are never forward-filled into winners.
+    return f.loc[valid].sort_index()
+
+
+def prepare(raw,tf,calendar,unit=None):
+    """Actual complete buckets + an independent expected calendar grid."""
+    if tf in WIDTHS:
+        unit=unit or WIDTHS[tf]
+        f=frame(raw,True)
+        step=pd.Timedelta(minutes=unit);span=pd.Timedelta(minutes=WIDTHS[tf])
+        if WIDTHS[tf]%unit:raise ValueError('Cannot synthesize '+tf+' from '+str(unit)+' minute bars')
+        records=[]
+        for row in calendar.itertuples():
+            records.extend((t,min(t+span,row.market_close)) for t in pd.date_range(row.market_open,row.market_close,freq=span,inclusive='left'))
+        grid=pd.DataFrame(records,columns=['open','end']).set_index('open',drop=False)
+        if f.empty:return f,grid
+        days=pd.DatetimeIndex(f.index.tz_convert(ET).date)
+        opened=pd.DatetimeIndex(days.map(calendar.market_open));closed=pd.DatetimeIndex(days.map(calendar.market_close))
+        left=opened+((f.index-opened)//span)*span
+        right=(left+span).where(left+span<=closed,closed)
+        valid=opened.notna()&(f.index>=opened)&(f.index<closed)&((f.index-opened)%step==pd.Timedelta(0))
+        w=f.loc[valid].copy();w['_left']=left[valid];w['_right']=right[valid]
+        groups=w.groupby('_left');out=groups.agg(dict(zip(COLS,['first','max','min','last','sum'])))
+        ends=groups._right.first();expected=((ends-out.index)/step).apply(np.ceil)
+        out=out.loc[groups.size().eq(expected)];out['_closed_at']=ends.reindex(out.index)
+    else:
+        f=frame(raw)
+        period=calendar.index.to_period(PERIODS[tf])
+        grid=calendar.groupby(period).agg(open=('market_open','first'),end=('market_close','last'),count=('market_close','size'))
+        grid.index=grid.index.start_time
+        if f.empty:return f,grid
+        f=f.loc[f.index.isin(calendar.index)].copy()
+        groups=f.groupby(f.index.to_period(PERIODS[tf]).start_time)
+        out=groups.agg(dict(zip(COLS,['first','max','min','last','sum'])))
+        out=out.loc[groups.size().eq(grid['count'].reindex(out.index))]
+        out['_closed_at']=pd.to_datetime(out.index.map(grid.end),utc=True)
+    out['_closed_at']=pd.to_datetime(out['_closed_at'],utc=True)
+    out['_opened_at']=pd.to_datetime(out.index.map(grid.open),utc=True)
+    out['_sequence']=pd.Series(range(len(grid)),index=grid.index).reindex(out.index).to_numpy()
+    return out,grid
+
+
+def read_sql(path,table,symbol,start,end,interval=None):
+    """Known table/column layouts only. Existing cache is opened read-only."""
+    if not path or not Path(path).is_file():return pd.DataFrame(columns=COLS)
+    layouts={
+        'price_cache':('date','symbol'),
+        'market_bars':('bar_time','symbol'),
+        'intraday_price_cache':('ts','symbol'),
+        'intraday_2m_price_cache':('ts_et','symbol')}
+    stamp,key=layouts[table]
+    with sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True,timeout=3) as con:
+        if not con.execute('SELECT 1 FROM sqlite_master WHERE type=? AND name=?',('table',table)).fetchone():return pd.DataFrame(columns=COLS)
+        cols={r[1] for r in con.execute('PRAGMA table_info('+table+')')}
+        if not {'open','high','low','close','volume',stamp,key}<=cols:return pd.DataFrame(columns=COLS)
+        where='';args=[symbol,str(start),str(end+timedelta(days=1))]
+        if interval is not None:
+            col='timeframe' if table=='intraday_2m_price_cache' else 'interval'
+            where=' AND '+col+'=?';args.append(interval)
+        rows=con.execute(f'SELECT {stamp},open,high,low,close,volume FROM {table} WHERE {key}=? AND {stamp}>=? AND {stamp}<?'+where+f' ORDER BY {stamp}',args).fetchall()
+    if not rows:return pd.DataFrame(columns=COLS)
+    return pd.DataFrame([r[1:] for r in rows],index=pd.to_datetime([r[0] for r in rows],utc=True) if table=='intraday_2m_price_cache' else pd.to_datetime([r[0] for r in rows]),columns=COLS)
+
+
+def load_history(symbol,interval,start,end,fetch_missing=False):
+    from ..config import DB_PATH
+    from ..scanners.sqlite_store import DEFAULT_SQLITE_MARKET_DB
+    candidates=[]
+    if interval=='1d':
+        candidates=[read_sql(DEFAULT_SQLITE_MARKET_DB,'market_bars',symbol,start,end,'1d'),read_sql(DB_PATH,'price_cache',symbol,start,end)]
+    elif interval=='1h':candidates=[read_sql(DB_PATH,'intraday_price_cache',symbol,start,end)]
+    else:candidates=[read_sql(DB_PATH,'intraday_2m_price_cache',symbol,start,end,interval)]
+    normalized=[frame(f,interval!='1d') for f in candidates if f is not None and not f.empty]
+    source='Local SQLite';error=None
+    if fetch_missing:
+        from .yf_session import yf
+        if yf is None:error='Historical provider unavailable'
+        else:
+            now=market_now().date()
+            lower=max(start,now-timedelta(days=59 if interval in ('2m','5m','15m') else 729)) if interval!='1d' else start
+            upper=min(end+timedelta(days=1),now+timedelta(days=1))
+            if lower<upper:
+                try:
+                    data=yf.download([symbol],start=str(lower),end=str(upper),interval=interval,group_by='ticker',
+                                     auto_adjust=False,prepost=False,threads=False,progress=False,ignore_tz=False,timeout=8)
+                    if isinstance(data.columns,pd.MultiIndex):data=data[symbol]
+                    native=frame(data,interval!='1d')
+                    if not native.empty:normalized.append(native);source='Local SQLite + historical provider'
+                    else:error='Provider returned no historical '+interval+' bars'
+                except Exception as exc:error='Historical fetch failed: '+type(exc).__name__
+            else:error='Requested dates are outside provider retention; local history required'
+    if not normalized:return pd.DataFrame(columns=COLS),dict(source=source,error=error or 'No local '+interval+' history')
+    merged=pd.concat(normalized).sort_index(kind='stable');merged=merged.loc[~merged.index.duplicated(keep='last')]
+    return merged,dict(source=source,error=error)
+
+
+class PrefixSeries(Mapping):
+    """Causal precomputed series, sliced at this timeframe's completion cutoff."""
+    def __init__(self,source,end):self.source,self.end=source,end
+    def __getitem__(self,key):
+        s=self.source[key].iloc[:self.end]
+        if key in ('ema_rsi14_90','rsi_diff_90'):
+            maturity=self.source['rsi14'].notna().cumsum().iloc[:self.end]>=500
+            s=s.where(maturity)
+        return s
+    def __iter__(self):return iter(set(self.source)|set(getattr(self.source,'factories',{})))
+    def __len__(self):return len(set(self.source)|set(getattr(self.source,'factories',{})))
+
+
+def context_at(symbol,prepared,grids,snapshots,at,entry_tf,sb,min_bars=25):
+    from .query_indicators import Context
+    timeframes={}
+    for tf,full in prepared.items():
+        expected=grids[tf].loc[grids[tf].end<=at]
+        n=int(full._closed_at.searchsorted(at,side='right'))
+        if n<min_bars or expected.empty or full._closed_at.iloc[n-1]!=expected.end.iloc[-1]:return None
+        series=PrefixSeries(snapshots[tf]['series'],n)
+        timeframes[tf]=dict(tf=tf,series=series,index=full.index[:n])
+    values=dict(symbol=symbol,benchmark='SPY',timeframes=timeframes,benchmark_history={},
+                options_history=[],_price_action_asof=at,_mtf_sweep_asof=at)
+    base=timeframes[entry_tf]['series']
+    for key in ('close','open','high','low','volume'):
+        v=base[key];values[key]=float(v.iloc[-1]);values[key+'_prev']=float(v.iloc[-2])
+    values['price']=values['close']
+    return Context(values,base,sb._series_latest)
+
+
+def maturity(entry,c,calendar):
+    local=entry.tz_convert(ET);day=local.date()
+    if c.day_mode=='trading':
+        future=calendar.loc[calendar.index.date>day]
+        if len(future)<c.holding_days:return None
+        day=future.index[c.holding_days-1].date()
+    else:day=day+timedelta(days=c.holding_days)
+    target=pd.Timestamp.combine(day,local.time()).tz_localize(ET)
+    if pd.Timestamp(day) in calendar.index:
+        target=min(target,calendar.loc[str(day),'market_close'].tz_convert(ET))
+    return target.tz_convert('UTC')
+
+
+def score_trade(symbol,index,prices,grid,c,calendar):
+    row=prices.iloc[index];at=row._closed_at;price=float(row.Close)
+    target=maturity(at,c,calendar)
+    future=grid.loc[grid.end>=target] if target is not None else grid.iloc[:0]
+    expected_exit=future.end.iloc[0] if len(future) else None
+    out=dict(symbol=symbol,entry_time=at.tz_convert(ET).isoformat(),entry_price=price,direction=c.direction,
+             target_time=target.tz_convert(ET).isoformat() if target is not None else None,
+             expected_exit_time=expected_exit.tz_convert(ET).isoformat() if expected_exit is not None else None,
+             exit_time=None,exit_price=None,ending_success=None,ending_state='incomplete',stayed_close=None,stayed_wick=None,
+             stayed_favorable=None,first_breach_start=None,first_breach_end=None,return_pct=None,directional_return_pct=None,
+             mfe_pct=None,mae_pct=None,missing_path_bars=None,status='incomplete_horizon')
+    if expected_exit is None:return out
+    hits=np.flatnonzero((prices._closed_at==expected_exit).to_numpy())
+    if not len(hits):return out
+    end=int(hits[0]);path=prices.iloc[index+1:end+1]
+    if path.empty:return out
+    direction=1 if c.direction=='bullish' else -1
+    difference=direction*(float(prices.Close.iloc[end])-price)
+    out.update(exit_time=expected_exit.tz_convert(ET).isoformat(),exit_price=float(prices.Close.iloc[end]),
+               ending_success=difference>0,ending_state='win' if difference>0 else 'loss' if difference<0 else 'flat',
+               return_pct=(float(prices.Close.iloc[end])/price-1)*100,
+               directional_return_pct=difference/price*100)
+    required=grid.loc[(grid.end>at)&(grid.end<=expected_exit)]
+    missing=len(required)-len(path)
+    out['missing_path_bars']=int(missing)
+    if missing or not pd.DatetimeIndex(path._closed_at).equals(pd.DatetimeIndex(required.end)):
+        out['status']='incomplete_path';return out
+    close=direction*(path.Close-price)
+    adverse=(path.Low-price) if direction>0 else (price-path.High)
+    favorable=(path.High-price) if direction>0 else (price-path.Low)
+    breach_close=close<0 if c.touches_allowed else close<=0
+    breach_wick=adverse<0 if c.touches_allowed else adverse<=0
+    breach=breach_close if c.path_mode=='close' else breach_wick
+    out.update(status='complete',stayed_close=not bool(breach_close.any()),stayed_wick=not bool(breach_wick.any()),
+               stayed_favorable=not bool(breach.any()),mfe_pct=max(0,float(favorable.max()))/price*100,
+               mae_pct=min(0,float(adverse.min()))/price*100)
+    if breach.any():
+        first=path.loc[breach].iloc[0]
+        out.update(first_breach_start=first._opened_at.tz_convert(ET).isoformat(),first_breach_end=first._closed_at.tz_convert(ET).isoformat())
+    return out
+
+
+def summary(trades):
+    ending=[t for t in trades if t['ending_success'] is not None]
+    path=[t for t in trades if t['stayed_favorable'] is not None]
+    return dict(signals=len(trades),ending_known=len(ending),ending_wins=sum(t['ending_success'] for t in ending),
+                ending_win_pct=100*sum(t['ending_success'] for t in ending)/len(ending) if ending else None,
+                stayed_known=len(path),stayed_wins=sum(t['stayed_favorable'] for t in path),
+                stayed_win_pct=100*sum(t['stayed_favorable'] for t in path)/len(path) if path else None,
+                incomplete=sum(t['status']!='complete' for t in trades),flat=sum(t['ending_state']=='flat' for t in ending),
+                average_directional_return_pct=float(np.mean([t['directional_return_pct'] for t in ending])) if ending else None)
+
+
+def resolve(payload):
+    from ..scanners import scanner_builder as sb
+    c=config(payload)
+    query=str(payload.get('query_text') or '').strip()
+    scanner=str(payload.get('scanner_name') or '').strip()
+    if not query and scanner:query=sb._scanner_query_text(scanner) or ''
+    if not query or len(query)>20000:raise ValueError('Select a scanner or enter a query (up to 20,000 characters)')
+    root=sb._expand_scan_nodes(sb._parse_query(query),())
+    if not sb._price_only_filter(root):raise ValueError('This mode supports historical price-only queries. OI, fundamentals, earnings and other current-data predicates require point-in-time history and are not substituted.')
+    text=str(payload.get('symbol') or '').strip()
+    if text:symbols=list(dict.fromkeys(s.strip().upper() for s in text.split(',') if s.strip()))
+    else:
+        watchlist=payload.get('watchlist_id') or sb._preferred_watchlist_id()
+        symbols=list(dict.fromkeys(str(s).strip().upper() for s in sb._watchlist_symbols(watchlist)))
+    if not symbols:raise ValueError('Select a populated watchlist or enter symbols')
+    if any(not re.fullmatch(r'[A-Z0-9.^=/\-]{1,32}',s) for s in symbols):raise ValueError('Invalid symbol in list')
+    if len(symbols)>c.max_symbols:raise ValueError(f'{len(symbols)} symbols selected; raise Max symbols (up to 500) or reduce the list')
+    tfs=set(sb._required_timeframes(root))|{c.entry_tf,'1d'}
+    if not tfs<=set(TFS):raise ValueError('Query has an unsupported timeframe')
+    return c,query,root,symbols,tuple(tf for tf in TFS if tf in tfs)
+
+
+def run(payload,progress=lambda **kw:None,cancel=lambda:False,loader=load_history,resolved=None):
+    from ..scanners import scanner_builder as sb
+    from .query_indicators import scope
+    c,query,root,symbols,tfs=resolved or resolve(payload)
+    start_clock=monotonic();evaluated=0;trades=[];coverage=[];skips=0;errors=[]
+    asof=pd.Timestamp(market_now()).tz_convert('UTC')
+    finish=c.end+timedelta(days=c.holding_days*2+20)
+    expanded=sb._node_to_text(root)
+    periods=[int(n) for n in re.findall(r'(?i)ema(\d+)',expanded)]
+    periods.extend(sb._collect_function_periods(root,{'ema','sma','average','highest','lowest'}))
+    minimum_bars=max([25,*periods])
+    if re.search(r'(?i)rsidiff90|rsi_diff_90|ema_rsi14_90',expanded):minimum_bars=max(minimum_bars,515)
+    warm_days=35*366 if '3m' in tfs else 12*366 if any(tf in tfs for tf in ('1w','1m')) else max(1100,minimum_bars*2)
+    warm=c.start-timedelta(days=warm_days)
+    calendar=schedule_for(warm.year,str(finish+timedelta(days=370)))
+    calendar=calendar.loc[str(warm):str(finish+timedelta(days=370))]
+    def check():
+        if cancel():raise InterruptedError('Backtest cancelled')
+        if monotonic()-start_clock>c.timeout:raise TimeoutError('Backtest time limit reached; reduce symbols/date range')
+    for number,symbol in enumerate(symbols):
+        check();progress(symbol=symbol,symbols_done=number,evaluated=evaluated,signals=len(trades))
+        frames={};grids={};snapshots={};raws={};meta=[]
+        try:
+            for tf in tfs:
+                check()
+                interval='1h' if tf in ('1h','2h','4h') else tf if tf in WIDTHS else '1d'
+                if interval not in raws:raws[interval]=loader(symbol,interval,warm,finish,c.fetch_missing)
+                raw,info=raws[interval];meta.append(dict(timeframe=tf,**info))
+                unit=60 if tf in ('1h','2h','4h') else WIDTHS.get(tf)
+                frames[tf],grids[tf]=prepare(raw,tf,calendar,unit)
+                if not frames[tf].empty:
+                    frames[tf]=frames[tf].loc[frames[tf]._closed_at<=asof]
+                    discontinuity=frames[tf].Open/frames[tf].Close.shift(1)
+                    if ((discontinuity>1.45)|(discontinuity<.69)).any():
+                        raise ValueError('Large price discontinuity; verify split-adjusted history before replay')
+                if frames[tf].empty:raise ValueError('No complete '+tf+' history')
+                with scope():snapshots[tf]=sb._prepare_snapshot(frames[tf][COLS],None,tf)
+            bars=frames[c.entry_tf]
+            candidates=np.flatnonzero(((bars._closed_at.dt.tz_convert(ET).dt.date>=c.start)&
+                                       (bars._closed_at.dt.tz_convert(ET).dt.date<=c.end)&(bars._closed_at<=asof)).to_numpy())
+            expected=grids[c.entry_tf]
+            expected=expected.loc[(expected.end.dt.tz_convert(ET).dt.date>=c.start)&(expected.end.dt.tz_convert(ET).dt.date<=c.end)&(expected.end<=asof)]
+            coverage.append(dict(symbol=symbol,available_entry_bars=len(candidates),expected_entry_bars=len(expected),
+                                 missing_entry_bars=len(expected)-len(candidates),sources=meta))
+            occupied=None
+            for i in candidates:
+                check();at=bars._closed_at.iloc[i]
+                if occupied is not None and at<=occupied:continue
+                evaluated+=1
+                if evaluated>c.max_evaluations:raise TimeoutError('Evaluation limit reached; reduce symbols/date range or raise limit')
+                ctx=context_at(symbol,frames,grids,snapshots,at,c.entry_tf,sb,minimum_bars)
+                if ctx is None:skips+=1;continue
+                with scope():match=bool(sb._eval(root,ctx,shift=0,tf_default=c.entry_tf))
+                if match:
+                    trade=score_trade(symbol,int(i),bars,grids[c.entry_tf],c,calendar)
+                    trades.append(trade)
+                    if len(trades)>20000:raise TimeoutError('Trade limit reached (20,000); narrow the test')
+                    if not c.overlap:
+                        occupied=pd.Timestamp(trade['expected_exit_time']) if trade['expected_exit_time'] else pd.Timestamp.max.tz_localize('UTC')
+                if evaluated%25==0:progress(evaluated=evaluated,signals=len(trades))
+        except (InterruptedError,TimeoutError):raise
+        except Exception as exc:
+            if len(errors)<50:errors.append(dict(symbol=symbol,error=str(exc)[:250]))
+            if not any(r['symbol']==symbol for r in coverage):coverage.append(dict(symbol=symbol,available_entry_bars=0,error=str(exc)[:250],sources=meta))
+    progress(symbols_done=len(symbols),evaluated=evaluated,signals=len(trades))
+    trades.sort(key=lambda t:(t['entry_time'],t['symbol']))
+    return dict(ok=True,mode='directional_candle_close',config=dict(start_date=str(c.start),end_date=str(c.end),
+                entry_timeframe=c.entry_tf,direction=c.direction,holding_days=c.holding_days,day_mode=c.day_mode,
+                path_mode=c.path_mode,touches_allowed=c.touches_allowed,allow_overlap=c.overlap,query_text=query,symbols=symbols),
+                summary=summary(trades),trades=trades,coverage=coverage,errors=errors,evaluated=evaluated,
+                complete_universe=not errors and skips==0 and all(not row.get('missing_entry_bars',0) for row in coverage),
+                skipped_contexts=skips,elapsed_seconds=round(monotonic()-start_clock,2),
+                notes=['US-equity regular sessions; all timestamps Eastern. Entry dates are inclusive.',
+                       'Entry at the completed signal candle close; its earlier high/low is excluded.',
+                       'Maturity preserves Eastern clock time; early-close target days clamp to session close. Exit is the first expected candle close at/after maturity.',
+                       'Missing future bars are incomplete, not winners. Ending and path percentages use their own known-result denominators.',
+                       'Wick breach time is a candle interval, not a known intrabar tick time. Price outcomes are not option P&L.',
+                       'Current watchlist membership is used; this is not a survivorship-free historical universe. Unadjusted price history may contain splits.'])
+
+
+_jobs=OrderedDict();_job_lock=threading.Lock();_executor=None
+
+
+def start_job(payload):
+    global _executor
+    resolved=resolve(payload)
+    with _job_lock:
+        if any(j['status'] in ('queued','running','cancelling') for j in _jobs.values()):raise RuntimeError('A directional backtest is already running; finish or cancel it first')
+        while len(_jobs)>=3:_jobs.popitem(last=False)
+        key=uuid.uuid4().hex
+        job=dict(id=key,status='queued',symbols_total=len(resolved[3]),symbols_done=0,evaluated=0,signals=0,
+                 result=None,error=None,cancel=threading.Event())
+        _jobs[key]=job
+        if _executor is None:_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='directional-backtest')
+        def worker():
+            with _job_lock:job['status']='running'
+            def progress(**data):
+                with _job_lock:job.update(data)
+            try:
+                result=run(payload,progress,job['cancel'].is_set,resolved=resolved)
+                with _job_lock:job.update(status='completed',result=result)
+            except Exception as exc:
+                with _job_lock:job.update(status='cancelled' if isinstance(exc,InterruptedError) else 'failed',error=str(exc)[:300])
+        _executor.submit(worker)
+        return key
+
+
+def job_status(key,cancel=False):
+    with _job_lock:
+        job=_jobs.get(key)
+        if job is None:return None
+        if cancel and job['status'] in ('queued','running','cancelling'):
+            job['cancel'].set();job['status']='cancelling'
+        return {k:v for k,v in job.items() if k!='cancel'}

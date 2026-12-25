@@ -16329,7 +16329,8 @@ function _btTodayName() {
 
 function _btSetTab(tab) {
   try {
-    const panes = { replay: 'bt-pane-replay', backtest: 'bt-pane-backtest', oiwalls: 'bt-pane-oiwalls', api: 'bt-pane-api' };
+    const panes = { directional: 'bt-pane-directional', replay: 'bt-pane-replay', backtest: 'bt-pane-backtest', oiwalls: 'bt-pane-oiwalls', api: 'bt-pane-api' };
+    if(tab==='directional')window.DirectionalBacktest?.loadSelectors();
     Object.entries(panes).forEach(([k, id]) => {
       const el = document.getElementById(id); if (el) el.style.display = (k === tab ? '' : 'none');
     });
@@ -16352,11 +16353,13 @@ async function _loadBacktest() {
   el.innerHTML = `
   <div style="width:100%;max-width:none">
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <button data-bt-tab="directional" class="btn btn-ghost" style="padding:8px 12px" onclick="_btSetTab('directional')">Candle-close test</button>
       <button data-bt-tab="replay" class="btn btn-ghost" style="padding:8px 12px" onclick="_btSetTab('replay')">Replay Lab</button>
       <button data-bt-tab="backtest" class="btn btn-ghost" style="padding:8px 12px" onclick="_btSetTab('backtest')">Backtest</button>
       <button data-bt-tab="oiwalls" class="btn btn-ghost" style="padding:8px 12px" onclick="_btSetTab('oiwalls')">OI Walls</button>
       <button data-bt-tab="api" class="btn btn-ghost" style="padding:8px 12px" onclick="_btSetTab('api')">API Tester</button>
     </div>
+    <div id="bt-pane-directional" style="display:none"></div>
     <div id="bt-pane-replay">
     <div class="card" style="padding:16px 18px;margin-bottom:12px;border-radius:12px;border-color:#2f6fed">
       <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap;margin-bottom:12px">
@@ -16660,6 +16663,8 @@ async function _loadBacktest() {
     </div>
   </div>`;
 
+  window.DirectionalBacktest?.mount(document.getElementById('bt-pane-directional'));
+  _btSetTab((()=>{try{return localStorage.getItem('bt-active-tab')||'directional';}catch(_){return 'directional';}})());
   document.getElementById('btg-scanner')?.addEventListener('change', _btApplyScannerSelection);
   document.getElementById('btg-symbol')?.addEventListener('input', e => { e.target.value = e.target.value.toUpperCase(); });
   document.getElementById('btg-benchmark')?.addEventListener('input', e => { e.target.value = e.target.value.toUpperCase(); });
@@ -16670,7 +16675,7 @@ async function _loadBacktest() {
   await _btMountOiWallsPanel();
   await _btLoadMarketDataStatus();
   await _btLoadRuns();
-  const active = (() => { try { return localStorage.getItem('bt-active-tab') || 'replay'; } catch(e) { return 'replay'; } })();
+  const active = (() => { try { return localStorage.getItem('bt-active-tab') || 'directional'; } catch(e) { return 'directional'; } })();
   _btSetTab(active);
 }
 
@@ -19290,3 +19295,4 @@ document.addEventListener('DOMContentLoaded',()=>{
   bind('pos-pcr',()=>loadPCRChart(sym()));
   bind('pos-cumulative',()=>_loadCumulativeOi());
 });
+

@@ -2493,3 +2493,29 @@ def api_oi_wall_backtest():
         ))
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
+
+
+
+# Candle-close directional replay is deliberately separate from spread/DTE scoring.
+@backtest_bp.route('/api/directional/run', methods=['POST'])
+def api_directional_run():
+    from ..services.directional_backtest import start_job
+    payload=request.get_json(silent=True)
+    if not isinstance(payload,dict):return jsonify(error='A JSON object is required'),400
+    try:return jsonify(ok=True,job_id=start_job(payload)),202
+    except ValueError as exc:return jsonify(ok=False,error=str(exc)),400
+    except RuntimeError as exc:return jsonify(ok=False,error=str(exc)),409
+
+
+@backtest_bp.route('/api/directional/jobs/<job_id>', methods=['GET'])
+def api_directional_job(job_id):
+    from ..services.directional_backtest import job_status
+    status=job_status(job_id)
+    return (jsonify(status),200) if status is not None else (jsonify(error='Run not found or expired'),404)
+
+
+@backtest_bp.route('/api/directional/jobs/<job_id>/cancel', methods=['POST'])
+def api_directional_cancel(job_id):
+    from ..services.directional_backtest import job_status
+    status=job_status(job_id,cancel=True)
+    return (jsonify(status),200) if status is not None else (jsonify(error='Run not found or expired'),404)
