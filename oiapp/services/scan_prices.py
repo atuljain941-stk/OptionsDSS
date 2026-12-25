@@ -244,35 +244,38 @@ def native_intraday(symbol, tf):
     item = (_active.get() or {}).get('items',{}).get(symbol.upper())
     if item is None:
         raise ValueError('Fresh market prices unavailable for '+symbol)
-    cache = item.setdefault('native_intraday',{})
-    if tf not in cache:
-        extended = alert_source_policy.current().get('candle_session') == 'extended'
-        raw = yf.download([symbol],period='59d',interval=tf,group_by='ticker',
-                          auto_adjust=False,progress=False,threads=False,prepost=extended,
-                          ignore_tz=False,timeout=7)
-        if raw is None or raw.empty:
-            raise ValueError('Missing native '+tf+' history for '+symbol)
-        if raw.attrs.get('provider_errors',{}).get(symbol):
-            raise ValueError('Native '+tf+' provider unavailable for '+symbol)
-        f = raw[symbol] if isinstance(raw.columns,pd.MultiIndex) else raw
-        f = f[COLS].apply(pd.to_numeric,errors='coerce').sort_index()
-        idx = pd.DatetimeIndex(f.index)
-        if idx.tz is None or idx.hasnans or idx.has_duplicates:
-            raise ValueError('Invalid native '+tf+' timestamps for '+symbol)
-        f.index = idx.tz_convert('UTC')
-        now = pd.Timestamp(item['quote']['observed'])
-        cal = _extended_calendar(now) if extended else schedule_for(f.index[0].year,str(now.date()))
-        result = _aggregate(f,cal,now,width=int(tf[:-1]),unit=int(tf[:-1]))
-        if result.empty:
-            raise ValueError('No completed native '+tf+' history for '+symbol)
-        span = pd.Timedelta(minutes=int(tf[:-1]))
-        expected = [t for row in cal.tail(2).itertuples()
-                    for t in pd.date_range(row.market_open,row.market_close,freq=span,inclusive='left')
-                    if min(t+span,row.market_close)<=now]
-        if not expected or result.index[-1]!=expected[-1]:
-            raise ValueError('Missing most recent completed native '+tf+' candle for '+symbol)
-        cache[tf] = result
-    return cache[tf].copy()
+    # Benchmark history is requested by several symbol workers concurrently.
+    # One fetch per prepared item/timeframe; never a global provider lock.
+    with item.setdefault('_native_locks',{}).setdefault(tf,Lock()):
+        cache = item.setdefault('native_intraday',{})
+        if tf not in cache:
+            extended = alert_source_policy.current().get('candle_session') == 'extended'
+            raw = yf.download([symbol],period='59d',interval=tf,group_by='ticker',
+                              auto_adjust=False,progress=False,threads=False,prepost=extended,
+                              ignore_tz=False,timeout=7)
+            if raw is None or raw.empty:
+                raise ValueError('Missing native '+tf+' history for '+symbol)
+            if raw.attrs.get('provider_errors',{}).get(symbol):
+                raise ValueError('Native '+tf+' provider unavailable for '+symbol)
+            f = raw[symbol] if isinstance(raw.columns,pd.MultiIndex) else raw
+            f = f[COLS].apply(pd.to_numeric,errors='coerce').sort_index()
+            idx = pd.DatetimeIndex(f.index)
+            if idx.tz is None or idx.hasnans or idx.has_duplicates:
+                raise ValueError('Invalid native '+tf+' timestamps for '+symbol)
+            f.index = idx.tz_convert('UTC')
+            now = pd.Timestamp(item['quote']['observed'])
+            cal = _extended_calendar(now) if extended else schedule_for(f.index[0].year,str(now.date()))
+            result = _aggregate(f,cal,now,width=int(tf[:-1]),unit=int(tf[:-1]))
+            if result.empty:
+                raise ValueError('No completed native '+tf+' history for '+symbol)
+            span = pd.Timedelta(minutes=int(tf[:-1]))
+            expected = [t for row in cal.tail(2).itertuples()
+                        for t in pd.date_range(row.market_open,row.market_close,freq=span,inclusive='left')
+                        if min(t+span,row.market_close)<=now]
+            if not expected or result.index[-1]!=expected[-1]:
+                raise ValueError('Missing most recent completed native '+tf+' candle for '+symbol)
+            cache[tf] = result
+        return cache[tf].copy()
 
 
 def prepare(symbols, now=None, budget=90):

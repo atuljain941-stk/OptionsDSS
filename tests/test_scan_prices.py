@@ -143,6 +143,21 @@ class TestNativeIntraday(TestCase):
             self.assertEqual(len(a),30);self.assertEqual(a.index[-1],at('10:28'))
             self.assertEqual(fetch.call_args.kwargs['interval'],'2m')
 
+    def test_concurrent_benchmark_requests_share_one_native_fetch(self):
+        import time
+        state=prices._active.get()
+        def download(*args,**kwargs):
+            time.sleep(.03)
+            return self.raw
+        def read():
+            token=prices._active.set(state)
+            try:return prices.native_intraday('SPY','5m')
+            finally:prices._active.reset(token)
+        with patch.object(prices.yf,'download',side_effect=download) as fetch,ThreadPoolExecutor(max_workers=4) as pool:
+            result=list(pool.map(lambda _:read(),range(4)))
+            self.assertTrue(all(len(f)==12 for f in result))
+            self.assertEqual(fetch.call_count,1)
+
     def test_missing_native_latest_bucket_cannot_fall_back_to_hourly_or_stale_data(self):
         with patch.object(prices.yf,'download',return_value=self.raw.iloc[:-2]),self.assertRaises(ValueError):
             prices.native_intraday('SPY','5m')
