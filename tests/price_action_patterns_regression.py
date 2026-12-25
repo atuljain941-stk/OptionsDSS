@@ -32,8 +32,8 @@ def mirror(rows):
 
 def frame(rows, tf='1h'):
     n=len(rows)
-    if tf in ('5m','15m','1h','2h','4h'):
-        minutes={'5m':5,'15m':15,'1h':60,'2h':120,'4h':240}[tf]
+    if tf in ('2m','5m','15m','1h','2h','4h'):
+        minutes={'2m':2,'5m':5,'15m':15,'1h':60,'2h':120,'4h':240}[tf]
         # One valid session bucket per day avoids synthetic overnight bars.
         idx=pd.bdate_range('2026-10-01',periods=n).tz_localize('America/New_York')+pd.Timedelta(hours=9,minutes=30)
     else:
@@ -185,7 +185,7 @@ class CompletionTests(unittest.TestCase):
                 self.assertTrue(engine.sequence_value(c,tf=tf),tf)
 
     def test_latest_forming_bar_excluded_for_every_timeframe(self):
-        stamps={'5m':'2026-12-21 12:58','15m':'2026-12-21 12:50','1h':'2026-12-21 12:30',
+        stamps={'2m':'2026-12-21 12:59','5m':'2026-12-21 12:58','15m':'2026-12-21 12:50','1h':'2026-12-21 12:30',
                 '2h':'2026-12-21 12:00','4h':'2026-12-21 12:00','1d':'2026-12-21',
                 '1w':'2026-12-21','1m':'2026-12-01','3m':'2026-10-01'}
         for tf,stamp in stamps.items():
@@ -221,7 +221,7 @@ class CompletionTests(unittest.TestCase):
         self.assertFalse(engine.sequence_value(ctx(sequence_rows()),shift=1))
 
     def test_bad_settings_rejected(self):
-        for kwargs in ({'side':'sideways'},{'tf':'2m'},{'lookback':5.2},{'max_wait':0},{'pivot_bars':0},{'field':'unknown'}):
+        for kwargs in ({'side':'sideways'},{'tf':'7m'},{'lookback':5.2},{'max_wait':0},{'pivot_bars':0},{'field':'unknown'}):
             with self.assertRaises(ValueError):engine.sequence_value(ctx(sequence_rows()),**kwargs)
 
 
