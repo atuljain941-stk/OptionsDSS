@@ -8,10 +8,10 @@ from .mrt_bars import schedule_for
 from .price_action_patterns import integer
 
 ET = 'America/New_York'
-MINUTES = {'5m':5, '15m':15, '1h':60, '2h':120, '4h':240}
+MINUTES = {'2m':2, '5m':5, '15m':15, '1h':60, '2h':120, '4h':240}
 PERIODS = {'1d':'D', '1w':'W-SUN', '1m':'M', '3m':'Q-DEC'}
 TIMEFRAMES = tuple(MINUTES)+tuple(PERIODS)
-ALIASES = {'5min':'5m','15min':'15m','60m':'1h','1hour':'1h','daily':'1d','weekly':'1w','1wk':'1w','monthly':'1m','1mo':'1m','quarterly':'3m'}
+ALIASES = {'2min':'2m','2minute':'2m','2minutes':'2m','5min':'5m','15min':'15m','60m':'1h','1hour':'1h','daily':'1d','weekly':'1w','1wk':'1w','monthly':'1m','1mo':'1m','quarterly':'3m'}
 FIELDS = {
     'active': ('boolean', 'A strong mother with at least minInside completed inside candles.'),
     'mother_high': ('price', 'High of the original strong mother candle.'),
@@ -143,12 +143,12 @@ def completed_bars(ctx, tf, now):
         grid.index=grid.index.start_time
         keys=local.tz_localize(None).to_period(freq).start_time
     if grid.empty:return None,None,'No '+tf+' trading buckets'
-    ends=pd.DatetimeIndex(keys.map(grid.end))
+    ends=pd.DatetimeIndex(pd.to_datetime(keys.map(grid.end),utc=True))
     mask=ends.notna() & (ends<=now)
     f=f.loc[mask].copy();f.index=keys[mask]
     if f.index.has_duplicates:return None,None,'Duplicate '+tf+' completed buckets'
     f['_closed_at']=ends[mask]
-    f['_opened_at']=pd.DatetimeIndex(f.index.map(grid.open))
+    f['_opened_at']=pd.DatetimeIndex(pd.to_datetime(f.index.map(grid.open),utc=True))
     f['_sequence']=pd.Series(range(len(grid)),index=grid.index).reindex(f.index).to_numpy()
     values=f[['Open','High','Low','Close']].apply(pd.to_numeric,errors='coerce')
     if (not len(f) or not np.isfinite(values.to_numpy()).all() or not (values>0).all().all()
