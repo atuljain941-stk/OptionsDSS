@@ -17,6 +17,7 @@ class Settings:
     session:str='extended'
     lookback:int=20
     max_stretch:float=2.
+    min_ema_gap_pct:float=0.
     range_atr:float=4.
     efficiency:float=.35
     reversal_move:float=3.
@@ -41,7 +42,8 @@ def settings(body=None):
         except (ValueError,TypeError):raise ValueError('Invalid '+key) from None
         if isinstance(raw,bool) or not math.isfinite(n) or n!=int(n) or not lo<=n<=hi:raise ValueError('Invalid '+key)
         values[key]=int(n)
-    for key,lo,hi in [('max_stretch',.25,6),('range_atr',1,10),('efficiency',.05,.8),('reversal_move',1,10),('retest_atr',0,1)]:
+    for key,lo,hi in [('max_stretch',.25,6),('min_ema_gap_pct',0,100),('range_atr',1,10),('efficiency',.05,.8),('reversal_move',1,10),('retest_atr',0,1)]:
+        if key=='min_ema_gap_pct' and isinstance(values[key],bool):raise ValueError('Invalid '+key)
         try:n=float(values[key])
         except (TypeError,ValueError):raise ValueError('Invalid '+key) from None
         if not math.isfinite(n) or not lo<=n<=hi:raise ValueError('Invalid '+key)
@@ -118,6 +120,7 @@ def classify(x,j,side,c):
     crosses=int(x.cross.iloc[max(1,j-c.lookback):j+1].sum())
     choppy=crosses>=c.chop_crosses and efficiency<=c.efficiency
     aligned=side*float(b.ema13-b.ema50)>0
+    gap_pct=abs(float(b.ema13-b.ema50))/float(b.ema50)*100
     crossed=bool(b['cross']) and aligned
     level=float(pre.High.max() if side>0 else pre.Low.min())
     breakout=side*(float(b.Close)-level)>0 and side*(float(x.Close.iloc[j-1])-level)<=0
@@ -150,6 +153,7 @@ def classify(x,j,side,c):
         context='consolidation';subtype='Inside prior range'
     return dict(context=context,subtype=subtype,event=bool(event and context in c.contexts and not choppy),
                 aligned=bool(aligned),choppy=bool(choppy),side='bull' if side>0 else 'bear',
+                ema_gap_pct=gap_pct,min_ema_gap_pct=c.min_ema_gap_pct,
                 setup_time=b.name.isoformat(),level=level,atr=atr,ema13=float(b.ema13),ema50=float(b.ema50),
                 close=float(b.Close),extension=float(b.extension),prior_extension=adverse,prior_move_atr=prior_move,
                 prior_range_atr=span,efficiency=efficiency,crosses=crosses,
@@ -162,6 +166,7 @@ def commentary(row,c):
     text=f"{direction} {labels[s['context']]} · {s['subtype']}. "
     text+=f"Prior {c.lookback} bars: range {s['prior_range_atr']:.1f} ATR, directional efficiency {s['efficiency']:.0%}. "
     text+=f"EMA13 {'above' if s['ema13']>s['ema50'] else 'below'} EMA50; RSI {s['rsi14']:.1f} {'improving' if s['rsi_improving'] else 'not improving'} for this direction; MACD histogram {'improving' if s['macd_improving'] else 'not improving'}. "
+    text+=f"EMA gap {s['ema_gap_pct']:.3f}% (minimum {c.min_ema_gap_pct:g}%). "
     text+=f"Current setup extension {s['extension']:+.2f} ATR. {row['status']}."
     return text
 
@@ -189,6 +194,8 @@ def analyze(bars,c=None,now=None):
     elif side*current['extension']>c.max_stretch:row.update(status='Overstretched: wait for a pullback',context='overstretched')
     elif not current['aligned']:
         row['status']='Reversal watch: EMA13/EMA50 not yet aligned' if current['context']=='reversal' else 'Awaiting EMA13/EMA50 alignment'
+    elif current['ema_gap_pct']<c.min_ema_gap_pct and not math.isclose(current['ema_gap_pct'],c.min_ema_gap_pct,rel_tol=1e-12,abs_tol=1e-12):
+        row['status']=f"EMA gap {current['ema_gap_pct']:.3f}% below minimum {c.min_ema_gap_pct:g}%; wait"
     elif current['event']:
         row.update(match=True,status='Candle-close signal',signal_time=a.index[-1].isoformat(),entry=float(a.Close.iloc[-1]))
     elif current['context'] not in c.contexts:row['status']='Context not selected for alerts'

@@ -46,6 +46,33 @@ class EngineTests(unittest.TestCase):
         for values in ({'lookback':0},{'max_stretch':float('nan')},{'contexts':[]},{'side':'sideways'}):
             with self.assertRaises(ValueError):engine.settings(values)
 
+    def test_minimum_gap_validation_and_legacy_default(self):
+        self.assertEqual(engine.settings({}).min_ema_gap_pct,0)
+        self.assertEqual(engine.settings({'min_ema_gap_pct':'0.25'}).min_ema_gap_pct,.25)
+        for value in (-.1,101,float('nan'),float('inf'),True,'bad',None):
+            with self.assertRaises(ValueError):engine.settings({'min_ema_gap_pct':value})
+
+    def test_gap_filter_is_symmetric_inclusive_and_preserves_context(self):
+        bull=breakout()
+        continuation=frame(np.r_[np.linspace(80,112,380),111.5,111,110.5,112])
+        reversal=frame(np.r_[np.full(400,150.),np.linspace(150,90,30),np.linspace(90,135,25)])
+        recovery=None
+        for end in range(431,len(reversal)+1):
+            f=reversal.iloc[:end]
+            r=engine.analyze(f,{'max_stretch':4},now=f.index[-1])
+            if r['match'] and r['context']=='reversal':recovery=f;break
+        self.assertIsNotNone(recovery)
+        for original,options in ((bull,{}),(continuation,{'first_touch_only':False}),(recovery,{'max_stretch':4})):
+            for f in (original,mirror(original)):
+                a=engine.analyze(f,options,now=f.index[-1]);self.assertTrue(a['match'],a)
+                gap=abs(a['setup']['ema13']-a['setup']['ema50'])/a['setup']['ema50']*100
+                self.assertAlmostEqual(gap,a['setup']['ema_gap_pct'])
+                blocked=engine.analyze(f,dict(options,min_ema_gap_pct=gap+.1),now=f.index[-1])
+                self.assertFalse(blocked['match']);self.assertIsNone(blocked['entry']);self.assertIsNone(blocked['signal_time'])
+                self.assertEqual(blocked['context'],a['context']);self.assertEqual(blocked['setup']['subtype'],a['setup']['subtype'])
+                self.assertIn('below minimum',blocked['status']);self.assertIn('EMA gap',blocked['commentary'])
+                self.assertTrue(engine.analyze(f,dict(options,min_ema_gap_pct=gap),now=f.index[-1])['match'])
+
     def test_prior_consolidation_breakout_on_daily_close(self):
         f=breakout();r=engine.analyze(f,now=f.index[-1])
         self.assertTrue(r['match'],r);self.assertEqual(r['context'],'consolidation');self.assertEqual(r['side'],'bull')
@@ -101,6 +128,8 @@ class EngineTests(unittest.TestCase):
         fast=float(engine.features(f).ema13.iloc[-1]);f.iloc[-1,f.columns.get_loc('Open')]=fast+.05
         f.iloc[-1,f.columns.get_loc('Low')]=fast-.1;f.iloc[-1,f.columns.get_loc('High')]=f.Close.iloc[-1]+.2
         a=engine.analyze(f,now=f.index[-1]);self.assertTrue(a['match'],a)
+        blocked=engine.analyze(f,{'min_ema_gap_pct':100},now=f.index[-1])
+        self.assertFalse(blocked['match']);self.assertIn('EMA13',blocked['setup']['first_touch']['confirmed'])
         self.assertIn('EMA13',a['setup']['first_touch']['confirmed']);self.assertIn('First EMA13',a['setup']['subtype'])
         mirrored=engine.analyze(mirror(f),now=f.index[-1]);self.assertTrue(mirrored['match']);self.assertEqual(mirrored['side'],'bear')
         later=f.copy();at=f.index[-1]+pd.Timedelta(days=1)
@@ -109,6 +138,7 @@ class EngineTests(unittest.TestCase):
         later.attrs['expected_closes']=[t.isoformat() for t in later.index]
         b=engine.analyze(later,now=at)
         self.assertFalse(b['setup']['first_touch']['ema13']);self.assertFalse(b['match'],b)
+        self.assertFalse(engine.analyze(later,{'min_ema_gap_pct':100},now=at)['setup']['first_touch']['ema13'])
 
     def test_ema50_has_its_own_first_touch_after_an_earlier_ema13_touch(self):
         idx=pd.date_range('2026-01-01',periods=6,tz='UTC')
@@ -149,11 +179,12 @@ class ServiceTests(unittest.TestCase):
         self.sn.create_source.side_effect=[dict(id=8),dict(id=9)]
         self.sn.update_source.return_value=dict(id=7)
         with patch.object(service,'view',side_effect=lambda sid:dict(id=sid)):
-            for tf in ('1d','4h'):
-                service.save(dict(label=tf,enabled=True,config=dict(timeframe=tf,symbols=['SPY'])))
+            for tf,gap in (('1d',.5),('4h',.25)):
+                service.save(dict(label=tf,enabled=True,config=dict(timeframe=tf,min_ema_gap_pct=gap,symbols=['SPY'])))
             self.assertEqual(self.sn.create_source.call_count,2)
             self.sn.update_source.assert_not_called()
             self.assertEqual([json.loads(c.args[0]['query_text'])['timeframe'] for c in self.sn.create_source.call_args_list],['1d','4h'])
+            self.assertEqual([json.loads(c.args[0]['query_text'])['min_ema_gap_pct'] for c in self.sn.create_source.call_args_list],[.5,.25])
             service.save(dict(source_id=7,label='Updated',config=dict(symbols=['QQQ'])))
             self.assertEqual(self.sn.update_source.call_args.args[0],7)
 
@@ -196,6 +227,7 @@ class ServiceTests(unittest.TestCase):
             self.src['enabled']=False;self.assertFalse(service.delivery_allowed(payload));self.src['enabled']=True
             self.master['enabled']=False;self.assertFalse(service.delivery_allowed(payload));self.master['enabled']=True
             changed=dict(self.cfg,max_stretch=3);self.src['query_text']=json.dumps(changed);self.assertFalse(service.delivery_allowed(payload));self.src['query_text']=json.dumps(self.cfg)
+            self.src['query_text']=json.dumps(dict(self.cfg,min_ema_gap_pct=.5));self.assertFalse(service.delivery_allowed(payload));self.src['query_text']=json.dumps(self.cfg)
         with patch.object(service,'market_now',return_value=self.now+pd.Timedelta(hours=2)):self.assertFalse(service.delivery_allowed(payload))
 
     def test_outbox_dispatches_once_and_uses_existing_telegram_adapter(self):

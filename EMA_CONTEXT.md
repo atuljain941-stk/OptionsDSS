@@ -4,6 +4,10 @@ Open **Level Trades → EMA Context · First touches**. Use **New monitor** to s
 
 For example, save “Daily Options” on Options Watchlist at 1d, then “4H Pullbacks” on the same or another watchlist at 4h. Both appear as separate sources in Signal Notifier. Enable its existing master switch for automatic scanning. Saving this page does not enable other jobs or the master switch. Opening the page only reads saved state; **Preview** never sends Telegram.
 
+## Minimum EMA gap
+
+Each monitor saves its own **Minimum EMA gap (%)**. Enter `0.5` for 0.5%, `0.25` for 0.25%, or `0` to disable (the backward-compatible default). At the selected candle close, the gap is `abs(EMA13 - EMA50) / EMA50 * 100`. Bullish and bearish entry alerts require a gap at least this value in addition to their existing conditions. The filter applies to all entry contexts; context and watch commentary remain visible when the gap is too small. The results and Telegram commentary show the measured gap and minimum. Changing the threshold establishes a fresh baseline and invalidates old queued alerts. A first touch filtered out for insufficient gap is still consumed; a later touch is not relabelled first.
+
 ## Candle-close decisions
 
 All setup and confirmation conditions use the selected timeframe. No lower-timeframe entry is required. Continuation defaults to the first actual price intersection with EMA13 or EMA50 after a known EMA13/EMA50 cross, excluding the cross candle. Each EMA is tracked independently. A confirming close must hold on the trend side, in the favorable half of the candle, after approaching from that side. An unconfirmed first touch is consumed, rather than relabelling a later touch as first. Calendar coverage since the cross must be complete. Unknown crosses or missing candles do not qualify as first touches.

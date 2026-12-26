@@ -12,8 +12,9 @@
 <label id="ema-watch-label" hidden>Watchlist<select id="ema-watchlist"></select></label>
 <label>Signal candle<select id="ema-timeframe"><option value="1d">Daily · 1D</option><option value="2m">2 minutes</option><option value="5m">5 minutes</option><option value="15m">15 minutes</option><option value="30m">30 minutes</option><option value="1h">1 hour</option><option value="2h">2 hours</option><option value="4h">4 hours</option><option value="8h">8 hours</option><option value="1w">Weekly</option></select></label>
 <label>Direction<select id="ema-side"><option value="both">Bullish and bearish</option><option value="bull">Bullish only</option><option value="bear">Bearish only</option></select></label>
+<label>Minimum EMA gap (%)<input id="ema-gap" type="number" min="0" max="100" step="any" value="0"><small>0 disables · 0.5 means 0.5%</small></label>
 <label id="ema-session-label">Intraday session<select id="ema-session"><option value="extended">Extended hours</option><option value="regular">Regular hours</option></select></label>
-</div><p class="muted">Signals use this same candle's close. EMA13 and EMA50 first touches are tracked separately after a known crossover; the crossover candle itself does not count. Daily and weekly signals use official regular-session candles. No lower-timeframe entry analysis.</p>
+</div><p class="muted">Signals use this same candle's close. Minimum EMA gap = |EMA13 − EMA50| ÷ EMA50 × 100, measured on this timeframe at candle close; it applies to all entry alerts. EMA13 and EMA50 first touches are tracked separately after a known crossover; the crossover candle itself does not count. Daily and weekly signals use official regular-session candles. No lower-timeframe entry analysis.</p>
 <div class="checks"><label><input type="checkbox" data-context="consolidation" checked> Consolidation break</label><label><input type="checkbox" data-context="continuation" checked> Continuation</label><label><input type="checkbox" data-context="reversal" checked> Reversal</label></div>
 <div class="checks" style="margin-top:12px"><label><input type="checkbox" id="ema-first-touch" checked> Continuation: first EMA13 / EMA50 touches only</label></div><div class="switches"><label><input type="checkbox" id="ema-enabled"> Monitoring enabled</label><label><input type="checkbox" id="ema-telegram"> Telegram alerts enabled</label></div>
 <p id="ema-connections" class="muted">Checking saved alert connection…</p>
@@ -28,4 +29,4 @@
 </form></section>
 <section><h2>Context and trade ideas</h2><div id="ema-results" class="scroll"><p class="empty">Choose a universe and preview, or enable monitoring.</p></div></section>
 <section><h2>Signal and Telegram history</h2><div id="ema-events" class="scroll"><p class="empty">No recorded signals.</p></div><details><summary>Coverage and scan details</summary><pre id="ema-diagnostics"></pre></details></section>
-</main><script src="/static/ema_context.js?v=1"></script></body></html>
+</main><script src="/static/ema_context.js?v=2"></script></body></html>
