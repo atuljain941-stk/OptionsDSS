@@ -45,7 +45,7 @@ def run(out):
    page.select_option('#ema-universe','watchlist');page.select_option('#ema-watchlist','2');page.select_option('#ema-timeframe','4h');page.fill('#ema-name','4H UltraLiquid')
    assert page.locator('#ema-session-label').is_visible()
    page.check('#ema-enabled');page.check('#ema-telegram');page.click('#ema-save');page.wait_for_function("document.querySelector('#status').textContent.startsWith('Saved.')")
-   assert len(SOURCES)==2 and POSTS[-1][1]['source_id'] is None
+   assert len(SOURCES)==2 and POSTS[-1][1].get('source_id') is None
    assert json.loads(SOURCES['1']['query_text'])['timeframe']=='1d'
    assert json.loads(SOURCES['2']['query_text'])['timeframe']=='4h'
    page.select_option('#ema-monitors','1');page.wait_for_function("document.querySelector('#ema-name').value==='Daily first touches'")
