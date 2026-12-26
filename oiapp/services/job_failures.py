@@ -30,6 +30,8 @@ def describe(result):
         if result.get(field):parts.append(str(result[field]))
     for field in ('failed','errored','timed_out'):
         if result.get(field):parts.append(f'{field}: {result[field]}')
+    for item in failed_deliveries(result)[:5]:
+        parts.append(f"{item.get('symbol','')}: {item.get('telegram_error') or ('Telegram credentials not configured' if result.get('telegram_configured') is False else 'Telegram delivery failed; provider gave no further details')}")
     for field in ('errors','sample_errors'):
         value=result.get(field)
         if isinstance(value,dict):parts.extend(f'{k}: {v}' for k,v in list(value.items())[:5])
@@ -49,10 +51,15 @@ def is_skipped(result):
     return isinstance(result,dict) and any(result.get(k) is True for k in ('skipped','paused','busy','cancelled'))
 
 
+def failed_deliveries(result):
+    if result.get('preview'):return []
+    return [a for a in result.get('alerts',[]) if isinstance(a,dict) and a.get('telegram_ok') is False and not a.get('ai_blocked')]
+
+
 def has_failure(result):
     if not isinstance(result,dict):return True
     if is_skipped(result):return False
-    return result.get('ok') is False or any(bool(result.get(k)) for k in ('error','warning','errors','sample_errors','failed','errored','timed_out','stale_symbols','partial')) or any(isinstance(r,dict) and (r.get('error') or r.get('ok') is False) for r in result.get('results',[]))
+    return result.get('ok') is False or bool(failed_deliveries(result)) or any(bool(result.get(k)) for k in ('error','warning','errors','sample_errors','failed','errored','timed_out','delivery_failed','stale_symbols','partial')) or any(isinstance(r,dict) and (r.get('error') or r.get('ok') is False) for r in result.get('results',[]))
 
 
 def record(key,label,ok,reason='',now=None):

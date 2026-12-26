@@ -65,6 +65,11 @@ class Tests(unittest.TestCase):
   value={'error':'invalid_grant','client_secret':secret,'refresh_token':'small-secret','authorization':'Bearer private-value'}
   fail.record('a','A',False,json.dumps(value),self.now)
   text=self.rows()[0]['message'];self.assertNotIn(secret,text);self.assertNotIn('small-secret',text);self.assertNotIn('private-value',text);self.assertIn('invalid_grant',text)
+ def test_inline_delivery_failure_reports_reason_but_ai_block_is_not_failure(self):
+  result=dict(ok=True,alerts=[dict(symbol='SPY',telegram_ok=False,telegram_error='Telegram HTTP 429')])
+  self.assertTrue(fail.has_failure(result));self.assertIn('Telegram HTTP 429',fail.describe(result))
+  result['alerts'][0]['ai_blocked']=True;self.assertFalse(fail.has_failure(result))
+  result['alerts'][0]['ai_blocked']=False;result['preview']=True;self.assertFalse(fail.has_failure(result))
  def test_delivery_failure_does_not_recursively_alert(self):
   telegram=types.ModuleType(PKG+'.services.telegram_alerts');telegram.send_telegram_message=Mock(return_value=dict(ok=False,error='Telegram HTTP 401'))
   with patch.dict(sys.modules,{telegram.__name__:telegram}):
@@ -121,6 +126,19 @@ class Tests(unittest.TestCase):
   result=run(['SPY'],['4h'],0)
   self.assertEqual(result['failed'],1);self.assertIn('4h',result['sample_errors'][0]['error'])
   self.assertIn('SPY 4h',fail.describe(result))
+ def test_actual_scanner_query_surfaces_symbol_context_error(self):
+  sb=types.ModuleType(PKG+'.scanners.scanner_builder')
+  for name in ('_parse_query','_expand_scan_nodes','_explain','_required_timeframes'):setattr(sb,name,Mock(return_value=[]))
+  sb._watchlist_symbols=Mock(return_value=['SPY','QQQ']);sb._scan_symbol=Mock();sb._eval=Mock(return_value=False)
+  task=types.ModuleType(PKG+'.services.task_executor');task.get_background_executor=Mock()
+  telegram=types.ModuleType(PKG+'.services.telegram_alerts');telegram.telegram_configured=lambda:True;telegram.send_telegram_message=Mock()
+  prices=Mock();prices.prepare.return_value=['SPY','QQQ'];future=Mock();future.result.return_value=(None,'Missing 4h history')
+  prices.workers.return_value=[(future,'QQQ')]
+  run=extract('oiapp/scanners/signal_notifier.py','_run_scanner_query',dict(scan_prices=prices,_allowed_trade_types_for_tags=lambda _:set()))
+  with patch.dict(sys.modules,{sb.__name__:sb,task.__name__:task,telegram.__name__:telegram}):
+   result=run(query_text='close>ema13',watchlist_id='7',benchmark='SPY',dry_run=False,source_id=4,source_kind='scanner_query',source_label='4H Query')
+  self.assertTrue(result['partial']);self.assertEqual(result['errors'],[dict(symbol='QQQ',error='Missing 4h history')])
+  self.assertTrue(fail.has_failure(result));telegram.send_telegram_message.assert_not_called()
  def test_actual_notifier_loop_drains_failures_before_master_switch(self):
   tree=ast.parse((ROOT/'oiapp/scanners/signal_notifier.py').read_text())
   loop=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='_watcher_loop')

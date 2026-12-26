@@ -594,6 +594,7 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
     histories = _batch_fetch_histories(symbols, period="1y")
 
     results: List[Dict] = []
+    evaluation_errors=[]
     from ..services.task_executor import get_background_executor
     ex = get_background_executor()
     def check(sym):
@@ -603,6 +604,8 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
             r = fut.result()
         except Exception as e:
             r = {"symbol": sym, "filtered": True, "filter_reason": f"Error: {e}"}
+        if r and (r.get('error') or str(r.get('filter_reason','')).startswith('Error:')):
+            evaluation_errors.append(dict(symbol=sym,error=r.get('error') or r['filter_reason']))
         if r and not r.get("filtered"):
             results.append(r)
 
@@ -636,13 +639,16 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
             continue
         if gate["note"]:
             msg = f"{gate['note']}\n\n{msg}"
+        delivery_error=None
         if can_send:
             resp = send_telegram_message(msg)
             ok = bool(resp.get("ok"))
+            if not ok:delivery_error=resp.get('description') or resp.get('error') or str(resp)
+        elif not dry_run:delivery_error='Telegram credentials not configured' 
         if not dry_run:
             _log_alert(symbol, bucket, opp, ok, source_id=source_id, source_kind="trade_scanner", source_label=source_label, message=msg, ai_gate=gate)
         sent.append({"symbol": symbol, "bucket": bucket, "grade": opp.get("grade"),
-                     "score": opp.get("score"), "telegram_ok": ok, "message": msg})
+                     "score": opp.get("score"), "telegram_ok": ok,"telegram_error":delivery_error, "message": msg})
 
     return {
         "ok": True,
@@ -652,7 +658,7 @@ def _run_trade_scanner(*, watchlist_id: Optional[str], min_score: int, dry_run: 
         "skipped_duplicate": len(skipped),
         "policy_filtered": policy_filtered,
         "telegram_configured": telegram_configured(),
-        "alerts": sent,
+        "alerts": sent,"errors":evaluation_errors[:10],"partial":bool(evaluation_errors),
     }
 
 
@@ -729,9 +735,12 @@ def _run_swing_positioning_scanner(*, watchlist_id: Optional[str], min_confidenc
 
         msg = _format_swing_message(symbol, r, source_label=source_label)
         ok = False
+        delivery_error=None
         if can_send:
             resp = send_telegram_message(msg)
             ok = bool(resp.get("ok"))
+            if not ok:delivery_error=resp.get('description') or resp.get('error') or str(resp)
+        elif not dry_run:delivery_error='Telegram credentials not configured' 
 
         # opp-shaped dict for _log_alert -- that function is generic/
         # defensive (opp.get(...) with fallbacks everywhere), so a swing
@@ -749,7 +758,7 @@ def _run_swing_positioning_scanner(*, watchlist_id: Optional[str], min_confidenc
             _log_alert(symbol, bucket, opp, ok, source_id=source_id, source_kind="swing_positioning",
                         source_label=source_label, message=msg)
         sent.append({"symbol": symbol, "bias": r["bias"], "confidence": r["confidence"],
-                      "telegram_ok": ok, "message": msg})
+                      "telegram_ok": ok,"telegram_error":delivery_error, "message": msg})
 
     return {
         "ok": True, "scanned": scan.get("scanned", 0), "candidates": len(scan.get("results", [])),
@@ -834,9 +843,12 @@ def _send_combined_alert(passed: List[Dict[str, Any]], *, source_id: Optional[in
 
     can_send = telegram_configured() and not dry_run
     ok = False
+    delivery_error=None
     if can_send:
         resp = send_telegram_message(message)
         ok = bool(resp.get("ok"))
+        if not ok:delivery_error=resp.get('description') or resp.get('error') or str(resp)
+    elif not dry_run:delivery_error='Telegram credentials not configured' 
 
     if not dry_run:
         for r in scored:
@@ -848,7 +860,7 @@ def _send_combined_alert(passed: List[Dict[str, Any]], *, source_id: Optional[in
 
     return {"ok": True, "scanned": symbols_scanned, "candidates": len(scored), "sent": len(scored) if ok else 0,
             "skipped_duplicate": 0, "telegram_configured": telegram_configured(),
-            "alerts": [{"symbol": r["symbol"], "score": r["score"], "telegram_ok": ok} for r in scored],
+            "alerts": [{"symbol": r["symbol"], "score": r["score"], "telegram_ok": ok,"telegram_error":delivery_error} for r in scored],
             "combined_message": message}
 
 
@@ -917,6 +929,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
     if not symbols or benchmark not in fresh:
         return {"ok":False,"error":scan_prices.failure_message(benchmark=benchmark)}
     passed: List[Dict[str, Any]] = []
+    evaluation_errors=[]
     from ..services.task_executor import get_background_executor
     ex = get_background_executor()
     def check(sym):
@@ -927,10 +940,12 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
         except Exception as e:
             ctx, err = None, str(e)
         if not ctx:
+            evaluation_errors.append(dict(symbol=sym,error=str(err or 'No completed price/indicator context returned')))
             continue
         try:
             ok = bool(_eval(root, ctx, shift=0, tf_default="1d"))
-        except Exception:
+        except Exception as exc:
+            evaluation_errors.append(dict(symbol=sym,error=f'{type(exc).__name__}: {exc}'))
             ok = False
         if ok:
             try:
@@ -945,9 +960,11 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
                 })
 
     if combine_alerts:
-        return _send_combined_alert(passed, source_id=source_id, source_kind=source_kind,
+        result=_send_combined_alert(passed, source_id=source_id, source_kind=source_kind,
                                      source_label=source_label, score_expr=score_expr,
                                      symbols_scanned=len(symbols), dry_run=dry_run)
+        if evaluation_errors:result.update(partial=True,errors=evaluation_errors[:10])
+        return result
 
     sent, skipped = [], []
     can_send = telegram_configured() and not dry_run
@@ -1012,12 +1029,15 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
             continue
         if gate["note"]:
             msg = f"{gate['note']}\n\n{msg}"
+        delivery_error=None
         if can_send:
             resp = send_telegram_message(msg)
             ok = bool(resp.get("ok"))
+            if not ok:delivery_error=resp.get('description') or resp.get('error') or str(resp)
+        elif not dry_run:delivery_error='Telegram credentials not configured' 
         if not dry_run:
             _log_alert(symbol, bucket, opp, ok, source_id=source_id, source_kind=source_kind, source_label=source_label, message=msg, ai_gate=gate)
-        sent.append({"symbol": symbol, "bucket": bucket, "telegram_ok": ok, "message": msg})
+        sent.append({"symbol": symbol, "bucket": bucket, "telegram_ok": ok,"telegram_error":delivery_error, "message": msg})
 
     return {
         "ok": True,
@@ -1026,7 +1046,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
         "sent": len(sent),
         "skipped_duplicate": len(skipped),
         "telegram_configured": telegram_configured(),
-        "alerts": sent,
+        "alerts": sent,"errors":evaluation_errors[:10],"partial":bool(evaluation_errors),
     }
 
 
@@ -1349,6 +1369,9 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
         warning = scan_prices.partial_warning(result.get('prices') or scan_prices.summary())
         if warning:
             result.update(partial=True,warning=warning)
+    if scheduled and not dry_run and sid is not None:
+        from ..services.job_failures import has_failure,describe
+        if has_failure(result):result.setdefault('warning',describe(result))
     if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd','earnings_swing','ema_context') or scheduled):
         _mark_source_run(sid, int(result.get("sent") or 0), result.get('warning') if result.get("ok") else result.get("error"))
     if scheduled and not dry_run and sid is not None:
@@ -2128,16 +2151,19 @@ def _run_mrt_source(source, dry_run):
         mode="Momentum" if row.get("trade_class")=="momentum" else "MRT"
         msg=_level_message(row,t,mode,legs)
         opp=dict(row,dte=(date.fromisoformat(expiry)-date.fromisoformat(_today())).days,trade_type="PS" if row["bias"]=="bullish" else "CS",legs=legs,score=row["confluence"]["score"],pop=t["pop"]*100,sell_strike=t["short"],buy_strike=t["long"],est_credit=t["credit"],max_loss=t["max_loss"],rationale=msg)
-        ok=False
+        ok=False;delivery_error=None
         if not dry_run:
             if telegram_configured():
-                try: ok=bool(send_telegram_message(msg).get("ok"))
-                except Exception: pass
+                try:
+                    response=send_telegram_message(msg);ok=bool(response.get('ok'))
+                    if not ok:delivery_error=response.get('description') or response.get('error') or str(response)
+                except Exception as exc:delivery_error=f'{type(exc).__name__}: {exc}'
+            else:delivery_error='Telegram credentials not configured' 
             if ok:
                 _log_alert(symbol,"TRENDING" if mode=="Momentum" else "MEAN_REVERSION",opp,True,source_id=source.get("id"),source_kind="mrt_scanner",source_label=source.get("label") or "MRT",message=msg)
             else:
                 print(f"[signal_notifier] {mode} {symbol}: Telegram delivery failed or unavailable; not saved as sent alert")
-        sent.append({"symbol":symbol,"message":msg,"telegram_ok":ok})
+        sent.append({"symbol":symbol,"message":msg,"telegram_ok":ok,"telegram_error":delivery_error})
     return {"ok":True,"sent":sum(a["telegram_ok"] for a in sent),"candidates":len(sent),"delivery_failed":0 if dry_run else sum(not a["telegram_ok"] for a in sent),"preview":dry_run,"prices":data.get("prices"),"scanned":data.get("scanned"),"partial":data.get("partial"),"alerts":sent}
 
 
@@ -2188,12 +2214,15 @@ def _run_pattern_source(source, dry_run):
     if batch:chunks.append(batch)
     for batch in chunks:
         summary=header+"\n".join(item[1] for item in batch)
-        ok=False
+        ok=False;delivery_error=None
         if not dry_run:
             try:
-                if telegram_configured():ok=bool(send_telegram_message(summary).get("ok"))
-            except Exception:pass
+                if telegram_configured():
+                    response=send_telegram_message(summary);ok=bool(response.get('ok'))
+                    if not ok:delivery_error=response.get('description') or response.get('error') or str(response)
+                else:delivery_error='Telegram credentials not configured'
+            except Exception as exc:delivery_error=f'{type(exc).__name__}: {exc}' 
             with closing(_conn()) as c:
                 c.executemany("UPDATE pattern_alert_trials SET delivery=? WHERE id=?", [("sent" if ok else "failed",item[0]) for item in batch]);c.commit()
-        for _,_,entry in batch:entry["telegram_ok"]=ok
+        for _,_,entry in batch:entry.update(telegram_ok=ok,telegram_error=delivery_error)
     return {"ok":True,"sent":sum(a["telegram_ok"] for a in alerts),"candidates":len(alerts),"alerts":alerts,"preview":dry_run}
