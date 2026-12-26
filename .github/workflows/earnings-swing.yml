@@ -32,6 +32,11 @@ jobs:
       - run: python tests/trading_center_regression.py
       - run: python tests/oi_reliability_regression.py
       - run: python tests/premarket_action_regression.py
+      - run: python tests/ema_context_regression.py
+      - run: python tests/stretch_cvd_regression.py
+      - run: python tests/job_failures_regression.py
+      - run: node --check oiapp/static/ema_context.js
+      - run: node --check oiapp/static/cvd.js
       - run: python tests/gex_overlay_regression.py
       - run: python tests/gex_overlay_refresh_regression.py
       - run: python tests/gex_window_history_regression.py

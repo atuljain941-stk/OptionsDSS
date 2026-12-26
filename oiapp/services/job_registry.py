@@ -118,7 +118,7 @@ def log_run_finish(run_id: int, ok: bool, note: str = "") -> None:
     _ensure_table()
     con = _conn()
     try:
-        row = con.execute("SELECT started_at FROM job_run_log WHERE id=?", (run_id,)).fetchone()
+        row = con.execute("SELECT started_at,job_key FROM job_run_log WHERE id=?", (run_id,)).fetchone()
         duration = None
         if row and row["started_at"]:
             try:
@@ -134,6 +134,10 @@ def log_run_finish(run_id: int, ok: bool, note: str = "") -> None:
         con.commit()
     finally:
         con.close()
+
+    if row:
+        from .job_failures import report_job
+        report_job(row['job_key'],ok,note)
 
 
 def get_run_history(job_key: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
@@ -428,6 +432,8 @@ def mark_finished(job_key: str) -> None:
 
 def mark_run(job_key: str, ok: bool, note: str = "") -> None:
     _upsert_state(job_key, last_run_at=datetime.now().isoformat(), last_status="ok" if ok else "error", last_note=note[:500])
+    from .job_failures import report_job
+    report_job(job_key,ok,note)
 
 
 def run_now(job_key: str) -> Dict[str, Any]:
@@ -445,9 +451,12 @@ def run_now(job_key: str) -> Dict[str, Any]:
         run_id = None
         try:
             run_id = log_run_start(job_key)
-            fn()
-            mark_run(job_key, True, "Manually triggered")
-            log_run_finish(run_id, True, "Manually triggered")
+            result=fn()
+            from .job_failures import has_failure,describe
+            ok=not has_failure(result) if isinstance(result,dict) else True
+            note='Manually triggered' if ok else describe(result)
+            mark_run(job_key,ok,note)
+            log_run_finish(run_id,ok,note)
         except Exception as e:
             mark_run(job_key, False, f"Manual run failed: {e}")
             log_run_finish(run_id, False, f"Manual run failed: {e}")
