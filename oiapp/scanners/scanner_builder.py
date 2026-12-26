@@ -2431,7 +2431,7 @@ def bulk_backfill_symbols(symbols: List[str], months: int = 132, delay_seconds: 
             return
         _bulk_backfill_status = {
             "running": True, "processed": 0, "total": len(symbols),
-            "succeeded": 0, "failed": 0, "skipped_fresh": 0, "current_symbol": None,
+            "succeeded": 0, "failed": 0,"sample_errors":[], "skipped_fresh": 0, "current_symbol": None,
             "started_at": datetime.now().isoformat(timespec="seconds"), "finished_at": None,
         }
 
@@ -2444,7 +2444,11 @@ def bulk_backfill_symbols(symbols: List[str], months: int = 132, delay_seconds: 
                 _bulk_backfill_status["succeeded"] += 1
                 _bulk_backfill_status["skipped_fresh"] += 1
             continue  # no fetch, no delay -- this symbol needed nothing
-        ok = _backfill_price_history_to_cache(sym, months=months)
+        reason='Provider returned no usable daily price history'
+        try:ok=_backfill_price_history_to_cache(sym,months=months)
+        except Exception as exc:ok=False;reason=f'{type(exc).__name__}: {exc}'
+        if not ok and len(_bulk_backfill_status['sample_errors'])<10:
+            _bulk_backfill_status['sample_errors'].append(dict(symbol=sym,error=reason))
         with _bulk_backfill_lock:
             _bulk_backfill_status["processed"] += 1
             _bulk_backfill_status["succeeded" if ok else "failed"] += 1
@@ -2484,7 +2488,8 @@ def api_bulk_backfill():
         run_id = log_run_start(action_key)
         try:
             bulk_backfill_symbols(symbols, months)
-            log_run_finish(run_id, True, f"{len(symbols)} symbols, {months} months")
+            from ..services.job_failures import describe
+            log_run_finish(run_id,not _bulk_backfill_status.get('failed'),f"{len(symbols)} symbols, {months} months; "+(describe(_bulk_backfill_status) if _bulk_backfill_status.get('failed') else 'completed'))
         except Exception as e:
             log_run_finish(run_id, False, str(e))
 
@@ -2607,7 +2612,8 @@ def api_bulk_backfill_intraday():
             bulk_backfill_intraday_symbols(symbols,days,session=session,reserved=True)
             if run_id is not None:
                 log_run_finish(run_id,not _bulk_intraday_status['failed'],
-                    f"{session}: {_bulk_intraday_status['succeeded']}/{len(symbols)} symbols; 1h/2h/4h indicators prepared; {_bulk_intraday_status['failed']} failed")
+                    f"{session}: {_bulk_intraday_status['succeeded']}/{len(symbols)} symbols; 1h/2h/4h indicators prepared; {_bulk_intraday_status['failed']} failed; "+
+                    str(_bulk_intraday_status.get('sample_errors') or ''))
         except Exception as exc:
             _bulk_intraday_status.update(running=False,error=str(exc))
             if run_id is not None:

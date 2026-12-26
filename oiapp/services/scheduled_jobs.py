@@ -87,8 +87,13 @@ def _run_morning_data_pipeline(app) -> None:
             stored = sum(int((_r.get('stored', 0) or 0)) or sum(1 for c in (_r.get('contracts') or []) if c.get('stored'))
                          for _sym, _r in results)
             print(f"[morning_pipeline] 1/6 futures OI: {stored} rows stored")
+            from .job_failures import report_result
+            failures=[dict(symbol=sym,error=r.get('error')) for sym,r in results if r.get('error') or r.get('ok') is False]
+            report_result('pipeline:morning:1','Morning pipeline · futures OI',dict(ok=not failures,errors=failures))
         except Exception as e:
             print(f"[morning_pipeline] 1/6 futures OI FAILED: {e}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:1','Morning pipeline · futures OI',dict(ok=False,error=f'{type(e).__name__}: {e}'))
 
         # Step 2: Watchlist price/volume/options-OI sweep (per-watchlist
         # config decides which watchlists also fetch options OI).
@@ -96,8 +101,12 @@ def _run_morning_data_pipeline(app) -> None:
             from .scheduler import run_all_watchlists_once
             wl_result = run_all_watchlists_once(source='morning-pipeline')
             print(f"[morning_pipeline] 2/6 watchlist sweep: {wl_result.get('count')} watchlist(s)")
+            from .job_failures import report_result
+            report_result('pipeline:morning:2','Morning pipeline · watchlist sweep',wl_result)
         except Exception as e:
             print(f"[morning_pipeline] 2/6 watchlist sweep FAILED: {e}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:2','Morning pipeline · watchlist sweep',dict(ok=False,error=f'{type(e).__name__}: {e}'))
 
         # Step 3: Scanner Builder's own daily price cache -- gap-aware,
         # ALL already-backfilled symbols in one pass (not a rotating
@@ -108,8 +117,12 @@ def _run_morning_data_pipeline(app) -> None:
             all_daily_symbols = get_all_cached_daily_symbols()
             daily_result = run_daily_price_refresh(max_symbols=max(1, len(all_daily_symbols)))
             print(f"[morning_pipeline] 3/6 daily price refresh: {daily_result}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:3','Morning pipeline · 3/6 daily price refresh',daily_result)
         except Exception as e:
             print(f"[morning_pipeline] 3/6 daily price refresh FAILED: {e}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:3','Morning pipeline · daily price refresh',dict(ok=False,error=f'{type(e).__name__}: {e}'))
 
         # Step 4: Same idea for the intraday (1h base) cache.
         try:
@@ -117,8 +130,12 @@ def _run_morning_data_pipeline(app) -> None:
             all_intraday_symbols = get_all_cached_intraday_symbols()
             intraday_result = run_intraday_price_refresh(max_symbols=max(1, len(all_intraday_symbols)))
             print(f"[morning_pipeline] 4/6 intraday price refresh: {intraday_result}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:4','Morning pipeline · 4/6 intraday price refresh',intraday_result)
         except Exception as e:
             print(f"[morning_pipeline] 4/6 intraday price refresh FAILED: {e}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:4','Morning pipeline · intraday price refresh',dict(ok=False,error=f'{type(e).__name__}: {e}'))
 
         # Step 5: Technical indicators for TODAY only, across all 5
         # timeframes (daily, weekly, 1h, 2h, 4h -- 5 rows per symbol per
@@ -131,16 +148,24 @@ def _run_morning_data_pipeline(app) -> None:
             symbols_for_ta = get_all_cached_daily_symbols()
             ta_result = run_technical_snapshot_batch(symbols_for_ta, timeframes=["1d", "1w", "1h", "2h", "4h"])
             print(f"[morning_pipeline] 5/6 technical indicators: {ta_result}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:5','Morning pipeline · 5/6 technical indicators',ta_result)
         except Exception as e:
             print(f"[morning_pipeline] 5/6 technical indicators FAILED: {e}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:5','Morning pipeline · technical indicators',dict(ok=False,error=f'{type(e).__name__}: {e}'))
 
         # Step 6: Regime scan -- needs the fresh price data from steps 3-4.
         try:
             from ..scanners.regime_scanner import run_regime_scan
-            run_regime_scan(max_workers=20)
+            regime_result=run_regime_scan(max_workers=20)
+            from .job_failures import report_result
+            report_result('pipeline:morning:6','Morning pipeline · regime scan',regime_result if isinstance(regime_result,dict) else dict(ok=True))
             print(f"[morning_pipeline] 6/6 regime scan done")
         except Exception as e:
             print(f"[morning_pipeline] 6/6 regime scan FAILED: {e}")
+            from .job_failures import report_result
+            report_result('pipeline:morning:6','Morning pipeline · regime scan',dict(ok=False,error=f'{type(e).__name__}: {e}'))
 
         # Step 7 (V104): 0-10 DTE positional OI trend (SPY/QQQ/SPX/IWM).
         # Deliberately runs here, after options-chain/OI data for the day
@@ -347,11 +372,14 @@ def _scheduler_loop(app) -> None:
             try:
                 mark_start(next_key)
                 run_id = log_run_start(next_key)
-                next_item()
+                result=next_item()
+                from .job_failures import has_failure,describe
+                ok=not has_failure(result) if isinstance(result,dict) else True
+                note=f"Ran on schedule at {_dt.datetime.now():%Y-%m-%d %H:%M}" if ok else describe(result)
                 print(f"[scheduled_jobs] ran {next_key} at {_dt.datetime.now():%Y-%m-%d %H:%M:%S}")
-                mark_run(next_key, True, f"Ran on schedule at {_dt.datetime.now():%Y-%m-%d %H:%M}")
+                mark_run(next_key,ok,note)
                 if run_id:
-                    log_run_finish(run_id, True, f"Ran on schedule at {_dt.datetime.now():%Y-%m-%d %H:%M}")
+                    log_run_finish(run_id,ok,note)
             except Exception as e:
                 print(f"[scheduled_jobs] {next_key} error: {e}")
                 mark_run(next_key, False, str(e))
@@ -399,7 +427,7 @@ def _set_watchlist_schedule_date(wl_id: int, column: str, date_str: str) -> None
         print(f"[watchlist_schedule] failed to record {column} for watchlist {wl_id}: {e}")
 
 
-def _notify_job(alert_type: str, title: str, detail: str, severity: str = "ok") -> None:
+def _notify_job(alert_type: str, title: str, detail: str, severity: str = "ok",job_key=None) -> None:
     """Shared wrapper around log_alert_notification() (the same
     backend-persisted alert store the bell/notification panel already
     polls -- confirmed by reading its real implementation and the
@@ -409,6 +437,11 @@ def _notify_job(alert_type: str, title: str, detail: str, severity: str = "ok") 
     boilerplate. Never lets a notification-write failure affect the
     job itself -- this is purely informational plumbing.
     """
+    from .job_failures import report_result
+    import re
+    subjects=re.findall(r'["\']([^"\']+)["\']',title)
+    key='job:'+job_key if job_key else 'scheduled:'+alert_type+':'+(subjects[0] if subjects else '')
+    report_result(key,title,dict(ok=severity not in ('error','warn'),error=detail if severity in ('error','warn') else None))
     try:
         from ..scanners.watchlist_manager import log_alert_notification
         log_alert_notification(alert_type, title, detail, severity=severity, source="Watchlist Schedule")
@@ -450,8 +483,8 @@ def _process_watchlist_schedule_row(row: tuple, today: str, hh_mm: str) -> None:
             )
             print(f"[watchlist_schedule] price/OI for '{wl_name}': {payload}")
             _notify_job("WATCHLIST_PRICE_OI", f"Price/OI fetch finished: \"{wl_name}\"",
-                        f"{payload.get('symbols', '?')} symbol(s), mode={payload.get('mode', '?')}",
-                        severity="ok" if payload.get("ok") else "warn")
+                        f"{payload.get('symbols', '?')} symbol(s), mode={payload.get('mode', '?')}; {payload.get('error') or ''}",
+                        severity="ok" if payload.get("ok") else "warn",job_key=payload.get('job_key'))
         except Exception as e:
             print(f"[watchlist_schedule] price/OI for '{wl_name}' FAILED: {e}")
             _notify_job("WATCHLIST_PRICE_OI", f"Price/OI fetch FAILED: \"{wl_name}\"", str(e), severity="error")
@@ -513,12 +546,12 @@ def _process_watchlist_schedule_row(row: tuple, today: str, hh_mm: str) -> None:
                     result = run_technical_snapshot_batch(syms, timeframes=["1d", "1w", "1h", "2h", "4h"])
                     print(f"[watchlist_schedule] indicators for '{wl_name}': {result}")
                     _notify_job("WATCHLIST_INDICATORS", f"Indicators computed: \"{wl_name}\"",
-                                f"{len(syms)} symbol(s), {result}", severity="ok")
+                                f"{len(syms)} symbol(s), {result}", severity="warn" if result.get('failed') else "ok",job_key=f'wl_indicators_{wl_id}')
                 else:
                     print(f"[watchlist_schedule] indicators for '{wl_name}': no symbols, skipped")
             except Exception as e:
                 print(f"[watchlist_schedule] indicators for '{wl_name}' FAILED: {e}")
-                _notify_job("WATCHLIST_INDICATORS", f"Indicators computation FAILED: \"{wl_name}\"", str(e), severity="error")
+                _notify_job("WATCHLIST_INDICATORS", f"Indicators computation FAILED: \"{wl_name}\"", str(e), severity="error",job_key=f'wl_indicators_{wl_id}')
             _set_watchlist_schedule_date(wl_id, "schedule_indicators_last_date", today)
 
     if t_events and d_events != today and hh_mm >= t_events:
@@ -597,16 +630,17 @@ def _process_watchlist_schedule_row(row: tuple, today: str, hh_mm: str) -> None:
                 result = _fetch_intraday_price_for_watchlist_core(wl_id)
                 bars = sum(r.get("bars", 0) for r in result.get("results", []))
                 print(f"[watchlist_schedule] intraday price for '{wl_name}': {result}")
+                from .job_failures import describe
                 _notify_job(
                     "WATCHLIST_INTRADAY_PRICE",
                     f"Intraday price fetch finished: \"{wl_name}\"",
-                    f"{result.get('symbols', 0)} symbol(s), {bars} two-minute bars (04:00--16:00 ET)",
-                    severity="ok" if result.get("ok") else "warn",
+                    f"{result.get('symbols', 0)} symbol(s), {bars} two-minute bars; "+(describe(result) if not result.get('ok') else 'completed'),
+                    severity="ok" if result.get("ok") else "warn",job_key=f'wl_fetch_intraday_price_{wl_id}', 
                 )
             except Exception as e:
                 print(f"[watchlist_schedule] intraday price for '{wl_name}' FAILED: {e}")
                 _notify_job("WATCHLIST_INTRADAY_PRICE",
-                            f"Intraday price fetch FAILED: \"{wl_name}\"", str(e), severity="error")
+                            f"Intraday price fetch FAILED: \"{wl_name}\"", str(e), severity="error",job_key=f'wl_fetch_intraday_price_{wl_id}')
         _set_watchlist_schedule_date(wl_id, "schedule_intraday_price_last_date", today)
 
 

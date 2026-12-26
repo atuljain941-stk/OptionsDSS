@@ -123,12 +123,13 @@ def _dispatch(row: sqlite3.Row) -> Tuple[bool, Optional[str]]:
         if channel == "telegram":
             from .telegram_alerts import send_telegram_message
             result = send_telegram_message(row["message"])
-            if result.get("ok"):
-                return True, None
-            return False, result.get("description") or result.get("error") or str(result)
-        return False, f"Unknown channel: {channel}"
+            ok=bool(result.get('ok'));error=None if ok else result.get("description") or result.get("error") or str(result)
+        else:ok,error=False,f"Unknown channel: {channel}"
     except Exception as e:  # noqa: BLE001
-        return False, str(e)
+        ok,error=False,str(e)
+    from .job_failures import report_delivery
+    report_delivery(row,ok,error)
+    return ok,error
 
 
 def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
@@ -174,6 +175,14 @@ def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
                     ok, err = _dispatch(row)
             except Exception as exc:
                 ok, err = False, "Earnings delivery requires reconciliation: " + str(exc)
+        elif row["source"] == "job_failure":
+            con=_conn()
+            try:
+                claimed=con.execute("UPDATE alert_outbox SET status='sending' WHERE id=? AND status='pending'",(row['id'],)).rowcount
+                con.commit()
+            finally:con.close()
+            if not claimed:continue
+            ok,err=_dispatch(row)
         elif row["source"] == "ema_context":
             con=_conn()
             try:

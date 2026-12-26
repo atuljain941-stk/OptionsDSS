@@ -1351,6 +1351,9 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
             result.update(partial=True,warning=warning)
     if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd','earnings_swing','ema_context') or scheduled):
         _mark_source_run(sid, int(result.get("sent") or 0), result.get('warning') if result.get("ok") else result.get("error"))
+    if scheduled and not dry_run and sid is not None:
+        from ..services.job_failures import report_source
+        report_source(source,result)
     return result
 
 
@@ -1368,7 +1371,9 @@ def _source_due(source: Dict[str, Any], now: datetime) -> bool:
     try:
         if not alert_source_policy.session_open(source, now):
             return False
-    except Exception:
+    except Exception as exc:
+        from ..services.job_failures import report_source
+        report_source(source,dict(ok=False,error=f'Trading calendar unavailable: {type(exc).__name__}: {exc}'))
         return False  # Calendar unavailable: scheduled sends fail closed.
     # Source times are Eastern; persisted last_run_at is SQLite UTC.
     now = now.astimezone(alert_source_policy.ET)
@@ -1512,6 +1517,13 @@ def _watcher_loop(app):
     while True:
         try:
             cfg = get_config()
+            # Operational failure notices remain deliverable with scanners off.
+            # Do not activate any source or unrelated scheduled work.
+            try:
+                from ..services.alert_outbox import process_due_alerts
+                process_due_alerts(source='job_failure')
+            except Exception as exc:
+                app.logger.warning('Job failure delivery unavailable: %s',type(exc).__name__)
             # Lean mode keeps this one lightweight loop for Telegram price
             # alerts/outbox delivery only. The expensive scanner and journal
             # passes remain off unless the main Signal Notifier is explicitly
@@ -1712,6 +1724,8 @@ def _watcher_loop(app):
                                     print(f"[signal_notifier] notification write failed: {notif_err}")
                             except Exception as e:
                                 print(f"[signal_notifier] source #{source.get('id')} error: {e}")
+                                from ..services.job_failures import report_source
+                                report_source(source,dict(ok=False,error=f'{type(e).__name__}: {e}'))
                                 try:
                                     from .watchlist_manager import log_alert_notification
                                     log_alert_notification(
