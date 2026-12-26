@@ -736,6 +736,8 @@ def create_app():
     from .services.strike_snapshots import install as install_strike_snapshots
     from .config import DB_PATH as strike_snapshot_db_path
     install_strike_snapshots(strike_snapshot_db_path)
+    from .services.gex_flow_recorder import install as install_gex_flow_recorder
+    install_gex_flow_recorder(strike_snapshot_db_path)  # on by default; switch on the Market Read tab
 
     from .scanners.mrt_monitor import bp as mrt_live_bp
     from .services.mrt_monitor import install as install_mrt_live

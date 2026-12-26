@@ -21,6 +21,7 @@ from .next_session_flow import resolve_expiry, gamma_notional, strike_update, su
 LOCK = threading.RLock()
 STATE = {}
 ACTIVE = {}
+HELD = set()  # (key, day) stopped by a person; automatic recording leaves these off
 SYMBOLS = {"SPY", "QQQ", "IWM", "SPX"}
 MAX_COLLECTORS = 9  # today, next and weekly for each core ETF, all bounded
 
@@ -82,7 +83,27 @@ async def supervise(key, symbol, width, state):
             except Exception:
                 with LOCK:
                     state['journal_error'] = 'Opportunity journal update failed'
+    async def gex_reads():
+        from .gex_flow_read import SYMBOLS as read_symbols, inputs, record
+        if state['mode'] != 'today' or symbol not in read_symbols:
+            return
+        def once():
+            with LOCK:
+                current = copy.deepcopy(state)
+            spot = next((v[0] for _, v in sorted(current['bars'].items(), reverse=True) if v[0]), None)
+            if spot:
+                record(DB_PATH, symbol, current, lambda known: inputs(DB_PATH, symbol, current['expiry'], spot, known), time.time())
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await asyncio.to_thread(once)
+                with LOCK:
+                    state.pop('gex_read_error', None)
+            except Exception as exc:
+                with LOCK:
+                    state['gex_read_error'] = type(exc).__name__ + ': GEX reading not saved'
     seen = set()
+    read_writer = asyncio.create_task(gex_reads())
     journal_writer = asyncio.create_task(journal())
     writer = asyncio.create_task(persist())
     gamma_writer = asyncio.create_task(gamma_snapshots())
@@ -103,7 +124,8 @@ async def supervise(key, symbol, width, state):
         writer.cancel()
         gamma_writer.cancel()
         journal_writer.cancel()
-        await asyncio.gather(writer, gamma_writer, journal_writer, return_exceptions=True)
+        read_writer.cancel()
+        await asyncio.gather(writer, gamma_writer, journal_writer, read_writer, return_exceptions=True)
         with LOCK:
             if state["status"] in ("connecting", "reconnecting", "collecting"):
                 state["status"] = "stopped"
@@ -139,6 +161,7 @@ def stamp(event):
 def start(symbol, width, mode='today', window=900, selection='next'):
     key = (symbol, mode, selection if mode == 'next' else 'today')
     with LOCK:
+        HELD.discard((key, datetime.now(ET).date().isoformat()))
         running = ACTIVE.get(key)
         if running is not None and not running.done():
             return True
@@ -420,6 +443,7 @@ async def collect(symbol, width, state, seen):
 def stop(symbol, mode='today', selection='next'):
     key = (symbol, mode, selection if mode == 'next' else 'today')
     with LOCK:
+        HELD.add((key, datetime.now(ET).date().isoformat()))
         task = ACTIVE.get(key)
         if task is not None and not task.done():
             task.cancel()

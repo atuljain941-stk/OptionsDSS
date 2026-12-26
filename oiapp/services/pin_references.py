@@ -63,6 +63,33 @@ def calculate(payload):
                 activity_note='Volume includes opening, closing and repeated trading; activity proxies are not live OI max pain.')
 
 
+def overnight_rows(path, symbol, expiry, opened):
+    """(rows, fetch stamp, source) of the last option capture before the open."""
+    with closing(sqlite3.connect(path,timeout=2)) as con:
+        tables={r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+        table='options_capture_latest' if 'options_capture_latest' in tables else 'options'
+        if table not in tables:
+            return None
+        columns={r[1] for r in con.execute('PRAGMA table_info('+table+')')}
+        if not {'symbol','expiration','fetch_ts','strike','type','oi'}<=columns:
+            return None
+        epoch=sqlite_epoch()
+        found=con.execute('SELECT fetch_ts FROM '+table+' WHERE symbol=? AND expiration=? AND '+epoch+'<=julianday(?) AND '+epoch+'>=julianday(?)-7 ORDER BY '+epoch+' DESC LIMIT 1',
+                          (symbol,expiry,opened.isoformat(),opened.isoformat())).fetchone()
+        if not found:
+            return None
+        cursor=con.execute('SELECT * FROM '+table+' WHERE symbol=? AND expiration=? AND fetch_ts=? LIMIT 4000',
+                           (symbol,expiry,found[0]))
+        names=[r[0] for r in cursor.description]
+        raw=[dict(zip(names,r)) for r in cursor]
+    preferred=sorted(raw,key=lambda r:(0 if str(r.get('data_source','')).lower().startswith('tastytrade') else 1))
+    rows={}
+    for r in preferred:
+        r=dict(r,type='call' if str(r['type']).lower().startswith('c') else 'put' if str(r['type']).lower().startswith('p') else '')
+        rows.setdefault((number(r['strike']),r['type']),r)
+    return list(rows.values()),found[0],preferred[0].get('data_source') if preferred else None
+
+
 def overnight(path, symbol, expiry, now):
     """One exact pre-open OI capture; never mix later intraday snapshots.
 
@@ -73,42 +100,23 @@ def overnight(path, symbol, expiry, now):
     if now<opened:
         return None
     try:
-        with closing(sqlite3.connect(path,timeout=2)) as con:
-            tables={r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
-            table='options_capture_latest' if 'options_capture_latest' in tables else 'options'
-            if table not in tables:
-                return None
-            columns={r[1] for r in con.execute('PRAGMA table_info('+table+')')}
-            if not {'symbol','expiration','fetch_ts','strike','type','oi'}<=columns:
-                return None
-            epoch=sqlite_epoch()
-            found=con.execute('SELECT fetch_ts FROM '+table+' WHERE symbol=? AND expiration=? AND '+epoch+'<=julianday(?) AND '+epoch+'>=julianday(?)-7 ORDER BY '+epoch+' DESC LIMIT 1',
-                              (symbol,expiry,opened.isoformat(),opened.isoformat())).fetchone()
-            if not found:
-                return None
-            cursor=con.execute('SELECT * FROM '+table+' WHERE symbol=? AND expiration=? AND fetch_ts=? LIMIT 4000',
-                               (symbol,expiry,found[0]))
-            names=[r[0] for r in cursor.description]
-            raw=[dict(zip(names,r)) for r in cursor]
-        preferred=sorted(raw,key=lambda r:(0 if str(r.get('data_source','')).lower().startswith('tastytrade') else 1))
-        rows={}
-        for r in preferred:
-            r=dict(r,type='call' if str(r['type']).lower().startswith('c') else 'put' if str(r['type']).lower().startswith('p') else '')
-            rows.setdefault((number(r['strike']),r['type']),r)
-        rows=list(rows.values())
+        saved=overnight_rows(path,symbol,expiry,opened)
+        if not saved:
+            return None
+        rows,fetched,source=saved
         spots=[number(r.get('underlying'),number(r.get('underlying_price'),number(r.get('spot')))) for r in rows]
         spot=next((v for v in spots if v is not None and v>0),None)
         if spot:
             selected=select_strikes([r['strike'] for r in rows],spot)
             rows=[r for r in rows if number(r['strike']) in selected]
-        stamp=parse_market_stamp(found[0]).isoformat()
+        stamp=parse_market_stamp(fetched).isoformat()
         p=dict(rows=rows,spot=spot,expiry=expiry,captured_at=stamp)
         metrics=measure(p,'oi')
         if metrics['max_pain'] is None:
             return None
         return dict(slot=opened.isoformat(),captured_at=stamp,source_asof=stamp,expiry=expiry,
                     reference_kind='overnight_oi',oi=metrics,activity={},
-                    source=preferred[0].get('data_source') if preferred else None,
+                    source=source,
                     strikes=sorted({number(r['strike']) for r in rows}),
                     window_anchor=spot,oi_asof_verified=False,
                     model_note='Fixed pre-open OI map; pin uses saved spot/IV at source timestamp, not observed 09:30 price/IV.')
