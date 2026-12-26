@@ -42,12 +42,21 @@ def calls(m, price):
     return [*fx.quiet(m, price), (693, 'call', 2600, 300)]
 
 
+def es(symbol, m):
+    down = m > 66
+    if symbol == 'QQQ':
+        return dict(available=False, root='NQ', note='TimeoutError')
+    return dict(available=True, root='ES', last=6900., lean='DOWN' if down else 'NONE', share=-.09 if down else .01, pace=1.6, vwap='BELOW' if down else 'ROTATING',
+                night=dict(high=6962.5, low=6911.25, change_pct=.18, relative_volume=1.2, location='inside the prior cash range'), high=692.2, low=687.6,
+                oi=dict(label='New longs added', change=12000, date='2026-12-24'))
+
+
 def build(path):
     rows = fx.chain()
     for symbol, price, trades in (('SPY', turn, tape), ('QQQ', squeeze, calls)):
         for m in range(1, MINUTES+1):
             flow.record(path, symbol, fx.collector(m, price, trades),
-                        lambda known: dict(rows=rows, asof=None, night=dict(oi=flow.nearest(rows, 690), kind='overnight', asof='2026-12-28T07:30:00-05:00')), fx.OPEN+60*m+5)
+                        lambda known: dict(rows=rows, futures=es(symbol, m), asof=None, night=dict(oi=flow.nearest(rows, 690), kind='overnight', asof='2026-12-28T07:30:00-05:00')), fx.OPEN+60*m+5)
 
 
 def main(out):
@@ -113,6 +122,7 @@ def main(out):
                 page.locator('#read-panel').screenshot(path=str(out/f'read-{symbol}-{width}.png'))
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (symbol, width, page.evaluate("[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1).slice(0,8).map(e=>e.tagName+'#'+e.id+'.'+e.className)"))
             page.set_viewport_size(dict(width=1440, height=1000))
+        assert 'options and price only' in page.locator('#mr-detail').inner_text(), 'QQQ has no futures here'
         assert '%' not in page.locator('#mr-detail h3:has-text("Has this read worked?") + div tbody').inner_text(), 'no rate from one day'
         page.locator('.mr-cards [data-symbol=IWM]').click()
         assert 'first reading appears' in page.locator('#mr-detail').inner_text()

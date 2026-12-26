@@ -39,7 +39,7 @@
     const r = p.read;
     const say = p.commentary?.say, why = `<ul>${r.why.map(w => `<li>${esc(w)}</li>`).join('')}</ul>`;
     if (!say) return `<div class="mr-card"><div class="mr-headline">${esc(r.headline)}</div>${why}${r.change ? `<p>${esc(r.change)}</p>` : ''}</div>`;
-    return `<div class="mr-card"><div class="mr-headline">${esc(r.headline)}</div><p><b>${esc(symbol)} ${num(p.price)}.</b> ${esc(say.situation)}</p><p><b>Possible trade:</b> ${esc(say.trade)}</p>${say.wrong ? `<p><b>Wrong if:</b> ${esc(say.wrong)}</p>` : ''}${say.next ? `<p><b>What would change it:</b> ${esc(say.next)}</p>` : ''}${say.note ? `<p class="note">${esc(say.note)}</p>` : ''}<details><summary>Why this read</summary>${why}<p>${esc(r.meaning)}</p></details></div>`;
+    return `<div class="mr-card"><div class="mr-headline">${esc(r.headline)}</div><p><b>${esc(symbol)} ${num(p.price)}.</b> ${esc(say.situation)}</p><p><b>Possible trade:</b> ${esc(say.trade)}</p>${say.wrong ? `<p><b>Wrong if:</b> ${esc(say.wrong)}</p>` : ''}${say.futures ? `<p><b>${esc(p.futures?.root || 'Index')} futures:</b> ${esc(say.futures)}</p>` : ''}${say.next ? `<p><b>What would change it:</b> ${esc(say.next)}</p>` : ''}${say.note ? `<p class="note">${esc(say.note)}</p>` : ''}<details><summary>Why this read</summary>${why}<p>${esc(r.meaning)}</p></details></div>`;
   }
 
   function moves(c) {
@@ -61,13 +61,24 @@
     return `<div class="mr-card"><h4>Call and put walls</h4>${rows.length ? rows.map(w => `<div style="margin-top:12px"><div class="mr-head"><b>${w.side === 'call' ? 'Call' : 'Put'} wall ${num(w.strike)}</b>${chip(WALL[w.status])}</div><p>${esc(w.text)}${w.next ? ` Next ${w.side} strike: ${num(w.next)}.` : ''}</p><div class="note">${num(Math.abs(w.distance))} ${w.distance > 0 ? 'above' : 'below'} price${w.change_pct == null || Math.abs(w.change_pct) < .5 ? '' : ` · today's trades ${w.change_pct >= 0 ? 'added' : 'removed'} the equivalent of ${num(Math.abs(w.change_pct), 0)}% of its open interest`}</div></div>`).join('') : '<p>Walls need open interest for today\'s expiry.</p>'}</div>`;
   }
 
+  function futures(p) {
+    const f = p.futures;
+    if (!f) return '';
+    if (!f.available) return `<div class="mr-card" style="margin-top:12px"><h4>${esc(f.root)} futures</h4><p>Unavailable (${esc(f.note)}).</p></div>`;
+    const n = f.night, rows = [];
+    if (n) rows.push(['Overnight range', `${num(n.low)} to ${num(n.high)}${f.low == null ? '' : `, or ${num(f.low)} to ${num(f.high)} in ${esc(symbol)}`}`],
+      ['Overnight move', `${n.change_pct == null ? 'Unknown' : `${signed(n.change_pct, 2)}% from the prior close`}${n.relative_volume == null ? '' : `, on ${num(n.relative_volume, 1)}x normal volume`}`]);
+    rows.push(['Open interest', f.oi ? `${esc(f.oi.label)}: ${signed(f.oi.change)} contracts in the ${esc(f.oi.date)} report. Published once a day, so it does not affect the read.` : 'No saved daily report to compare.']);
+    return `<div class="mr-card" style="margin-top:12px"><h4>${esc(f.root)} futures background</h4><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></div>`;
+  }
+
   function strikes(p) {
     return `<div class="mr-card"><h4>Strikes moving GEX, last 30 minutes</h4>${p.strikes.length ? `<div class="mr-scroll"><table><thead><tr><th>Strike</th><th>Activity</th><th class="r">Bought</th><th class="r">Sold</th><th class="r">Side unknown</th><th class="r">GEX effect</th></tr></thead><tbody>${p.strikes.map(s => `<tr><td>${num(s.strike, s.strike % 1 ? 2 : 0)} ${s.kind}</td><td>${esc(s.label)}</td><td class="r">${num(s.bought, 0)}</td><td class="r">${num(s.sold, 0)}</td><td class="r">${num(s.unknown, 0)}</td><td class="r">${money(s.gex_effect)}</td></tr>`).join('')}</tbody></table></div>` : '<p>No option trades recorded in this window.</p>'}<p class="note">Bought and sold are customer trades with a known side: ${num(p.coverage.share * 100, 0)}% of ${num(p.coverage.seen, 0)} trades.</p></div>`;
   }
 
   function record(r) {
     const seen = r.score.filter(s => s.n || s.pending), need = data.need;
-    return `<h3>Has this read worked?</h3><div class="mr-card">${seen.length ? `<div class="mr-scroll"><table><thead><tr><th>Read</th><th class="r">Times</th><th class="r">Days</th><th class="r">Higher</th><th class="r">Lower</th><th class="r">Flat</th><th>Worked</th></tr></thead><tbody>${seen.map(s => `<tr${s.state === r.latest?.read.state ? ' style="background:#1e293b"' : ''}><td>${esc(s.name)}</td><td class="r">${s.n}</td><td class="r">${s.days}</td><td class="r">${s.up}</td><td class="r">${s.down}</td><td class="r">${s.flat}</td><td>${!s.direction ? 'No direction to test' : s.rate == null ? `${s.hits} of ${s.n}, too few to judge` : `${s.rate}% (likely ${s.range[0]} to ${s.range[1]}%), against ${s.usual}% at any time`}</td></tr>`).join('')}</tbody></table></div>` : '<p>No finished readings yet.</p>'}<p class="note">${esc(r.symbol)} price 30 minutes after each read. Repeats of the same read within 30 minutes count once. A percentage appears after ${need.sample} readings on ${need.days} different days. For range reads, worked means price stayed within the option-implied move.</p></div>`;
+    return `<h3>Has this read worked?</h3><div class="mr-card">${seen.length ? `<div class="mr-scroll"><table><thead><tr><th>Read</th><th class="r">Times</th><th class="r">Days</th><th class="r">Higher</th><th class="r">Lower</th><th class="r">Flat</th><th>Worked</th><th>With / against futures</th></tr></thead><tbody>${seen.map(s => `<tr${s.state === r.latest?.read.state ? ' style="background:#1e293b"' : ''}><td>${esc(s.name)}</td><td class="r">${s.n}</td><td class="r">${s.days}</td><td class="r">${s.up}</td><td class="r">${s.down}</td><td class="r">${s.flat}</td><td>${!s.direction ? 'No direction to test' : s.rate == null ? `${s.hits} of ${s.n}, too few to judge` : `${s.rate}% (likely ${s.range[0]} to ${s.range[1]}%), against ${s.usual}% at any time`}</td><td>${s.direction ? `${s.agrees.hits} of ${s.agrees.n} / ${s.disagrees.hits} of ${s.disagrees.n}` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p>No finished readings yet.</p>'}<p class="note">${esc(r.symbol)} price 30 minutes after each read. Repeats of the same read within 30 minutes count once. A percentage appears after ${need.sample} readings on ${need.days} different days. For range reads, worked means price stayed within the option-implied move.</p></div>`;
   }
 
   async function chart(r) {
@@ -75,6 +86,7 @@
     if (!el || !window.Plotly) return;
     const s = r.start ? [{time: r.start.time, price: r.start.price, gex_oi: r.start.gex, gex: r.start.gex, flip: null, delta: 0, heat: {}, state: null}, ...r.series] : r.series, x = s.map(p => p.time), last = s[s.length - 1], narrow = el.clientWidth < 600, grid = 'rgba(148,163,184,0.16)';
     const prices = r.prices.map(p => p[1]), wallLines = Object.entries(r.walls || {}).filter(([, k]) => k != null);
+    const f = last.time && r.latest.futures, nights = [['Overnight high', f?.high], ['Overnight low', f?.low]].filter(n => n[1] != null);
     const values = [...prices, ...wallLines.map(w => w[1])], pad = Math.max(.6, (Math.max(...values) - Math.min(...values)) * .08);
     const bottom = Math.min(...values) - pad, top = Math.max(...values) + pad;
     const keys = [...new Set(s.flatMap(p => Object.keys(p.heat)))].map(Number).filter(k => k > bottom - 1 && k < top + 1).sort((a, b) => a - b);
@@ -98,6 +110,9 @@
     const clear = v => wallLines.every(w => Math.abs(w[1] - v) > (top - bottom) * .05);
     if (last.price != null && clear(last.price)) notes.push(label(last.price, 'Price ' + num(last.price)));
     if (last.flip != null && last.flip > bottom && last.flip < top && clear(last.flip) && Math.abs(last.flip - last.price) > (top - bottom) * .05) notes.push(label(last.flip, 'Gamma flip ' + num(last.flip)));
+    // Overnight levels stay in the text when they are outside the plotted range.
+    const nightLines = nights.filter(n => n[1] > bottom && n[1] < top);
+    for (const [name, v] of nightLines) if (notes.every(n => Math.abs(n.y - v) > (top - bottom) * .05)) notes.push(label(v, `${name} ${num(v)}`));
     const titles = [[1, 'Price, walls and where trades changed GEX'], [.47, 'Total GEX, dollars per 1% move'], [.23, narrow ? 'Option flow lean (up: calls bought)' : 'Option flow lean since the start: up means calls bought or puts sold'], [.06, 'Read']];
     const line = (y, axis, color, dash) => ({type: 'line', xref: 'paper', x0: 0, x1: 1, yref: axis, y0: y, y1: y, line: {color, width: 1.5, dash}});
     await Plotly.react(el, traces, {
@@ -105,7 +120,7 @@
       xaxis: {type: 'date', gridcolor: grid, anchor: 'y4', tickformat: '%H:%M', showspikes: true, spikemode: 'across', spikethickness: 1, spikecolor: '#64748b', spikedash: 'solid'},
       yaxis: {domain: [.52, 1], range: [bottom, top], gridcolor: grid}, yaxis2: {domain: [.28, .46], gridcolor: grid, exponentformat: 'B', zeroline: false}, yaxis3: {domain: [.1, .22], gridcolor: grid, exponentformat: 'B', zeroline: false, nticks: 4},
       yaxis4: {domain: [0, .045], range: [-1, 1], visible: false, fixedrange: true}, legend: {orientation: 'h', y: -.05, yanchor: 'top'}, uirevision: r.symbol + r.day,
-      shapes: [...wallLines.map(([, k]) => line(k, 'y', '#cbd5e1', 'dash')), line(0, 'y2', '#64748b', 'solid'), line(0, 'y3', '#64748b', 'solid')],
+      shapes: [...wallLines.map(([, k]) => line(k, 'y', '#cbd5e1', 'dash')), ...nightLines.map(n => line(n[1], 'y', '#64748b', 'dot')), line(0, 'y2', '#64748b', 'solid'), line(0, 'y3', '#64748b', 'solid')],
       annotations: [...(narrow ? [] : notes), ...titles.map(([y, text]) => ({xref: 'paper', x: 0, xanchor: 'left', yref: 'paper', y, yanchor: 'bottom', text, showarrow: false, font: {size: 12, color: '#94a3b8'}}))]
     }, {responsive: true, displayModeBar: false});
   }
@@ -128,7 +143,7 @@
     if (r.oi?.kind === 'older') gaps.push(`Last night's open interest was not found; using figures from ${esc((r.oi.asof || 'an earlier day').slice(0, 10))}.`);
     detail.innerHTML = `${notice ? `<p class="mr-card" style="margin-top:12px">${notice}</p>` : ''}<h3>${r.symbol} at ${clock(p.at)}</h3><div class="${c ? 'mr-two' : ''}">${readCard(p)}${c ? moves(c) : ''}</div>${c ? trades(c, p.read) : ''}
 <h3>How the day has built up</h3><div class="mr-card"><p>${story(p)}${gaps.length ? ' ' + gaps.join(' ') : ''}</p><p class="note"><span style="color:#d95926">■</span> Options bought at that strike: GEX falls, moves can grow. <span style="color:#9085e9">■</span> Options sold: GEX rises, moves slow down.</p><div id="mr-chart"></div></div>
-<h3>Walls and strikes</h3><div class="mr-two">${walls(p)}${strikes(p)}</div>${record(r)}
+<h3>Walls and strikes</h3><div class="mr-two">${walls(p)}${strikes(p)}</div>${futures(p)}${record(r)}
 <p class="note">Starting GEX assumes dealers are long calls and short puts in overnight open interest, which cannot be observed. Changes during the day use trades whose buyer or seller is known, near the current price, and assume a dealer took the other side. The rules are rules of thumb until the table above has enough readings. Nothing here places an order.</p>`;
     chart(r).catch(e => { $('mr-status').textContent = 'Chart unavailable: ' + e.message; });
   }

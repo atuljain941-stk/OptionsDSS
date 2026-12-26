@@ -9,6 +9,9 @@ a trade opened or closed a position does not matter for that change.
 The call and put walls are fixed from the same open interest at the opening price,
 so a break stays visible, and are judged by price first and by the trades at the strike.
 
+Index futures never create a read. They confirm it or hold its trade back, and the
+verdict is saved so that readings with and without futures can be compared.
+
 Pure calculations plus one additive table. Thresholds are rules of thumb, so every
 reading is saved with what price did in the next 30 minutes. No rate is shown until
 there are enough separate readings to support one.
@@ -21,6 +24,7 @@ import math
 import sqlite3
 
 from .delta_flow import ET
+from . import gex_flow_futures as futures_view
 from .gex_engine import atm_iv, iv_percent, number
 from .option_models import equity_days_remaining, gex_gamma
 
@@ -343,6 +347,8 @@ def sample(state, given, earlier, at):
     if gex and base['start']:
         first = base['start']
         point['story'] = dict(late=first['at'] > opening(state['session_close_epoch']), since=first['at'], start=first['gex'], now=gex['gex'], by_trades=gex['gex']-gex['gex_oi'], by_price_time=gex['gex_oi']-first['gex'])
+    point['futures'] = given.get('futures')
+    point['verdict'] = futures_view.verdict(point['futures'], read['direction'])
     point['commentary'] = commentary(point, state['session_close_epoch'])
     return point
 
@@ -386,7 +392,8 @@ def speak(point, trades, note):
         trade, wrong = 'No trade. The walls are too far away, broken, or being bought, so there is nothing good to sell against.', read['change']
     else:
         trade, wrong = f"No trade. {read['headline']}.", None
-    return dict(situation=f'{where}. GEX {gex}. {view}', trade=trade, wrong=wrong, next=None if read['direction'] else read['change'], note=note)
+    return dict(situation=f'{where}. GEX {gex}. {view}', trade=trade, wrong=wrong, next=None if read['direction'] else read['change'], note=note,
+                futures=futures_view.sentence(point.get('futures'), point.get('verdict')))
 
 
 def commentary(point, close):
@@ -406,6 +413,10 @@ def commentary(point, close):
     if point['flip'] is not None:
         named.setdefault(point['flip'], 'gamma flip')
     named.setdefault(point['average'], 'session average')
+    futures = point.get('futures') or {}
+    for side in ('high', 'low'):
+        if futures.get(side) is not None:
+            named.setdefault(futures[side], f'overnight {side}')
     level = lambda k: f'{k:.2f} ({named[k]})' if k in named else f'{k:.2f}'
     low, high = read['low'], read['high']
 
@@ -458,6 +469,9 @@ def commentary(point, close):
                 kind = 'calls' if up else 'puts'
                 trades.append(debit(up, False, f"Only {'above' if up else 'below'} {high if up else low:.2f} with {kind} being bought.", point['average'] if (high-point['average'] if up else point['average']-low) > edge/2 else spot,
                                     'Flow is already there; price has to follow.' if state == 'UNCONFIRMED' else 'No side has control yet.'))
+    if point.get('verdict') == 'DISAGREES':
+        lean = 'bought' if futures['lean'] == 'UP' else 'sold'
+        trades = [dict(t, status='WAIT', when=f"{futures['root']} futures are being {lean}, against this trade. Wait until that stops.") if t['status'] == 'FITS' else t for t in trades]
     note = ''
     if at < opening(close)+60*FIRST_ENTRY:
         note = 'Before 10:30 AM ET these are plans, not entries.'
@@ -529,7 +543,9 @@ def interval(hits, n, z=1.96):
 
 
 def scorecard(rows):
-    """rows: (day, state, outcome). A rate appears only with enough separate readings."""
+    """rows: (day, state, outcome, futures verdict). A rate appears only with enough separate readings."""
+    checked = [(state, verdict, json.loads(body)) for _, state, body, verdict in rows if body]
+    rows = [row[:3] for row in rows]
     graded = [(day, state, json.loads(body)) for day, state, body in rows if body]
     good = lambda want, o: o['held'] if want == 'RANGE' else o['result'] == want
     out = []
@@ -542,6 +558,10 @@ def scorecard(rows):
                     flat=sum(o['result'] == 'FLAT' for _, o in mine), held=sum(o['held'] for _, o in mine), rate=None)
         if want:
             item['hits'] = sum(good(want, o) for _, o in mine)
+            # Whether futures add anything: the same read with and against them.
+            for name in ('AGREES', 'DISAGREES'):
+                found = [o for s, v, o in checked if s == state and v == name]
+                item[name.lower()] = dict(n=len(found), hits=sum(good(want, o) for o in found))
             if item['n'] >= MIN_SAMPLE and item['days'] >= MIN_DAYS:
                 # Compare with every counted reading: a rate no better than that is no edge.
                 item.update(rate=round(item['hits']/item['n']*100), range=interval(item['hits'], item['n']),
@@ -579,7 +599,7 @@ def read(path, now, status):
                             prices=[[stamp(t), v] for p in points for t, v in p['minutes']],
                             series=[dict(time=stamp(p['at']), price=p['price'], gex_oi=p['gex_oi'], gex=p['gex'], flip=p['flip'], delta=p['delta'], heat=p['heat'],
                                          state=p['read']['state'], headline=p['read']['headline'], direction=p['read']['direction']) for p in points])
-            item['score'] = scorecard(con.execute('SELECT day,state,outcome FROM gex_flow_readings WHERE symbol=? AND counted=1 AND version=?', (symbol, VERSION)).fetchall())
+            item['score'] = scorecard(con.execute("SELECT day,state,outcome,json_extract(payload,'$.verdict') FROM gex_flow_readings WHERE symbol=? AND counted=1 AND version=?", (symbol, VERSION)).fetchall())
     return out
 
 
@@ -628,4 +648,5 @@ def inputs(path, symbol, expiry, spot, known):
     signature = data.get('signature') or {}
     rows = data.get('rows') if signature.get('iv_source') == 'observed_contract_iv' else []
     opened = datetime.now(ET).replace(hour=9, minute=30, second=0, microsecond=0)
-    return dict(rows=rows or [], asof=signature.get('fetch_ts'), night=None if known else night_oi(path, symbol, expiry, spot, opened))
+    return dict(rows=rows or [], asof=signature.get('fetch_ts'), night=None if known else night_oi(path, symbol, expiry, spot, opened),
+                futures=futures_view.load(path, symbol, datetime.now(ET)))
