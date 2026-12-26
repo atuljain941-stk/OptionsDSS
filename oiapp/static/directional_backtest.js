@@ -29,6 +29,7 @@ window.DirectionalBacktest=(()=>{
    <label>Entry dates: from<input id="dbt-start" type="date" required value="${day(-90)}"></label>
    <label>Through (inclusive)<input id="dbt-end" type="date" required value="${day()}"></label>
    <label>Entry / evaluation timeframe<select id="dbt-timeframe">${['2m','5m','15m','1h','2h','4h','1d','1w','1m','3m'].map(tf=>`<option ${tf==='1h'?'selected':''}>${tf}</option>`).join('')}</select></label>
+   <label>Intraday session<select id="dbt-session"><option value="regular">Regular hours</option><option value="extended">Extended hours</option></select></label>
    <label>Strategy direction<select id="dbt-direction"><option value="bullish">Bullish — above entry</option><option value="bearish">Bearish — below entry</option></select></label>
    <label>Holding days<input id="dbt-holding" type="number" min="1" max="365" value="5" required></label>
    <label>Holding unit<select id="dbt-days"><option value="calendar">Calendar days</option><option value="trading">Trading sessions</option></select></label>
@@ -39,11 +40,11 @@ window.DirectionalBacktest=(()=>{
   <details><summary>Data and evaluation settings</summary><div class="dbt-grid" style="margin-top:12px">
    <label><input id="dbt-touches" type="checkbox" checked> Entry-price touches are allowed for path checks</label>
    <label><input id="dbt-overlap" type="checkbox" checked> Measure overlapping signals independently</label>
-   <label><input id="dbt-fetch" type="checkbox"> Fetch missing historical candles</label>
+   <label><input id="dbt-fetch" type="checkbox" checked> Fetch and cache missing warm-up / replay candles</label>
    <label>Max symbols<input id="dbt-limit" type="number" min="1" max="500" value="250" required></label>
    <label>Max evaluations<input id="dbt-evaluations" type="number" min="1" max="500000" value="200000" required></label>
    <label>Time limit (seconds)<input id="dbt-timeout" type="number" min="10" max="900" value="600" required></label>
-  </div><p>Local SQLite history is the default. Historical fetching is optional and subject to provider retention. No missing bars are invented. Maturity preserves Eastern clock time, clamps to an early session close, and uses the first expected candle close at/after that time. Only regular US-equity sessions are tested.</p></details>
+  </div><p>The session applies to the full intraday warm-up, indicators, entries and outcome path. Regular: 09:30–16:00 ET. Extended: 04:00–20:00 ET (17:00 on half days); 1h/2h/4h derive from separately cached 30-minute bars anchored at 04:00. Daily/higher candles keep official regular-session values. Missing history is fetched only when needed, subject to provider retention; no missing bars are invented. Turn fetching off for a read-only local replay.</p></details>
   <div class="dbt-actions"><button class="btn btn-primary" id="dbt-run" type="submit">Run candle-close test</button><button class="btn" id="dbt-cancel" type="button" disabled>Cancel</button><button class="btn" id="dbt-csv" type="button" disabled>Export CSV</button><button class="btn" id="dbt-json" type="button" disabled>Export JSON</button></div></form>
   <p id="dbt-status" role="status" aria-live="polite">Ready. No test starts until you click Run.</p><div id="dbt-results" hidden><div id="dbt-kpis" class="dbt-kpis"></div><p id="dbt-quality"></p><div id="dbt-table" class="dbt-scroll"></div><div class="dbt-actions"><button id="dbt-prev" class="btn" type="button">Previous</button><span id="dbt-page"></span><button id="dbt-next" class="btn" type="button">Next</button></div><details><summary>Data coverage and engine notes</summary><pre id="dbt-coverage"></pre></details></div></section>`;
   $('universe').onchange=()=>{const symbols=$('universe').value==='symbols';$('symbols-label').hidden=!symbols;$('watchlist-label').hidden=symbols;$('symbols').disabled=!symbols;$('watchlist').disabled=symbols;};
@@ -51,6 +52,8 @@ window.DirectionalBacktest=(()=>{
   $('csv').onclick=()=>download('csv');$('json').onclick=()=>download('json');
   $('prev').onclick=()=>{page=Math.max(0,page-1);renderRows();};$('next').onclick=()=>{page++;renderRows();};
   $('scanner').onchange=()=>{const option=$('scanner').selectedOptions[0];if(option?.dataset.query)$('query').value=option.dataset.query;};
+  try{$('session').value=localStorage.getItem('directional-backtest-session')||'regular';}catch(_){}
+  $('session').onchange=()=>{try{localStorage.setItem('directional-backtest-session',$('session').value);}catch(_){}};
   try{job=sessionStorage.getItem('directional-backtest-job');}catch(_){}
   loadSelectors();if(job){busy(true);poll();}
  }
@@ -66,7 +69,7 @@ window.DirectionalBacktest=(()=>{
   }catch(e){status('Unable to load scanner/watchlist choices: '+e.message+'. Custom query and symbols remain available.');}
   finally{loading=false;}
  }
- function payload(){return {scanner_name:$('scanner').value,query_text:$('query').value,watchlist_id:$('universe').value==='watchlist'?$('watchlist').value:null,symbol:$('universe').value==='symbols'?$('symbols').value:'',start_date:$('start').value,end_date:$('end').value,entry_timeframe:$('timeframe').value,direction:$('direction').value,holding_days:Number($('holding').value),day_mode:$('days').value,path_mode:$('path').value,touches_allowed:$('touches').checked,allow_overlap:$('overlap').checked,fetch_missing:$('fetch').checked,max_symbols:Number($('limit').value),max_evaluations:Number($('evaluations').value),timeout_sec:Number($('timeout').value)};}
+ function payload(){return {scanner_name:$('scanner').value,query_text:$('query').value,watchlist_id:$('universe').value==='watchlist'?$('watchlist').value:null,symbol:$('universe').value==='symbols'?$('symbols').value:'',start_date:$('start').value,end_date:$('end').value,entry_timeframe:$('timeframe').value,session:$('session').value,direction:$('direction').value,holding_days:Number($('holding').value),day_mode:$('days').value,path_mode:$('path').value,touches_allowed:$('touches').checked,allow_overlap:$('overlap').checked,fetch_missing:$('fetch').checked,max_symbols:Number($('limit').value),max_evaluations:Number($('evaluations').value),timeout_sec:Number($('timeout').value)};}
  async function start(){
   if(job){busy(true);poll();return;}
   if($('universe').value==='symbols'&&!$('symbols').value.trim()){status('Enter one or more comma-separated symbols.');return;}
@@ -91,15 +94,15 @@ window.DirectionalBacktest=(()=>{
   const s=result.summary||{};
   const metric=(label,value)=>`<div><small>${esc(label)}</small><b>${esc(value)}</b></div>`;
   $('kpis').innerHTML=metric('Signals',s.signals)+metric('Ending-price wins',`${s.ending_wins}/${s.ending_known} · ${num(s.ending_win_pct)}%`)+metric('Stayed-favorable wins',`${s.stayed_wins}/${s.stayed_known} · ${num(s.stayed_win_pct)}%`)+metric('Incomplete paths / horizons',s.incomplete)+metric('Average directional return',num(s.average_directional_return_pct)+'%');
-  $('quality').className=result.complete_universe?'':'dbt-warning';$('quality').textContent=(result.complete_universe?'Observed coverage available. ':'Partial coverage — rates apply only to known outcomes. ')+`Skipped contexts: ${result.skipped_contexts||0}. Flat endings: ${s.flat||0}. Ending wins require strictly above/below entry. `+`Path: ${result.config.path_mode}; touches ${result.config.touches_allowed?'allowed':'count as breach'}.`;
-  $('coverage').textContent=JSON.stringify({config:result.config,coverage:result.coverage,errors:result.errors,notes:result.notes},null,2);
+  $('quality').className=result.complete_universe?'':'dbt-warning';$('quality').textContent=(result.complete_universe?'Observed coverage available. ':'Partial coverage — rates apply only to known outcomes. ')+`Session: ${result.config.session||'regular'}. Skipped contexts: ${result.skipped_contexts||0}. `+Object.entries(result.skipped_by_reason||{}).map(([reason,count])=>`${reason}: ${count}`).join('; ')+` Flat endings: ${s.flat||0}. Ending wins require strictly above/below entry. Path: ${result.config.path_mode}; touches ${result.config.touches_allowed?'allowed':'count as breach'}.`;
+  $('coverage').textContent=JSON.stringify({config:result.config,skipped_by_reason:result.skipped_by_reason,skipped_samples:result.skipped_samples,coverage:result.coverage,errors:result.errors,notes:result.notes},null,2);
   status(`Completed · ${result.evaluated} evaluations · ${s.signals} signals · ${result.elapsed_seconds}s. Missing outcomes remain unknown.`);renderRows();
  }
  function renderRows(){
   const rows=result?.trades||[];const pages=Math.max(1,Math.ceil(rows.length/100));page=Math.min(page,pages-1);
   $('prev').disabled=page===0;$('next').disabled=page>=pages-1;$('page').textContent=`Page ${page+1} / ${pages} · ${rows.length} signals`;
-  const headers=['Symbol','Entry (ET)','Entry price','Expected exit (ET)','Exit price','Ending','Stayed favorable','First breach candle (ET)','Return %','MFE %','MAE %','Status'];
-  $('table').innerHTML='<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.slice(page*100,page*100+100).map(r=>'<tr>'+[r.symbol,r.entry_time,num(r.entry_price),r.expected_exit_time,num(r.exit_price),r.ending_state,yes(r.stayed_favorable),r.first_breach_end?(result.config.path_mode==='close'?r.first_breach_end:r.first_breach_start+' → '+r.first_breach_end):'—',num(r.directional_return_pct),num(r.mfe_pct),num(r.mae_pct),r.status].map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+  const headers=['Symbol','Candle start (ET)','Entry close (ET)','Entry price','EMA13','EMA50','Expected exit (ET)','Exit price','Ending','Stayed favorable','First breach candle (ET)','Return %','MFE %','MAE %','Status'];
+  $('table').innerHTML='<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.slice(page*100,page*100+100).map(r=>'<tr>'+[r.symbol,r.entry_candle_start,r.entry_time,num(r.entry_price),num(r.ema13),num(r.ema50),r.expected_exit_time,num(r.exit_price),r.ending_state,yes(r.stayed_favorable),r.first_breach_end?(result.config.path_mode==='close'?r.first_breach_end:r.first_breach_start+' → '+r.first_breach_end):'—',num(r.directional_return_pct),num(r.mfe_pct),num(r.mae_pct),r.status].map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
  }
  function download(kind){
   if(!result)return;

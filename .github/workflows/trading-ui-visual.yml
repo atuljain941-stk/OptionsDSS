@@ -2,9 +2,9 @@ name: Chromium Trading Center and GEX visual checks
 on:
   push:
     branches: [fix/tastytrade-summary-collection]
-    paths: ['oiapp/static/app.js', 'oiapp/static/directional_backtest.js', 'templates/index.html', 'templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
+    paths: ['oiapp/static/app.js', 'oiapp/static/directional_backtest.js', 'oiapp/static/watchlist_ui.js', 'templates/index.html', 'templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
   pull_request:
-    paths: ['oiapp/static/app.js', 'oiapp/static/directional_backtest.js', 'templates/index.html', 'templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
+    paths: ['oiapp/static/app.js', 'oiapp/static/directional_backtest.js', 'oiapp/static/watchlist_ui.js', 'templates/index.html', 'templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
 permissions:
   contents: read
 jobs:

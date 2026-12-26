@@ -28,6 +28,7 @@ jobs:
       - run: python tests/mother_range_regression.py
       - run: python tests/price_action_entry_regression.py
       - run: python tests/directional_backtest_regression.py
+      - run: python tests/backtest_sessions_regression.py
       - run: python tests/trading_center_regression.py
       - run: python tests/oi_reliability_regression.py
       - run: python tests/premarket_action_regression.py
@@ -56,4 +57,5 @@ jobs:
       - run: node --check oiapp/static/market_data_connection.js
       - run: node --check oiapp/static/app.js
       - run: node --check oiapp/static/directional_backtest.js
+      - run: node --check oiapp/static/watchlist_ui.js
 

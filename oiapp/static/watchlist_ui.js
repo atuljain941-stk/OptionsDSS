@@ -300,8 +300,9 @@ function _wlRenderTable() {
             style="font-size:11px;padding:3px 10px;border-radius:4px;background:rgba(56,189,248,.1);border:1px solid rgba(56,189,248,.25);color:#38bdf8;cursor:pointer">
             📈 Backfill History
           </button>
+          <label style="font-size:11px">Intraday session <select id="wl-intraday-session-${wl.id}" onchange="_wlSetIntradaySession(${wl.id},this.value)" title="Applies to intraday history and prepared 1h/2h/4h indicators"><option value="regular" ${_wlIntradaySession(wl.id)==='regular'?'selected':''}>Regular hours</option><option value="extended" ${_wlIntradaySession(wl.id)==='extended'?'selected':''}>Extended hours</option></select></label>
           <button onclick="_wlRunBulkBackfillIntraday(${wl.id},'${nm}')" id="wl-backfill-intraday-${wl.id}"
-            title="Backfill ~2 years of hourly price+volume history into intraday_price_cache -- base data for 1h/2h/4h scanner queries (2h/4h are derived from this by resampling, not fetched separately). Run once, useful for swing-trade scans."
+            title="Fetch selected-session history and prepare isolated 1h/2h/4h EMA/RSI indicators. Extended bars derive from 30-minute candles. Available history depends on the provider."
             style="font-size:11px;padding:3px 10px;border-radius:4px;background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.25);color:#22c55e;cursor:pointer">
             ⏱ Backfill Intraday (1h/2h/4h)
           </button>
@@ -526,11 +527,14 @@ async function _wlRunVolumeProfile(id, name) {
 }
 
 
+function _wlIntradaySession(id) {try{return localStorage.getItem('wl-intraday-session-'+id)==='extended'?'extended':'regular';}catch(_){return 'regular';}}
+function _wlSetIntradaySession(id,value) {try{localStorage.setItem('wl-intraday-session-'+id,value==='extended'?'extended':'regular');}catch(_){}}
 async function _wlRunBulkBackfillIntraday(id, name) {
-  const days = prompt(`Backfill how many days of hourly price+volume history for "${name}"?\n\nBase data for 1h scanner queries -- 2h and 4h are derived from this same data by resampling, not fetched separately. Default 729 is yfinance's own max for hourly data (~2 years), which comfortably covers the convergence threshold rsidiff90 needs even on 4h.`, '729');
+  const session=document.getElementById('wl-intraday-session-'+id)?.value||_wlIntradaySession(id);
+  const days = prompt(`Fetch how many days of ${session}-hours history for "${name}"?\n\n1h/2h/4h candles and EMA/RSI indicators use this session only. Extended bars derive from separately stored 30-minute candles. Requested history is subject to provider access/retention; missing history is reported, never invented.`, '729');
   if (!days) return;
   const daysNum = parseInt(days, 10);
-  if (!daysNum || daysNum < 1) { alert('Enter a number of days, e.g. 729'); return; }
+  if (!daysNum || daysNum < 1 || daysNum > 729) { alert('Enter 1–729 days'); return; }
 
   const st = document.getElementById('wl-status-'+id);
   const btn = document.getElementById('wl-backfill-intraday-'+id);
@@ -539,21 +543,22 @@ async function _wlRunBulkBackfillIntraday(id, name) {
   try {
     const d = await api('/scanner-builder/api/bulk-backfill-intraday', {
       method: 'POST',
-      body: JSON.stringify({ watchlist_id: id, days: daysNum }),
+      body: JSON.stringify({ watchlist_id: id, days: daysNum, session }),
     });
     if (d.error) throw new Error(d.error);
-    addNotif('ok', `${name}: intraday backfill started`, `${d.symbol_count} symbols, ${d.days} days → intraday_price_cache`, 'Watchlists');
+    addNotif('ok', `${name}: intraday backfill started`, `${session}: ${d.symbol_count} symbols, ${d.days} requested days; preparing 1h/2h/4h indicators`, 'Watchlists');
     let polls = 0;
     const poll = setInterval(async () => {
       polls++;
       try {
         const s = await api('/scanner-builder/api/bulk-backfill-intraday/status');
-        if (st) st.textContent = `⏱ Intraday: ${s.processed}/${s.total} (${s.succeeded} ok, ${s.failed} failed)${s.current_symbol ? ' — ' + s.current_symbol : ''}`;
+        const limited=(s.results||[]).filter(r=>r.coverage_limited).length;
+        if (st) st.textContent = `⏱ Intraday ${s.session||session}: ${s.processed}/${s.total} (${s.succeeded} ok, ${s.failed} failed)${limited?' · '+limited+' symbols have limited history':''}${s.current_symbol ? ' — ' + s.current_symbol : ''}${s.sample_errors?.length?' · '+s.sample_errors.map(e=>e.symbol+': '+e.error).join('; '):''}`;
         if (!s.running || polls > 720) {
           clearInterval(poll);
           if (btn) btn.disabled = false;
           if (!s.running) {
-            addNotif('ok', `${name}: intraday backfill done`, `${s.succeeded}/${s.total} symbols backfilled`, 'Watchlists');
+            addNotif(s.failed?'error':'ok', `${name}: ${session} intraday backfill done`, `${s.succeeded}/${s.total} symbols; 1h/2h/4h indicators prepared${limited?'; '+limited+' symbols have limited history':''}`, 'Watchlists');
           }
         }
       } catch { clearInterval(poll); if (btn) btn.disabled = false; }
