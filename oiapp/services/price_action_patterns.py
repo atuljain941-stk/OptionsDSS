@@ -43,6 +43,10 @@ def completed_frame(ctx, tf, shift=0):
     """
     if tf not in TIMEFRAMES: raise ValueError('Unsupported timeframe: ' + str(tf))
     shift = integer(shift, 'shift', 0, 10000)
+    if tf in ctx.get('_historical_candles',{}):
+        bars=ctx['_historical_candles'][tf]
+        bars=bars.loc[bars._closed_at<=pd.Timestamp(ctx['_price_action_asof'])]
+        return (bars.iloc[:-shift] if shift else bars),'OK'
     cache = ctx.setdefault('_price_action_frames', {})
     if tf not in cache:
         series = ((ctx.get('timeframes', {}).get(tf) or {}).get('series') or {})

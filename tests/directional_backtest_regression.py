@@ -154,11 +154,11 @@ class IntegrationTests(unittest.TestCase):
     def setUp(self):
         self.h=hourly();d=self.h.copy();d.index=d.index.tz_convert(ET).tz_localize(None).normalize()
         self.d=d.groupby(level=0).agg(dict(zip(engine.COLS,['first','max','min','last','sum'])))
-        self.payload=dict(query_text='CrossAbove(ema13, ema50)',symbol='T',start_date='2026-01-05',end_date='2026-01-09',entry_timeframe='1h',direction='bullish',holding_days=2)
+        self.payload=dict(query_text='CrossAbove(ema13, ema50)',symbol='T',start_date='2026-01-05',end_date='2026-01-09',entry_timeframe='1h',direction='bullish',holding_days=2,fetch_missing=False)
         p=patch.object(self.engine,'schedule_for',calendar);p.start();self.addCleanup(p.stop)
         p=patch.object(self.engine,'market_now',return_value=pd.Timestamp('2026-01-21 16:01',tz=ET));p.start();self.addCleanup(p.stop)
 
-    def loader(self,symbol,interval,start,end,fetch):
+    def loader(self,symbol,interval,start,end,fetch,session='regular'):
         self.assertFalse(fetch)
         return (self.d if interval=='1d' else self.h),{'source':'Synthetic historical fixture','error':None}
 

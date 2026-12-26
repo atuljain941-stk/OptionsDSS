@@ -116,6 +116,9 @@ def session_schedule(ctx, tf, start, now):
 
 def completed_bars(ctx, tf, now):
     """Normalize native labels to a causal session/period grid, cached per query."""
+    if tf in ctx.get('_historical_candles',{}):
+        bars=ctx['_historical_candles'][tf]
+        return bars.loc[bars._closed_at<=now],ctx['_historical_grids'][tf],'OK'
     cache=ctx.setdefault('_mother_frames',{})
     if tf in cache:return cache[tf]
     series=(ctx.get('timeframes',{}).get(tf) or {}).get('series') or {}

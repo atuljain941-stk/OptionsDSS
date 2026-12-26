@@ -12,6 +12,7 @@ progress/status and cancellation; it does not enable a notifier or scheduler.
 - Universe: a watchlist, or `SPY,QQQ,IWM`
 - Entry dates: 2026-01-01 through 2026-04-01, inclusive
 - Entry/evaluation timeframe: 1h
+- Intraday session: Regular or Extended hours (used for the entire warm-up and replay)
 - Strategy direction: Bullish (explicit; never inferred from the query)
 - Holding period: 5 calendar days or 5 trading sessions
 - Stayed-favorable rule: every subsequent close, or every candle high/low
@@ -44,8 +45,14 @@ option returns or optimized stops/targets.
 
 ## Time and coverage
 
-Times use America/New_York and the NYSE regular-session calendar. 1h/2h/4h
+Times use America/New_York and NYSE trading dates. Regular 1h/2h/4h
 buckets start at 09:30 ET and include the final shortened session bucket.
+Extended intraday bars use a continuous 04:00–20:00 ET grid (04:00–17:00
+on early-close dates), anchored at 04:00. Extended 1h/2h/4h candles derive
+from separately stored, native 30-minute bars, avoiding ambiguous hourly
+provider boundaries. The session applies to warm-up, indicators, entries,
+holding-period paths and exits; changing it requires a fresh run. Official
+daily/weekly/monthly/quarterly candles retain regular-session values.
 Higher aggregates require every constituent candle; no filling or interpolation.
 Daily/weekly/monthly/quarterly candles require complete constituent sessions.
 
@@ -66,20 +73,45 @@ partial-universe results are labelled.
 
 ## Historical data and supported queries
 
-Local history is the default and cache files are opened read-only. Reads reuse
+Local history is checked first and read connections open cache files read-only. Reads reuse
 `price_cache`, market-data `market_bars` daily rows, `intraday_price_cache`
 hourly rows and timestamped `intraday_2m_price_cache` rows where available.
 Legacy timezone-free hourly cache labels are Eastern; aware labels retain
-absolute time. Optional historical provider fill uses the existing market-data
-adapter, respects retention limits, and does not persist or replace cache data.
-Old intraday periods require genuinely retained local history.
+absolute time. The fetch-missing switch is on by default: actual gaps in the
+required warm-up/replay window trigger one fill per symbol/base interval using
+the configured Tastytrade-first price adapter and its configured fallback.
+Intraday fills persist in the additive `historical_session_bars` table, keyed
+by symbol, session, native interval and UTC start time. Regular and extended
+rows never overwrite/fall back to each other. Existing tables/history are not
+deleted or rebuilt. Turn the switch off for a fully read-only local replay.
+Provider access and retention can prevent a full repair; no empty periods are
+forward-filled. Old intraday periods require genuinely retained history.
+
+The Watchlists page has an **Intraday session** selector beside **Backfill
+Intraday (1h/2h/4h)**. The selection persists in that browser per watchlist.
+This explicit action fetches that session and prepares isolated latest
+EMA13/EMA50/RSI14/RSIDiff90 values for 1h/2h/4h in the additive
+`historical_session_indicators` table. Immature RSIDiff90 remains unavailable.
+Backtests recalculate indicators causally from raw candles, never from these
+latest-value snapshots. Legacy Compute Indicators and scheduled scans retain
+their existing behavior; this selector does not enable background collection.
 
 Signals use only complete candles available at each simulated timestamp.
 Causal indicator series are prepared once and sliced at each timeframe's
 cutoff. RSI90 maturity is preserved; unrequested indicator factories are not
 computed. Price-action helpers receive the historical as-of clock. Warm-up
 history precedes entries and does not create earlier trades. Large price
- discontinuities require verified split-adjusted history before replay.
+discontinuities require verified split-adjusted history before replay.
+
+Hourly-only queries no longer require an unrelated daily context. Warm-up
+requirements are per timeframe (e.g. EMA50 uses 302 preceding/current bars
+for convergence, while a raw daily close filter only needs two). Skips report
+insufficient warm-up, missing latest completed bars, or gaps within warm-up,
+with per-symbol counts and timestamp samples. Missing entry candles and
+provider errors are separately visible in coverage details. An unavailable
+earlier crossover is not turned into a later entry. The results distinguish
+candle-start labels from entry-close times and include queried EMA13/EMA50
+values when computed, for comparison with chart candle labels.
 
 Saved/custom PRICE-ONLY expressions supported by the existing price replay
 allowlist can be tested. Queries requiring present-day OI, earnings, sector,
@@ -93,7 +125,8 @@ The UI exposes maximum symbols (up to 500), evaluations (up to 500,000), and a
 manual runtime limit (up to 900 seconds). One replay runs at a time; no unbounded
 job queue. Exceeding a runtime/evaluation/trade cap fails the run explicitly
 rather than publishing truncated win rates. Up to three job results are kept
-in process memory, with no new database tables. CSV and JSON exports include
+in process memory. Optional history fills use the two additive session cache
+tables described above; existing trading/research data is preserved. CSV and JSON exports include
 the underlying outcomes. Browser pagination does not truncate exported trades.
 
 This is an underlying directional test, not historical option P&L, a fill/slippage
