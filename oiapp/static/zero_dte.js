@@ -152,7 +152,9 @@
   $('zp-manual').onclick = () => gexRefresh.request('plan');
   $('global-stop').addEventListener('click', () => clearTimeout(poll));
   window.addEventListener('pagehide', () => clearTimeout(poll));
-  window.addEventListener('gex-tab-change', () => { visible = false; clearTimeout(poll); root.classList.add('hidden'); $('plan-tab').classList.remove('active'); });
+  const hide = () => { visible = false; clearTimeout(poll); root.classList.add('hidden'); $('plan-tab').classList.remove('active'); };
+  window.addEventListener('gex-tab-change', hide);
+  window.addEventListener('gex-plan-open', hide);
   $('plan-tab').onclick = () => {
     window.dispatchEvent(new Event('gex-plan-open'));
     visible = true;
