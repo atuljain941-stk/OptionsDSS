@@ -12,6 +12,12 @@ VERSION=1
 
 @dataclass(frozen=True)
 class Settings:
+    mode:str='ema_context'
+    confirmation_tf:str='1h'
+    require_mss:bool=False
+    stretch_diff:float=20.
+    stretch_atr:float=1.5
+    stretch_bars:int=5
     timeframe:str='1d'
     side:str='both'
     session:str='extended'
@@ -30,20 +36,25 @@ class Settings:
 def settings(body=None):
     if not isinstance(body or {},dict):raise ValueError('Expected strategy settings')
     defaults=asdict(Settings());values={k:(body or {}).get(k,v) for k,v in defaults.items()}
+    if values['mode'] not in ('ema_context','stretch_cisd'):raise ValueError('Select EMA context or Overstretch → CISD')
+    values['confirmation_tf']=str(values['confirmation_tf']).lower()
+    if values['confirmation_tf'] not in ('1h','4h'):raise ValueError('CISD confirmation timeframe must be 1h or 4h')
+    if type(values['require_mss']) is not bool:raise ValueError('Invalid MSS switch')
     for key in ('timeframe',):
         values[key]=str(values[key]).lower()
         if values[key] not in MINUTES:raise ValueError('Unsupported signal timeframe')
     if type(values['first_touch_only']) is not bool:raise ValueError('Invalid first-touch switch')
     if values['side'] not in ('both','bull','bear'):raise ValueError('Direction must be both, bull or bear')
     if values['session'] not in ('regular','extended'):raise ValueError('Select regular or extended session')
-    for key,lo,hi in [('lookback',10,120),('chop_crosses',2,20)]:
+    if values['mode']=='stretch_cisd' and (values['timeframe'] not in ('1d','1w')):raise ValueError('Stretch setup timeframe must be 1d or 1w')
+    for key,lo,hi in [('lookback',10,120),('chop_crosses',2,20),('stretch_bars',1,20)]:
         raw=values[key]
         try:n=float(raw)
         except (ValueError,TypeError):raise ValueError('Invalid '+key) from None
         if isinstance(raw,bool) or not math.isfinite(n) or n!=int(n) or not lo<=n<=hi:raise ValueError('Invalid '+key)
         values[key]=int(n)
-    for key,lo,hi in [('max_stretch',.25,6),('min_ema_gap_pct',0,100),('range_atr',1,10),('efficiency',.05,.8),('reversal_move',1,10),('retest_atr',0,1)]:
-        if key=='min_ema_gap_pct' and isinstance(values[key],bool):raise ValueError('Invalid '+key)
+    for key,lo,hi in [('max_stretch',.25,6),('min_ema_gap_pct',0,100),('stretch_diff',1,60),('stretch_atr',0,10),('range_atr',1,10),('efficiency',.05,.8),('reversal_move',1,10),('retest_atr',0,1)]:
+        if key in ('min_ema_gap_pct','stretch_diff','stretch_atr') and isinstance(values[key],bool):raise ValueError('Invalid '+key)
         try:n=float(values[key])
         except (TypeError,ValueError):raise ValueError('Invalid '+key) from None
         if not math.isfinite(n) or not lo<=n<=hi:raise ValueError('Invalid '+key)

@@ -18,6 +18,8 @@ from ..services.mrt_quality import earnings_gate,confluence
 mrt_bp=Blueprint("mrt",__name__,url_prefix="/mrt-scanner")
 from .ema_context import bp as ema_context_bp
 mrt_bp.register_blueprint(ema_context_bp)
+from .cvd import bp as cvd_bp
+mrt_bp.register_blueprint(cvd_bp)
 LOCK=threading.Lock()
 
 from ..services import scan_prices

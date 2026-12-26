@@ -133,7 +133,8 @@ def message(symbol,row):
     side='BULLISH' if row['side']=='bull' else 'BEARISH'
     at=pd.Timestamp(row['signal_time']).tz_convert('America/New_York').strftime('%Y-%m-%d %H:%M ET')
     level=f" | Next observed level {row['next_level']:.2f}" if row['next_level'] is not None else ''
-    return (f"{row.get('monitor','EMA Context')} · {symbol} · {side} · {row['timeframe']} close\n"
+    setup_note=f" · {row['setup_timeframe']} setup" if row.get('setup_timeframe') else ''
+    return (f"{row.get('monitor','EMA Context')} · {symbol} · {side} · {row['timeframe']} close{setup_note}\n"
             f"{at} | Underlying {row['entry']:.2f}{level}\n{row['commentary']}\n{line(row)}")
 
 
@@ -236,15 +237,21 @@ def run(src,dry_run=False,scheduled=False,loader=None,clock=None):
             checked+=1;previous=stored.get(symbol,{})
             item=dict(symbol=symbol,calendar=data.ROOTS.get(symbol.lstrip('/'),'NYSE'),session=c.session,refresh=60)
             try:
-                cal=data.schedule(item,now,tf=c.timeframe)
-                expected=data.expected_close(cal,c.timeframe,engine.MINUTES[data.base_interval(c.timeframe)],now-pd.Timedelta(seconds=5))
+                evaluation_tf=c.confirmation_tf if c.mode=='stretch_cisd' else c.timeframe
+                cal=data.schedule(item,now,tf=evaluation_tf)
+                expected=data.expected_close(cal,evaluation_tf,engine.MINUTES[data.base_interval(evaluation_tf)],now-pd.Timedelta(seconds=5))
                 if expected is None:raise ValueError('No completed exchange candle')
                 if not dry_run and previous.get('policy')==policy(cfg) and previous.get('bar_close')==expected.isoformat():
                     skipped+=1;rows.append(previous);continue
-                bars=verify_grid(load_frame(symbol),item,c.timeframe,now)
-                row=engine.analyze(bars,c,now)
+                if c.mode=='stretch_cisd':
+                    from .stretch_cisd import evaluate
+                    row=evaluate(symbol,c,previous,now,load_frame,verify_grid,item,policy(cfg))
+                else:
+                    bars=verify_grid(load_frame(symbol),item,c.timeframe,now)
+                    row=engine.analyze(bars,c,now)
+                    row.update(contract=bars.attrs.get('contract',symbol),provider=bars.attrs.get('source','configured provider'))
                 if pd.Timestamp(row['bar_close'])!=expected:raise ValueError('Latest completed candle missing; alerts withheld')
-                row.update(symbol=symbol,contract=bars.attrs.get('contract',symbol),provider=bars.attrs.get('source','configured provider'),session=data.session_mode(item,c.timeframe),checked_at=now.isoformat())
+                row.update(symbol=symbol,session=data.session_mode(item,evaluation_tf),checked_at=now.isoformat())
                 row['monitor']=src.get('label') or 'EMA Context'
                 market.enrich(symbol,row,lambda name:load_frame(name,'1d'))
                 rows.append(row)

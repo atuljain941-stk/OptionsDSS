@@ -280,6 +280,29 @@ class ServiceTests(unittest.TestCase):
         self.assertNotEqual(a,service.event_identity(8,'SPY',dict(self.row,timeframe='4h')))
         self.assertNotEqual(a,service.event_identity(7,'SPY',dict(self.row,timeframe='1h')))
 
+    def test_cisd_checks_new_lower_closes_without_refetching_unchanged_setup(self):
+        cisd=importlib.import_module(PKG+'.services.stretch_cisd')
+        cfg=service.config(dict(mode='stretch_cisd',symbols=['SPY'],telegram=True))
+        src=dict(self.src,query_text=json.dumps(cfg))
+        end=self.f.index[-1];idx=pd.date_range(end-pd.Timedelta(hours=49),periods=54,freq='h')
+        close=np.r_[np.full(50,10.),11,12,9.8,9.5];op=np.r_[10,close[:-1]]
+        lower=pd.DataFrame(dict(Open=op,Close=close,High=np.maximum(op,close)+.2,Low=np.minimum(op,close)-.2),index=idx)
+        seed=dict(sign=-1,bar=end.isoformat(),diff=25,extension=2,ema13=95,ema50=90,ema_gap_pct=5.5,min_ema_gap_pct=0,close=100)
+        highcal=pd.DataFrame(dict(market_open=self.f.index-pd.Timedelta(hours=6.5),market_close=self.f.index),index=pd.DatetimeIndex(self.f.index.date))
+        lowcal=pd.DataFrame(dict(market_open=[idx[0]-pd.Timedelta(hours=1)],market_close=[idx[-1]]),index=pd.DatetimeIndex([idx[0].date()]))
+        def schedule(item,now,days=10,tf=None):return highcal if tf=='1d' else lowcal
+        load=Mock(side_effect=lambda item,tf,now:self.f if tf=='1d' else lower.loc[lower.index<=now])
+        clock=idx[-2]+pd.Timedelta(seconds=30)
+        with patch.object(cisd,'setup',return_value=seed),patch.object(service.data,'schedule',side_effect=schedule):
+            first=service.run(src,scheduled=True,loader=load,clock=lambda:clock)
+            self.assertFalse(first['errors'],first);self.assertTrue(first['rows'][0]['match']);self.assertTrue(first['rows'][0]['baseline'])
+            self.assertEqual(first['rows'][0]['timeframe'],'1h');self.assertEqual(first['rows'][0]['setup_timeframe'],'1d')
+            before=len([c for c in load.call_args_list if c.args[1]=='1d'])
+            second=service.run(src,scheduled=True,loader=load,clock=lambda:idx[-1]+pd.Timedelta(seconds=30))
+            self.assertFalse(second['errors'],second);self.assertFalse(second['rows'][0]['match'])
+            self.assertEqual(len([c for c in load.call_args_list if c.args[1]=='1d']),before)
+            self.assertEqual(self.counts(),(0,0))
+
     def test_queued_alert_is_revoked_when_symbol_removed_from_universe(self):
         self.queue()
         with sqlite3.connect(self.db) as db:payload=json.loads(db.execute('SELECT payload_json FROM alert_outbox').fetchone()[0])

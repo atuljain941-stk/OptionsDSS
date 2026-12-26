@@ -66,9 +66,22 @@ def run(out):
    assert page.input_value('#ema-timeframe')=='1d' and page.input_value('#ema-gap')=='0.5'
    page.select_option('#ema-monitors','2');page.wait_for_function("document.querySelector('#ema-gap').value==='0.25'")
    assert page.input_value('#ema-timeframe')=='4h'
+   page.click('#ema-new');page.wait_for_function("document.querySelector('#status').textContent.startsWith('New monitor.')")
+   page.select_option('#ema-mode','stretch_cisd');page.select_option('#ema-timeframe','1w');page.select_option('#ema-confirmation','4h')
+   assert page.locator('#ema-session-label').is_visible() and page.locator('#ema-cisd-settings').is_visible()
+   assert not page.locator('#ema-context-checks').is_visible()
+   page.check('#ema-mss');page.fill('#ema-name','Weekly stretch to 4H CISD');page.click('#ema-save')
+   page.wait_for_function("document.querySelector('#status').textContent.startsWith('Saved.')")
+   assert POSTS[-1][1]['config']['mode']=='stretch_cisd' and POSTS[-1][1]['config']['confirmation_tf']=='4h'
+   assert POSTS[-1][1]['config']['timeframe']=='1w' and POSTS[-1][1]['config']['require_mss']
+   page.reload();page.wait_for_function("document.querySelector('#ema-heading').textContent==='Overstretch → CISD'")
+   assert page.input_value('#ema-timeframe')=='1w' and page.input_value('#ema-confirmation')=='4h' and page.is_checked('#ema-mss')
+   for width,height in [(1440,1050),(390,844)]:
+    page.set_viewport_size(dict(width=width,height=height));page.screenshot(path=str(out/f'stretch-cisd-{width}.png'),full_page=True)
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
    assert not errors,errors
    browser.close()
-  (out/'ema-context-report.json').write_text(json.dumps(dict(ok=True,monitors=2,checks=['no opening scan','separate watchlists/timeframes','persistent monitor selection','source switches','per-monitor EMA gap save/switch/reload/preview','first touch evidence','preview only','daily sector context','responsive layout'],errors=errors),indent=2))
+  (out/'ema-context-report.json').write_text(json.dumps(dict(ok=True,monitors=3,checks=['no opening scan','separate watchlists/timeframes','persistent monitor selection','source switches','per-monitor EMA gap save/switch/reload/preview','first touch evidence','preview only','daily sector context','responsive layout'],errors=errors),indent=2))
  finally:server.shutdown()
 if __name__=='__main__':
  ap=argparse.ArgumentParser();ap.add_argument('--out',default='visual-results');run(Path(ap.parse_args().out))

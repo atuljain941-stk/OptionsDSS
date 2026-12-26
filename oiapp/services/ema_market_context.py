@@ -77,6 +77,7 @@ def enrich(symbol,row,load_frame,refresh=True):
     wanted='Bullish' if row['side']=='bull' else 'Bearish'
     states=[market['state']]+([sec['regime']['state']] if sec['applicable'] else [])
     alignment=('Aligned with SPY and sector' if sec['applicable'] else 'Aligned with SPY') if all(s==wanted for s in states) else 'Context incomplete' if 'Unavailable' in states else 'Mixed or opposing market context'
+    if row['side'] not in ('bull','bear'):alignment='Context only; no directional signal'
     row.update(market_regime=market,sector=sec,market_alignment=alignment)
     return row
 
