@@ -170,8 +170,8 @@ def run(src,dry_run=False,scheduled=False,loader=None,resolver=None,clock=None,m
                         with con:
                             con.execute('INSERT OR REPLACE INTO cvd_checks VALUES(?,?,?)',(sid,symbol,json.dumps(row,allow_nan=False)))
                             if row['supported']:
-                                for b in row['bars']:
-                                    con.execute('INSERT OR REPLACE INTO cvd_aggregates VALUES(?,?,?,?,?,?)',(symbol,row['contract'],row['session'],cfg['interval'],b['bar'],json.dumps(b,allow_nan=False)))
+                                con.executemany("INSERT INTO cvd_aggregates VALUES(?,?,?,?,?,?) ON CONFLICT(symbol,contract,session,interval,bar) DO UPDATE SET body=excluded.body WHERE cvd_aggregates.body<>excluded.body",
+                                    ((symbol,row['contract'],row['session'],cfg['interval'],b['bar'],json.dumps(b,allow_nan=False)) for b in row['bars']))
             except Exception as exc:
                 from .job_failures import redact
                 error=dict(symbol=symbol,error=redact(f'{type(exc).__name__}: {exc}',250));errors.append(error)

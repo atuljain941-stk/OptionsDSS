@@ -10,7 +10,9 @@ CONFIG=dict(timeframe='1d',min_ema_gap_pct=0,side='both',session='extended',symb
 ROW=dict(symbol='SPY',timeframe='1d',min_ema_gap_pct=0,side='bull',context='continuation',match=True,bar_close='2026-12-23T21:00:00Z',entry=100,idea='First EMA13 touch after bullish crossover',commentary='First EMA13 touch confirmed. RSI rising; MACD improving.',setup=dict(ema13=99,ema50=96,ema_gap_pct=3.125,min_ema_gap_pct=.5),market_regime=dict(state='Bullish'),sector=dict(name='Broad-market / futures',regime=dict(state='Not applicable')),market_alignment='Aligned with SPY')
 def state(sid):
  src=SOURCES.get(sid)
- return dict(source=src,config=json.loads(src['query_text']) if src else CONFIG,monitors=[dict(id=s['id'],label=s['label']) for s in SOURCES.values()],watchlists=[dict(id=1,name='Options Watchlist'),dict(id=2,name='UltraLiquid')],rows=[ROW] if src else [],events=[dict(symbol='SPY',bar=ROW['bar_close'],status='sent',signal=ROW)] if src else [],notifier_enabled=True,telegram_connected=True)
+ cfg=json.loads(src['query_text']) if src else CONFIG
+ row=dict(ROW,context='stretch_cisd',setup_timeframe=cfg['timeframe'],timeframe=cfg.get('confirmation_tf','1h'),side='bear',idea='CISD then MSS candle-close confirmation',commentary='Weekly stretch: RSIDiff90 +25, close/EMA13 +2 ATR. 4H CISD and later MSS confirmed. Countertrend candidate; review resistance.') if cfg.get('mode')=='stretch_cisd' else ROW
+ return dict(source=src,config=cfg,monitors=[dict(id=s['id'],label=s['label']) for s in SOURCES.values()],watchlists=[dict(id=1,name='Options Watchlist'),dict(id=2,name='UltraLiquid')],rows=[row] if src else [],events=[dict(symbol='SPY',bar=ROW['bar_close'],status='sent',signal=ROW)] if src else [],notifier_enabled=True,telegram_connected=True)
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def send(self,data,kind='application/json'):
@@ -76,6 +78,9 @@ def run(out):
    assert POSTS[-1][1]['config']['timeframe']=='1w' and POSTS[-1][1]['config']['require_mss']
    page.reload();page.wait_for_function("document.querySelector('#ema-heading').textContent==='Overstretch → CISD'")
    assert page.input_value('#ema-timeframe')=='1w' and page.input_value('#ema-confirmation')=='4h' and page.is_checked('#ema-mss')
+   assert page.locator('#ema-nav-cisd').get_attribute('class')=='active'
+   assert not page.locator('#ema-base-help').is_visible()
+   assert 'Stretch → CISD' in page.inner_text('#ema-results')
    for width,height in [(1440,1050),(390,844)]:
     page.set_viewport_size(dict(width=width,height=height));page.screenshot(path=str(out/f'stretch-cisd-{width}.png'),full_page=True)
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
