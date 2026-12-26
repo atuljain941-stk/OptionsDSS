@@ -82,5 +82,5 @@ def evaluate(symbol,c,previous,now,load,verify,item,policy):
         if at is None:raise ValueError('No completed confirmation candle')
         row['bar_close']=at.isoformat();row['commentary']='No recent completed setup candle meets both RSIDiff90 and close/EMA13 stretch thresholds. Lower-timeframe history was not fetched.'
     from .cvd import context
-    row['cvd_context']=context(symbol,row['bar_close']);row['commentary']+=' '+row['cvd_context']
+    row['cvd_context']=context(symbol,row['bar_close'],row['contract']);row['commentary']+=' '+row['cvd_context']
     row['idea']=row['status'];return row

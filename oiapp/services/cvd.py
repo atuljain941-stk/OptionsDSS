@@ -84,7 +84,7 @@ def analyze(events,meta,interval,start,end,now,expected):
         b['cvd']=float(running) if good else None
     if not good:
         for b in bars:b['cvd']=None
-    return dict(symbol=meta['symbol'],contract=meta['contract'],streamer=meta['streamer'],asset=meta['asset'],unit=meta['unit'],
+    return dict(symbol=meta['symbol'],contract=meta['contract'],streamer=meta['streamer'],asset=meta['asset'],unit=meta['unit'],calendar=meta['calendar'],expiry=meta.get('expiry'),
         interval=interval,session=meta['session'],anchor=start.isoformat(),expected_end=end.isoformat(),checked_at=pd.Timestamp(now).isoformat(),
         status='Provider aggregates validated' if good else 'Unavailable / not validated',supported=good,cvd=bars[-1]['cvd'] if good else None,
         delta=bars[-1]['delta'] if good else None,bar_close=bars[-1]['closed_at'] if bars else None,bars=bars,errors=list(dict.fromkeys(issues))[:5],
@@ -192,20 +192,29 @@ def view(sid=None):
     with closing(connect()) as con:rows=[json.loads(r[0]) for r in con.execute('SELECT body FROM cvd_checks WHERE source_id=?',((src or {}).get('id',0),))]
     cfg=config(json.loads(src['query_text'])) if src else config()
     rows=[r for r in rows if r.get('config')==cfg]
+    for row in rows:
+        if not row.get('supported'):continue
+        try:
+            now=pd.Timestamp(market_now());start,end,_=bounds(row,row['interval'],now)
+            current=start.isoformat()==row['anchor'] and end.isoformat()==row['expected_end'] and (not row.get('expiry') or now<pd.Timestamp(row['expiry']))
+        except (ValueError,KeyError,ImportError):current=False
+        if not current:row.update(supported=False,cvd=None,delta=None,status='Stale aggregate; revalidation required',errors=['Saved aggregate does not cover the latest completed session interval'])
     return dict(source=src,config=cfg,sources=[dict(id=s['id'],label=s['label']) for s in sources],rows=rows,notifier_enabled=bool(sn.get_config().get('enabled')))
 
 
-def context(symbol,asof):
+def context(symbol,asof,contract=None):
     """Read-only direct-symbol context; never fetch CVD during an entry scan."""
     unavailable='Direct-symbol CVD unavailable / not validated'
     try:
         with closing(connect()) as con:rows=[json.loads(r[0]) for r in con.execute('SELECT body FROM cvd_checks WHERE symbol=?',(symbol,))]
-        rows.sort(key=lambda r:r.get('checked_at',''),reverse=True)
+        rows.sort(key=lambda r:pd.Timestamp(r.get('checked_at') or '1970-01-01T00:00Z').timestamp(),reverse=True)
         if not rows or not rows[0].get('supported'):return unavailable
         r=rows[0];age=(pd.Timestamp(asof)-pd.Timestamp(r['bar_close'])).total_seconds()
+        if contract is not None and contract!=r['contract']:return unavailable
+        if r.get('expiry') and pd.Timestamp(asof)>=pd.Timestamp(r['expiry']):return unavailable
         if pd.Timestamp(asof)>=pd.Timestamp(r['anchor'])+pd.Timedelta(days=1):return unavailable
         if not 0<=age<=int(r['interval'][:-1])*120:return unavailable
-        return f"Direct {symbol} provider CVD {r['cvd']:+.4g}; last {r['interval']} delta {r['delta']:+.4g} {r['unit']} (supporting context only)"
+        return f"Direct {symbol} provider CVD {r['cvd']:+.4g}; last {r['interval']} {r['session']} delta {r['delta']:+.4g} {r['unit']} (supporting context only)"
     except (sqlite3.Error,ValueError,KeyError):return unavailable
 
 

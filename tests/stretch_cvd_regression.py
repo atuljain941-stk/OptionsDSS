@@ -56,8 +56,8 @@ class CVDTests(unittest.TestCase):
   self.grid=pd.date_range(self.start,self.end,freq='15min',inclusive='left')
   self.meta=dict(symbol='BTC/USD',contract='BTC/USD',streamer='BTC/USD:VENUE',asset='crypto',session='utc_day',unit='coin',calendar='NYSE')
   self.events=[types.SimpleNamespace(event_symbol='BTC/USD:VENUE{=15m}',time=int(t.timestamp()*1000),event_flags=0,volume='0.3',bid_volume='0.1',ask_volume='0.2',close=90000) for t in self.grid]
-  self.src=dict(id=5,enabled=True,refresh_before_run=True,query_text=json.dumps(dict(symbols=['BTC/USD'],interval='15m',session='extended')))
-  sn=types.ModuleType(PKG+'.scanners.signal_notifier');sn.get_config=lambda:dict(enabled=True);p=patch.dict(sys.modules,{sn.__name__:sn});p.start();self.addCleanup(p.stop)
+  self.src=dict(id=5,kind='cvd_capture',label='CVD',enabled=True,refresh_before_run=True,query_text=json.dumps(dict(symbols=['BTC/USD'],interval='15m',session='extended')))
+  sn=types.ModuleType(PKG+'.scanners.signal_notifier');sn.get_config=lambda:dict(enabled=True);sn.list_sources=lambda:[self.src];p=patch.dict(sys.modules,{sn.__name__:sn});p.start();self.addCleanup(p.stop)
  def check(self,events=None):return cvd.analyze(self.events if events is None else events,self.meta,'15m',self.start,self.end,self.now,self.grid)
  def test_fractional_provider_volumes_generate_correct_delta_and_cvd(self):
   r=self.check();self.assertTrue(r['supported'],r);self.assertAlmostEqual(r['cvd'],.4);self.assertAlmostEqual(r['delta'],.1)
@@ -87,6 +87,7 @@ class CVDTests(unittest.TestCase):
    self.assertEqual(c.execute('SELECT COUNT(*) FROM cvd_aggregates').fetchone()[0],4)
    payload=json.loads(c.execute('SELECT body FROM cvd_aggregates LIMIT 1').fetchone()[0]);self.assertNotIn('event_flags',payload);self.assertNotIn('event_symbol',payload)
   self.assertIn('provider CVD',cvd.context('BTC/USD',self.end));self.assertIn('unavailable',cvd.context('RBLX',self.end))
+  self.assertIn('unavailable',cvd.context('BTC/USD',self.end,'OTHER-CONTRACT'))
   cvd.run(self.src,manual=True,loader=Mock(side_effect=RuntimeError('feed unavailable')),resolver=resolver,clock=lambda:self.now)
   self.assertIn('unavailable',cvd.context('BTC/USD',self.end))
  def test_capture_reuses_same_closed_aggregate_and_preview_writes_no_reading(self):
@@ -97,6 +98,14 @@ class CVDTests(unittest.TestCase):
  def test_stale_future_or_previous_day_context_not_attached(self):
   cvd.run(self.src,manual=True,loader=lambda *a:self.events,resolver=lambda *a:self.meta,clock=lambda:self.now)
   for at in (self.start,self.end+pd.Timedelta(hours=2),self.start+pd.Timedelta(days=1)):self.assertIn('unavailable',cvd.context('BTC/USD',at))
+ def test_state_read_masks_stale_values_without_fetching_or_deleting_history(self):
+  cvd.run(self.src,manual=True,loader=lambda *a:self.events,resolver=lambda *a:self.meta,clock=lambda:self.now)
+  with patch.object(cvd,'provider') as provider,patch.object(cvd,'resolve') as resolver:
+   with patch.object(cvd,'market_now',return_value=self.now):self.assertTrue(cvd.view()['rows'][0]['supported'])
+   with patch.object(cvd,'market_now',return_value=self.now+pd.Timedelta(minutes=16)):
+    row=cvd.view()['rows'][0];self.assertFalse(row['supported']);self.assertIsNone(row['cvd']);self.assertIn('Stale',row['status'])
+   provider.assert_not_called();resolver.assert_not_called()
+  with sqlite3.connect(self.db) as c:self.assertTrue(json.loads(c.execute('SELECT body FROM cvd_checks').fetchone()[0])['supported'])
  def test_default_is_small_aggregate_and_symbol_cap_is_enforced(self):
   self.assertEqual(cvd.config()['interval'],'15m')
   for cfg in (dict(interval='1m'),dict(symbols=['X']*7),dict(symbols=['https://example.com'])):
