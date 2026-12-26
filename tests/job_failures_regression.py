@@ -76,6 +76,10 @@ class Tests(unittest.TestCase):
   with patch.dict(sys.modules,{telegram.__name__:telegram}):
    fail.record('a','A',False,'timeout',self.now);outbox.process_due_alerts(source='job_failure');outbox.process_due_alerts(source='job_failure')
   self.assertEqual(telegram.send_telegram_message.call_count,1)
+ def test_reporting_failure_never_changes_successful_delivery(self):
+  telegram=types.ModuleType(PKG+'.services.telegram_alerts');telegram.send_telegram_message=Mock(return_value=dict(ok=True))
+  with patch.dict(sys.modules,{telegram.__name__:telegram}),patch.object(fail,'report_delivery',side_effect=RuntimeError('reporting unavailable')):
+   self.assertEqual(outbox._dispatch(dict(channel='telegram',message='fixture')),(True,None))
  def test_trade_delivery_failure_queues_operational_notice(self):
   row={'id':42,'source':'ema_context','payload_json':json.dumps(dict(source_id=3))}
   fail.report_delivery(row,False,'Telegram timeout');self.assertIn('outbox #42',self.rows()[0]['message'])

@@ -27,6 +27,7 @@ tried to send and whether it went through." Now there's one.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from datetime import datetime
@@ -127,8 +128,11 @@ def _dispatch(row: sqlite3.Row) -> Tuple[bool, Optional[str]]:
         else:ok,error=False,f"Unknown channel: {channel}"
     except Exception as e:  # noqa: BLE001
         ok,error=False,str(e)
-    from .job_failures import report_delivery
-    report_delivery(row,ok,error)
+    try:
+        from .job_failures import report_delivery
+        report_delivery(row,ok,error)
+    except Exception as exc:
+        logging.getLogger(__name__).warning('Could not record Telegram delivery outcome: %s',type(exc).__name__)
     return ok,error
 
 
