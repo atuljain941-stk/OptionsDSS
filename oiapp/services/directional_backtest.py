@@ -1,4 +1,4 @@
-"""Manual, point-in-time price replay. No alerts, orders, schema changes or jobs at import."""
+"""Manual point-in-time replay; optional explicit history fills, no automatic jobs."""
 from collections import OrderedDict
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 from .market_clock import market_now
 from .mrt_bars import schedule_for
+from .historical_sessions import session_name, calendar_for
 
 ET='America/New_York'
 WIDTHS={'2m':2,'5m':5,'15m':15,'1h':60,'2h':120,'4h':240}
@@ -38,6 +39,7 @@ class Config:
     max_symbols:int=250
     max_evaluations:int=200000
     timeout:int=600
+    session:str='regular'
 
 
 def boolean(value,name):
@@ -67,10 +69,10 @@ def config(payload):
     if (end-start).days>3653:raise ValueError('Use a date range of at most ten years')
     return Config(start,end,tf,direction,integer(payload.get('holding_days',5),'Holding days',1,365),daymode,pathmode,
                   boolean(payload.get('touches_allowed',True),'Touches allowed'),
-                  boolean(payload.get('allow_overlap',True),'Overlap'),boolean(payload.get('fetch_missing',False),'Fetch missing'),
+                  boolean(payload.get('allow_overlap',True),'Overlap'),boolean(payload.get('fetch_missing',True),'Fetch missing'),
                   integer(payload.get('max_symbols',250),'Max symbols',1,500),
                   integer(payload.get('max_evaluations',200000),'Max evaluations',1,500000),
-                  integer(payload.get('timeout_sec',600),'Time limit',10,900))
+                  integer(payload.get('timeout_sec',600),'Time limit',10,900),session_name(payload.get('session','regular')))
 
 
 def frame(raw,intraday=False,naive_zone=ET):
@@ -153,17 +155,28 @@ def read_sql(path,table,symbol,start,end,interval=None):
     return pd.DataFrame([r[1:] for r in rows],index=pd.to_datetime([r[0] for r in rows],utc=True) if table=='intraday_2m_price_cache' else pd.to_datetime([r[0] for r in rows]),columns=COLS)
 
 
-def load_history(symbol,interval,start,end,fetch_missing=False):
+def load_history(symbol,interval,start,end,fetch_missing=False,session='regular'):
     from ..config import DB_PATH
     from ..scanners.sqlite_store import DEFAULT_SQLITE_MARKET_DB
+    from . import historical_sessions as hs
+    session=session_name(session)
     candidates=[]
     if interval=='1d':
         candidates=[read_sql(DEFAULT_SQLITE_MARKET_DB,'market_bars',symbol,start,end,'1d'),read_sql(DB_PATH,'price_cache',symbol,start,end)]
-    elif interval=='1h':candidates=[read_sql(DB_PATH,'intraday_price_cache',symbol,start,end)]
-    else:candidates=[read_sql(DB_PATH,'intraday_2m_price_cache',symbol,start,end,interval)]
+    else:
+        candidates=[hs.read(DB_PATH,symbol,interval,start,end,session)]
+        if session=='regular':
+            candidates.insert(0,read_sql(DB_PATH,'intraday_price_cache',symbol,start,end) if interval=='1h'
+                              else read_sql(DB_PATH,'intraday_2m_price_cache',symbol,start,end,interval))
     normalized=[frame(f,interval!='1d') for f in candidates if f is not None and not f.empty]
-    source='Local SQLite';error=None
-    if fetch_missing:
+    source='Local SQLite ('+session+')';error=None;details={}
+    if fetch_missing and interval!='1d':
+        try:
+            native,details=hs.download(symbol,interval,start,end,session)
+            hs.store(DB_PATH,symbol,interval,native,session)
+            normalized.append(native);source+=' + historical provider'
+        except Exception as exc:error='Historical fetch failed: '+str(exc)[:200]
+    elif fetch_missing:
         from .yf_session import yf
         if yf is None:error='Historical provider unavailable'
         else:
@@ -182,7 +195,7 @@ def load_history(symbol,interval,start,end,fetch_missing=False):
             else:error='Requested dates are outside provider retention; local history required'
     if not normalized:return pd.DataFrame(columns=COLS),dict(source=source,error=error or 'No local '+interval+' history')
     merged=pd.concat(normalized).sort_index(kind='stable');merged=merged.loc[~merged.index.duplicated(keep='last')]
-    return merged,dict(source=source,error=error)
+    return merged,dict(source=source,error=error,fetch_attempted=fetch_missing,**details)
 
 
 class PrefixSeries(Mapping):
@@ -198,17 +211,57 @@ class PrefixSeries(Mapping):
     def __len__(self):return len(set(self.source)|set(getattr(self.source,'factories',{})))
 
 
-def context_at(symbol,prepared,grids,snapshots,at,entry_tf,sb,min_bars=25):
+def warmup_requirements(root,sb,entry_tf):
+    """Per-timeframe requirements, without imposing EMA warmup on raw OHLC."""
+    needs={tf:2 for tf in sb._required_timeframes(root,default_tf=entry_tf)}
+    def walk(node,default):
+        if isinstance(node,sb.IdentifierNode):
+            tf=sb._normalize_tf(node.tf or default);name=node.name.lower()
+            match=re.fullmatch('ema(\\d+)',name)
+            count=6*int(match[1])+2 if match else 86 if name in ('rsi3','rsi14') else 212 if name.startswith('macd') else 2
+            if name in ('rsi_diff_90','ema_rsi14_90'):count=515
+            needs[tf]=max(needs.get(tf,2),count)
+        elif isinstance(node,sb.FuncCallNode):
+            explicit=[sb._normalize_tf(a.value) for a in node.args if isinstance(a,sb.StringNode) and sb._normalize_tf(a.value) in TFS]
+            tf=explicit[-1] if explicit else default;name=node.name.lower()
+            if re.fullmatch(r'ema\d+',name):needs[tf]=max(needs.get(tf,2),6*int(name[3:])+2)
+            elif name in ('rsi3','rsi14'):needs[tf]=max(needs.get(tf,2),86)
+            elif name.startswith('macd'):needs[tf]=max(needs.get(tf,2),212)
+            elif name=='rsidiff90':needs[tf]=max(needs.get(tf,2),515)
+            elif name in ('ema','sma','average','highest','lowest','lookback','shift'):
+                periods=[int(a.value) for a in node.args if isinstance(a,sb.NumberNode) and a.value>0]
+                if periods:needs[tf]=max(needs.get(tf,2),max(periods)*(6 if name=='ema' else 1)+2)
+            elif name not in ('crossabove','crossbelow','crossover','crossunder','abs','min','max'):
+                needs[tf]=max(needs.get(tf,2),25)
+            for a in node.args:walk(a,tf)
+        elif isinstance(node,sb.IndexNode):
+            walk(node.expr,default)
+            for tf in sb._required_timeframes(node.expr,default_tf=default):needs[tf]=needs.get(tf,2)+int(node.bars)
+        elif isinstance(node,sb.UnaryNode):walk(node.expr,default)
+        elif isinstance(node,(sb.BinaryNode,sb.CompareNode)):walk(node.left,default);walk(node.right,default)
+    walk(root,entry_tf)
+    return needs
+
+
+def context_at(symbol,prepared,grids,snapshots,at,entry_tf,sb,min_bars=25,issues=None):
     from .query_indicators import Context
     timeframes={}
     for tf,full in prepared.items():
         expected_count=int(grids[tf].end.searchsorted(at,side='right'))
         n=int(full._closed_at.searchsorted(at,side='right'))
-        if n<min_bars or not expected_count or full._closed_at.iloc[n-1]!=grids[tf].end.iloc[expected_count-1]:return None
+        needed=min_bars.get(tf,2) if isinstance(min_bars,dict) else min_bars
+        reason=None
+        if n<needed:reason='insufficient_warmup'
+        elif not expected_count or full._closed_at.iloc[n-1]!=grids[tf].end.iloc[expected_count-1]:reason='missing_latest_completed_bar'
+        elif n>=needed and full._sequence.iloc[n-1]-full._sequence.iloc[n-needed]!=needed-1:reason='gap_in_warmup'
+        if reason:
+            if issues is not None:issues.append(dict(timeframe=tf,reason=reason,required_bars=needed,available_bars=n,at=at.isoformat()))
+            return None
         series=PrefixSeries(snapshots[tf]['series'],n)
         timeframes[tf]=dict(tf=tf,series=series,index=full.index[:n])
     values=dict(symbol=symbol,benchmark='SPY',timeframes=timeframes,benchmark_history={},
-                options_history=[],_price_action_asof=at,_mtf_sweep_asof=at)
+                options_history=[],_price_action_asof=at,_mtf_sweep_asof=at,
+                _historical_candles=prepared,_historical_grids=grids)
     base=timeframes[entry_tf]['series']
     for key in ('close','open','high','low','volume'):
         v=base[key];values[key]=float(v.iloc[-1]);values[key+'_prev']=float(v.iloc[-2])
@@ -299,7 +352,7 @@ def resolve(payload):
     if not symbols:raise ValueError('Select a populated watchlist or enter symbols')
     if any(not re.fullmatch(r'[A-Z0-9.^=/\-]{1,32}',s) for s in symbols):raise ValueError('Invalid symbol in list')
     if len(symbols)>c.max_symbols:raise ValueError(f'{len(symbols)} symbols selected; raise Max symbols (up to 500) or reduce the list')
-    tfs=set(sb._required_timeframes(root))|{c.entry_tf,'1d'}
+    tfs=set(sb._required_timeframes(root,default_tf=c.entry_tf))|{c.entry_tf}
     if not tfs<=set(TFS):raise ValueError('Query has an unsupported timeframe')
     return c,query,root,symbols,tuple(tf for tf in TFS if tf in tfs)
 
@@ -308,36 +361,65 @@ def run(payload,progress=lambda **kw:None,cancel=lambda:False,loader=load_histor
     from ..scanners import scanner_builder as sb
     from .query_indicators import scope
     c,query,root,symbols,tfs=resolved or resolve(payload)
-    start_clock=monotonic();evaluated=0;trades=[];coverage=[];skips=0;errors=[]
+    start_clock=monotonic();evaluated=0;trades=[];coverage=[];skips=0;errors=[];skip_reasons={};skip_samples=[]
     asof=pd.Timestamp(market_now()).tz_convert('UTC')
     finish=c.end+timedelta(days=c.holding_days*2+20)
-    expanded=sb._node_to_text(root)
-    periods=[int(n) for n in re.findall(r'(?i)ema(\d+)',expanded)]
-    periods.extend(sb._collect_function_periods(root,{'ema','sma','average','highest','lowest'}))
-    minimum_bars=max([25,*periods])
-    if re.search(r'(?i)rsidiff90|rsi_diff_90|ema_rsi14_90',expanded):minimum_bars=max(minimum_bars,515)
-    warm_days=35*366 if '3m' in tfs else 12*366 if any(tf in tfs for tf in ('1w','1m')) else max(1100,minimum_bars*2)
+    minimum_bars=warmup_requirements(root,sb,c.entry_tf)
+    warm_days=35*366 if '3m' in tfs else 12*366 if any(tf in tfs for tf in ('1w','1m')) else max(1100,max(minimum_bars.values())*2)
     warm=c.start-timedelta(days=warm_days)
     calendar=schedule_for(warm.year,str(finish+timedelta(days=370)))
     calendar=calendar.loc[str(warm):str(finish+timedelta(days=370))]
+    entry_calendar=calendar_for(calendar,c.session) if c.entry_tf in WIDTHS else calendar
+    exit_calendar=entry_calendar.loc[str(c.start-timedelta(days=14)):str(finish)] if c.entry_tf in WIDTHS else entry_calendar
+    _,exit_grid=prepare(pd.DataFrame(columns=COLS),c.entry_tf,exit_calendar,
+                        (30 if c.session=='extended' else 60) if c.entry_tf in ('1h','2h','4h') else WIDTHS.get(c.entry_tf))
+    entry_ends=exit_grid.end.loc[(exit_grid.end.dt.tz_convert(ET).dt.date>=c.start)&(exit_grid.end.dt.tz_convert(ET).dt.date<=c.end)&(exit_grid.end<=asof)]
+    query_through=entry_ends.iloc[-1] if len(entry_ends) else pd.Timestamp(c.end,tz=ET)
+    requested=maturity(query_through,c,entry_calendar)
+    after=exit_grid.end.loc[exit_grid.end>=requested]
+    path_through=min(asof,after.iloc[0] if len(after) else requested)
+    load_end=path_through.tz_convert(ET).date()
     def check():
         if cancel():raise InterruptedError('Backtest cancelled')
         if monotonic()-start_clock>c.timeout:raise TimeoutError('Backtest time limit reached; reduce symbols/date range')
     for number,symbol in enumerate(symbols):
         check();progress(symbol=symbol,symbols_done=number,evaluated=evaluated,signals=len(trades))
-        frames={};grids={};snapshots={};raws={};meta=[]
+        frames={};grids={};snapshots={};raws={};meta=[];symbol_skips={}
         try:
+            def base_interval(which):
+                return ('30m' if c.session=='extended' else '1h') if which in ('1h','2h','4h') else which if which in WIDTHS else '1d'
+            def build(raw,which):
+                unit=(30 if c.session=='extended' else 60) if which in ('1h','2h','4h') else WIDTHS.get(which)
+                cal=calendar_for(calendar,c.session) if which in WIDTHS else calendar
+                if which in WIDTHS:
+                    first=frame(raw,True).index[0].tz_convert(ET).date() if raw is not None and not raw.empty else c.start
+                    minutes=960 if c.session=='extended' else 390
+                    warm_span=int(np.ceil(minimum_bars.get(which,2)*WIDTHS[which]/minutes*7/5))+21
+                    cal=cal.loc[str(min(first,c.start-timedelta(days=warm_span))):str(finish)]
+                return prepare(raw,which,cal,unit)
+            for interval in dict.fromkeys(base_interval(tf) for tf in tfs):
+                check()
+                raw,info=loader(symbol,interval,warm,load_end,False,session=c.session)
+                affected=[tf for tf in tfs if base_interval(tf)==interval]
+                gaps={};fill_starts=[]
+                for tf in affected:
+                    f,g=build(raw,tf)
+                    known=g.loc[g.end<=asof]
+                    before=known.loc[known.end.dt.tz_convert(ET).dt.date<c.start].tail(minimum_bars.get(tf,2))
+                    through=path_through if tf==c.entry_tf else query_through
+                    during=known.loc[(known.end.dt.tz_convert(ET).dt.date>=c.start)&(known.end<=through)]
+                    required=pd.concat([before,during])
+                    if len(required):fill_starts.append(required.open.min().tz_convert(ET).date())
+                    gaps[tf]=len(required.index.difference(f.index))+max(0,minimum_bars.get(tf,2)-len(before))
+                if c.fetch_missing and any(gaps.values()):
+                    check();raw,info=loader(symbol,interval,min(fill_starts) if fill_starts else warm,load_end,True,session=c.session)
+                    info={**info,'fetch_attempted':True}
+                raws[interval]=(raw,info)
+                for tf in affected:
+                    frames[tf],grids[tf]=build(raw,tf)
+                    meta.append(dict(timeframe=tf,session=c.session if tf in WIDTHS else 'regular',missing_before_fill=gaps[tf],required_warmup=minimum_bars.get(tf,2),**info))
             for tf in tfs:
                 check()
-                interval='1h' if tf in ('1h','2h','4h') else tf if tf in WIDTHS else '1d'
-                if interval not in raws:raws[interval]=loader(symbol,interval,warm,finish,c.fetch_missing)
-                raw,info=raws[interval];meta.append(dict(timeframe=tf,**info))
-                unit=60 if tf in ('1h','2h','4h') else WIDTHS.get(tf)
-                grid_calendar=calendar
-                if tf in WIDTHS:
-                    first=frame(raw,True).index[0].tz_convert(ET).date() if raw is not None and not raw.empty else c.start
-                    grid_calendar=calendar.loc[str(min(first,c.start)):str(finish)]
-                frames[tf],grids[tf]=prepare(raw,tf,grid_calendar,unit)
                 if not frames[tf].empty:
                     frames[tf]=frames[tf].loc[frames[tf]._closed_at<=asof]
                     discontinuity=frames[tf].Open/frames[tf].Close.shift(1)
@@ -351,18 +433,29 @@ def run(payload,progress=lambda **kw:None,cancel=lambda:False,loader=load_histor
             expected=grids[c.entry_tf]
             expected=expected.loc[(expected.end.dt.tz_convert(ET).dt.date>=c.start)&(expected.end.dt.tz_convert(ET).dt.date<=c.end)&(expected.end<=asof)]
             coverage.append(dict(symbol=symbol,available_entry_bars=len(candidates),expected_entry_bars=len(expected),
-                                 missing_entry_bars=len(expected)-len(candidates),sources=meta))
+                                 missing_entry_bars=len(expected)-len(candidates),sources=meta,skipped_by_reason=symbol_skips))
             occupied=None
             for i in candidates:
                 check();at=bars._closed_at.iloc[i]
                 if occupied is not None and at<=occupied:continue
                 evaluated+=1
                 if evaluated>c.max_evaluations:raise TimeoutError('Evaluation limit reached; reduce symbols/date range or raise limit')
-                ctx=context_at(symbol,frames,grids,snapshots,at,c.entry_tf,sb,minimum_bars)
-                if ctx is None:skips+=1;continue
+                issues=[]
+                ctx=context_at(symbol,frames,grids,snapshots,at,c.entry_tf,sb,minimum_bars,issues)
+                if ctx is None:
+                    skips+=1
+                    for issue in issues:
+                        key=issue['timeframe']+': '+issue['reason']
+                        skip_reasons[key]=skip_reasons.get(key,0)+1;symbol_skips[key]=symbol_skips.get(key,0)+1
+                        if len(skip_samples)<50:skip_samples.append(dict(symbol=symbol,**issue))
+                    continue
                 with scope():match=bool(sb._eval(root,ctx,shift=0,tf_default=c.entry_tf))
                 if match:
-                    trade=score_trade(symbol,int(i),bars,grids[c.entry_tf],c,calendar)
+                    trade=score_trade(symbol,int(i),bars,grids[c.entry_tf],c,calendar_for(calendar,c.session) if c.entry_tf in WIDTHS else calendar)
+                    trade['session']=c.session;trade['entry_candle_start']=bars._opened_at.iloc[i].tz_convert(ET).isoformat()
+                    source=snapshots[c.entry_tf]['series']
+                    trade['ema13']=float(ctx['ema13']) if dict.__contains__(source,'ema13') else None
+                    trade['ema50']=float(ctx['ema50']) if dict.__contains__(source,'ema50') else None
                     trades.append(trade)
                     if len(trades)>20000:raise TimeoutError('Trade limit reached (20,000); narrow the test')
                     if not c.overlap:
@@ -375,12 +468,12 @@ def run(payload,progress=lambda **kw:None,cancel=lambda:False,loader=load_histor
     progress(symbols_done=len(symbols),evaluated=evaluated,signals=len(trades))
     trades.sort(key=lambda t:(t['entry_time'],t['symbol']))
     return dict(ok=True,mode='directional_candle_close',config=dict(start_date=str(c.start),end_date=str(c.end),
-                entry_timeframe=c.entry_tf,direction=c.direction,holding_days=c.holding_days,day_mode=c.day_mode,
-                path_mode=c.path_mode,touches_allowed=c.touches_allowed,allow_overlap=c.overlap,query_text=query,symbols=symbols),
+                entry_timeframe=c.entry_tf,session=c.session,direction=c.direction,holding_days=c.holding_days,day_mode=c.day_mode,
+                path_mode=c.path_mode,touches_allowed=c.touches_allowed,allow_overlap=c.overlap,fetch_missing=c.fetch_missing,warmup_bars=minimum_bars,query_text=query,symbols=symbols),
                 summary=summary(trades),trades=trades,coverage=coverage,errors=errors,evaluated=evaluated,
                 complete_universe=not errors and skips==0 and all(not row.get('missing_entry_bars',0) for row in coverage),
-                skipped_contexts=skips,elapsed_seconds=round(monotonic()-start_clock,2),
-                notes=['US-equity regular sessions; all timestamps Eastern. Entry dates are inclusive.',
+                skipped_contexts=skips,skipped_by_reason=skip_reasons,skipped_samples=skip_samples,elapsed_seconds=round(monotonic()-start_clock,2),
+                notes=['US-equity '+c.session+' intraday sessions; timestamps Eastern. Daily/higher candles use official regular sessions.',
                        'Entry at the completed signal candle close; its earlier high/low is excluded.',
                        'Maturity preserves Eastern clock time; early-close target days clamp to session close. Exit is the first expected candle close at/after maturity.',
                        'Missing future bars are incomplete, not winners. Ending and path percentages use their own known-result denominators.',

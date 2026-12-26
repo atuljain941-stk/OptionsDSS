@@ -2502,7 +2502,7 @@ _bulk_intraday_status: Dict[str, Any] = {
     "running": False, "processed": 0, "total": 0, "succeeded": 0, "failed": 0,
     "current_symbol": None, "started_at": None, "finished_at": None,
 }
-_bulk_intraday_lock = None
+_bulk_intraday_lock = threading.Lock()
 
 
 def _is_intraday_data_fresh(symbol: str, max_age_hours: int = 24, days: int = None) -> bool:
@@ -2533,48 +2533,38 @@ def _is_intraday_data_fresh(symbol: str, max_age_hours: int = 24, days: int = No
 
 
 def bulk_backfill_intraday_symbols(symbols: List[str], days: int = INTRADAY_RETENTION_DAYS,
-                                    delay_seconds: float = 1.5) -> None:
-    """Same pattern as bulk_backfill_symbols (daily), for hourly data.
-    Slightly longer delay between symbols than the daily version, since
-    each intraday fetch is a heavier request. Same skip-if-fresh behavior
-    too -- symbols with recent enough data are skipped entirely, no fetch
-    and no delay, so re-running this on an already-current watchlist is
-    fast rather than slow."""
-    global _bulk_intraday_status
-    import threading
-    import time as _time
-    global _bulk_intraday_lock
-    if _bulk_intraday_lock is None:
-        _bulk_intraday_lock = threading.Lock()
-
+                                    delay_seconds: float = 1.5, session: str = 'regular', reserved: bool = False) -> None:
+    """Explicit session-isolated fetch plus prepared 1h/2h/4h indicators."""
+    global _bulk_intraday_status, _bulk_intraday_lock
+    from ..services.historical_sessions import session_name, fetch_intraday
+    session=session_name(session)
+    if _bulk_intraday_lock is None: _bulk_intraday_lock=threading.Lock()
     with _bulk_intraday_lock:
-        if _bulk_intraday_status["running"]:
-            return
-        _bulk_intraday_status = {
-            "running": True, "processed": 0, "total": len(symbols),
-            "succeeded": 0, "failed": 0, "skipped_fresh": 0, "current_symbol": None,
-            "started_at": datetime.now().isoformat(timespec="seconds"), "finished_at": None,
-        }
-
-    for sym in symbols:
+        if _bulk_intraday_status['running'] and not reserved:return
+        _bulk_intraday_status=dict(running=True,processed=0,total=len(symbols),succeeded=0,failed=0,
+            current_symbol=None,session=session,started_at=datetime.now().isoformat(timespec='seconds'),
+            finished_at=None,results=[],sample_errors=[])
+    try:
+        for sym in symbols:
+            with _bulk_intraday_lock: _bulk_intraday_status['current_symbol']=sym
+            try:
+                result=fetch_intraday(sym,days,session,DB_PATH)
+                with _bulk_intraday_lock:
+                    _bulk_intraday_status['succeeded']+=1
+                    _bulk_intraday_status['results'].append(dict(symbol=sym,**result))
+            except Exception as exc:
+                with _bulk_intraday_lock:
+                    _bulk_intraday_status['failed']+=1
+                    if len(_bulk_intraday_status['sample_errors'])<20:
+                        _bulk_intraday_status['sample_errors'].append(dict(symbol=sym,error=str(exc)[:250]))
+            finally:
+                with _bulk_intraday_lock:_bulk_intraday_status['processed']+=1
+            time.sleep(max(0.,delay_seconds))
+    finally:
         with _bulk_intraday_lock:
-            _bulk_intraday_status["current_symbol"] = sym
-        if _is_intraday_data_fresh(sym, days=days):
-            with _bulk_intraday_lock:
-                _bulk_intraday_status["processed"] += 1
-                _bulk_intraday_status["succeeded"] += 1
-                _bulk_intraday_status["skipped_fresh"] += 1
-            continue
-        ok = _backfill_intraday_history_to_cache(sym, days=days)
-        with _bulk_intraday_lock:
-            _bulk_intraday_status["processed"] += 1
-            _bulk_intraday_status["succeeded" if ok else "failed"] += 1
-        _time.sleep(max(0.0, delay_seconds))
-
-    with _bulk_intraday_lock:
-        _bulk_intraday_status["running"] = False
-        _bulk_intraday_status["current_symbol"] = None
-        _bulk_intraday_status["finished_at"] = datetime.now().isoformat(timespec="seconds")
+            _bulk_intraday_status['running']=False
+            _bulk_intraday_status['current_symbol']=None
+            _bulk_intraday_status['finished_at']=datetime.now().isoformat(timespec='seconds')
 
 
 @scanner_builder_bp.route("/api/bulk-backfill-intraday", methods=["POST"])
@@ -2586,7 +2576,12 @@ def api_bulk_backfill_intraday():
     """
     import threading
     payload = request.get_json(force=True) or {}
-    days = int(payload.get("days") or INTRADAY_RETENTION_DAYS)
+    from ..services.historical_sessions import session_name
+    try:
+        session=session_name(payload.get('session','regular'))
+        days=int(payload.get('days') or INTRADAY_RETENTION_DAYS)
+        if not 1<=days<=729:raise ValueError('Days must be 1–729')
+    except (TypeError,ValueError) as exc:return jsonify({'error':str(exc)}),400
     symbols = payload.get("symbols")
     if not symbols:
         watchlist_id = payload.get("watchlist_id")
@@ -2594,23 +2589,35 @@ def api_bulk_backfill_intraday():
     symbols = list(dict.fromkeys(str(s).upper().strip() for s in (symbols or []) if s))
     if not symbols:
         return jsonify({"error": "No symbols found -- pass watchlist_id or symbols"}), 400
-    if _bulk_intraday_status["running"]:
-        return jsonify({"error": "A bulk intraday backfill is already running", "status": _bulk_intraday_status}), 409
+    global _bulk_intraday_lock
+    if _bulk_intraday_lock is None:_bulk_intraday_lock=threading.Lock()
+    with _bulk_intraday_lock:
+        if _bulk_intraday_status['running']:
+            return jsonify({'error':'A bulk intraday backfill is already running','status':_bulk_intraday_status}),409
+        _bulk_intraday_status.update(running=True,processed=0,total=len(symbols),session=session)
 
     action_key = f"wl_backfill_intraday_{payload.get('watchlist_id')}" if payload.get("watchlist_id") else "bulk_backfill_intraday"
 
     def _run_with_log():
         from ..services.job_registry import log_run_start, log_run_finish
-        run_id = log_run_start(action_key)
+        run_id=None
         try:
-            bulk_backfill_intraday_symbols(symbols, days)
-            log_run_finish(run_id, True, f"{len(symbols)} symbols, {days} days")
-        except Exception as e:
-            log_run_finish(run_id, False, str(e))
-
-    t = threading.Thread(target=_run_with_log, daemon=True)
-    t.start()
-    return jsonify({"ok": True, "started": True, "symbol_count": len(symbols), "days": days})
+            try:run_id=log_run_start(action_key)
+            except Exception:pass
+            bulk_backfill_intraday_symbols(symbols,days,session=session,reserved=True)
+            if run_id is not None:
+                log_run_finish(run_id,not _bulk_intraday_status['failed'],
+                    f"{session}: {_bulk_intraday_status['succeeded']}/{len(symbols)} symbols; 1h/2h/4h indicators prepared; {_bulk_intraday_status['failed']} failed")
+        except Exception as exc:
+            _bulk_intraday_status.update(running=False,error=str(exc))
+            if run_id is not None:
+                try:log_run_finish(run_id,False,str(exc))
+                except Exception:pass
+    try:threading.Thread(target=_run_with_log,daemon=True).start()
+    except Exception:
+        _bulk_intraday_status['running']=False
+        raise
+    return jsonify(dict(ok=True,started=True,symbol_count=len(symbols),days=days,session=session))
 
 
 @scanner_builder_bp.route("/api/bulk-backfill-intraday/status")
@@ -7403,15 +7410,15 @@ def _collect_function_periods(node: Node, fnames: set[str]) -> set[int]:
     return out
 
 
-def _required_timeframes(node: Node) -> List[str]:
-    tfs = {"1d"}
+def _required_timeframes(node: Node, default_tf: str = "1d") -> List[str]:
+    tfs = {_normalize_tf(default_tf)}
 
     def walk(n: Node):
         if isinstance(n, IdentifierNode):
             if n.tf:
                 tfs.add(_normalize_tf(n.tf))
             elif _is_price_identifier(n.name):
-                tfs.add("1d")
+                tfs.add(_normalize_tf(default_tf))
         elif isinstance(n, StringNode):
             maybe = _normalize_tf(n.value)
             if maybe in TIMEFRAMES:
