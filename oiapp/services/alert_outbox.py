@@ -174,6 +174,19 @@ def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
                     ok, err = _dispatch(row)
             except Exception as exc:
                 ok, err = False, "Earnings delivery requires reconciliation: " + str(exc)
+        elif row["source"] == "ema_context":
+            con=_conn()
+            try:
+                claimed=con.execute("UPDATE alert_outbox SET status='sending' WHERE id=? AND status='pending'",(row['id'],)).rowcount
+                con.commit()
+            finally:con.close()
+            if not claimed:continue
+            try:
+                from .ema_context import delivery_allowed
+                if delivery_allowed(json.loads(row['payload_json'])):ok,err=_dispatch(row)
+                else:ok,err=False,'EMA Context disabled, changed, superseded or expired before delivery'
+            except Exception as exc:
+                ok,err=False,'EMA Context delivery requires reconciliation: '+type(exc).__name__
         elif row["source"] == "mrt_live":
             con = _conn()
             try:

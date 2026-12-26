@@ -252,9 +252,10 @@ def _scheduler_loop(app) -> None:
         now=_dt.datetime.now(ET)
         slot=now.strftime("%H:%M")
         if slot=="09:25":
-            _run_premarket_context_plan(app)
+            return  # the morning commentary now accompanies the 09:30 checkpoint
         elif slot=="09:30":
             start_forward_positioning()
+            _run_premarket_context_plan(app)
         elif slot=="16:15":
             from .intelligence_lab import run
             result=run()
@@ -294,8 +295,8 @@ def _scheduler_loop(app) -> None:
          'Saves retained 8:45 AM GEX-plan snapshots for SPY, QQQ, and IWM.',
          lambda: _run_gex_premarket_snapshots(app), {"times": ["08:45"], "weekdays": [0, 1, 2, 3, 4]}, (0, 1, 2, 3, 4)),
         ('premarket_context_plan', 'Pre-market context plan',
-         'Writes the SPY/QQQ/IWM pre-market context plan and daily CSV log at 09:25 America/New_York on trading weekdays.',
-         lambda: _run_premarket_context_plan(app), {"times": ["09:25"], "weekdays": [0, 1, 2, 3, 4], "timezone": "America/New_York"}, (0, 1, 2, 3, 4)),
+         'Writes the SPY/QQQ/IWM pre-market context plan and daily CSV log and stored sector context at 09:30 America/New_York on trading weekdays.',
+         lambda: _run_premarket_context_plan(app), {"times": ["09:30"], "weekdays": [0, 1, 2, 3, 4], "timezone": "America/New_York"}, (0, 1, 2, 3, 4)),
         ('weekly_plan_grading', 'Weekly plan grading (backtest)',
          'Grades prior Monday weekly-plan snapshots whose Friday expiry has passed against the realized close -- '
          'builds the real (non-approximated) track record. Fridays after close.',
