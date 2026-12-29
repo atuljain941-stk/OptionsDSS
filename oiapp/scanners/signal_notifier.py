@@ -1339,10 +1339,10 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
             watchlist_id = source.get("watchlist_id") or ""
             benchmark = source.get("benchmark") or "SPY"
             def_id = source.get("definition_id")
-            from .scanner_builder import _scanner_default_timeframe
-            default_timeframe = _scanner_default_timeframe(definition_id=def_id)
+            default_timeframe = "1d"
             if def_id:
-                from .scanner_builder import _conn as _sb_conn
+                from .scanner_builder import _conn as _sb_conn, _scanner_default_timeframe
+                default_timeframe = _scanner_default_timeframe(definition_id=def_id)
                 sc = _sb_conn()
                 try:
                     row = sc.execute(

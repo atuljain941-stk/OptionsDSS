@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import types
+import typing
 import unittest
 from unittest.mock import Mock, patch
 import numpy as np
@@ -144,6 +145,26 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(ns['api_definitions_update'](sid)['definition']['default_timeframe'],'2h')
         ns['request'].get_json.return_value=dict(default_timeframe='bad')
         self.assertEqual(ns['api_definitions_update'](sid)[1],400)
+
+    def test_saved_notifier_uses_stored_timeframe_and_custom_query_needs_no_builder_import(self):
+        tree=ast.parse((ROOT/'oiapp/scanners/signal_notifier.py').read_text())
+        node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='run_source')
+        node.decorator_list=[]
+        execute=Mock(return_value=dict(ok=True,sent=0))
+        ns=dict(vars(typing),__package__=PKG+'.scanners',_run_scanner_query=execute,
+            _normalize_direction_tags=lambda v:[],scan_prices=types.SimpleNamespace(partial_warning=lambda x:None,summary=lambda:{}))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'signal_notifier.py','exec'),ns)
+        with patch.dict(sys.modules,{PKG+'.scanners.scanner_builder':None}):
+            response=ns['run_source'](dict(id=1,kind='scanner_query',query_text='close>0'),dry_run=True)
+        self.assertTrue(response['ok']);self.assertEqual(execute.call_args.kwargs['default_timeframe'],'1d')
+        self.ns['request'].get_json.return_value=dict(name='4H alerts',query_text='CrossBelow(ema13,ema50)',default_timeframe='4h')
+        saved=self.ns['api_definitions_create']()['definition']
+        builder=types.ModuleType(PKG+'.scanners.scanner_builder')
+        builder._scanner_default_timeframe=self.ns['_scanner_default_timeframe'];builder._conn=self.ns['_conn']
+        with patch.dict(sys.modules,{builder.__name__:builder}):
+            response=ns['run_source'](dict(id=2,kind='scanner_query',definition_id=saved['id']),dry_run=True)
+        self.assertTrue(response['ok']);self.assertEqual(execute.call_args.kwargs['default_timeframe'],'4h')
+        self.assertEqual(execute.call_args.kwargs['query_text'],saved['query_text'])
 
     def test_migration_preserves_existing_rows(self):
         ns=self.ns
