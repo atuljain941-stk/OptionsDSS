@@ -14,7 +14,8 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urlparse(self.path).path
   if path=='/scanner-builder':return self.send((ROOT/'templates/scanner_builder.html').read_text(),'text/html')
-  if path.startswith('/static/'):return self.send('','application/javascript')
+  if path in ('/static/style.css','/static/theme_uplift.css','/static/panel_tools.js'):
+   target=ROOT/'oiapp'/path.lstrip('/');return self.send(target.read_text(),'text/css' if path.endswith('.css') else 'application/javascript')
   if path.endswith('/api/settings/timeout'):return self.send(dict(timeout_sec=120))
   if path.endswith('/api/watchlists'):return self.send(dict(watchlists=[dict(id=1,name='Options Watchlist',symbol_count=223,is_default=1)]))
   if path.endswith('/api/definitions'):return self.send(dict(definitions=DEFINITIONS))
@@ -39,6 +40,8 @@ def run(out):
    page.on('pageerror',lambda e:errors.append(str(e)))
    page.goto(f'http://127.0.0.1:{server.server_port}/scanner-builder')
    page.wait_for_function("document.querySelector('#watchlistSel').value==='1' && document.querySelector('#logic-chips').children.length>0")
+   page.wait_for_function("document.querySelector('[data-pt-title*=\"Tools\"]').classList.contains('pt-on')")
+   page.locator('[data-pt-title*="Tools"].pt-collapsed .pt-c').click()
    assert not POSTS,'Opening Scanner Builder must not start a scan'
    assert page.input_value('#timeframeSel')=='1d'
    page.fill('#queryText',QUERY);page.select_option('#timeframeSel','1h');page.click('#runBtn')
@@ -60,9 +63,12 @@ def run(out):
    assert POSTS[-1][1]['default_timeframe']=='2h' and POSTS[-1][1]['query_text']==QUERY
    page.reload();page.wait_for_function("document.querySelector('#logic-chips').children.length>0")
    assert page.input_value('#timeframeSel')=='2h' and page.input_value('#queryText')==QUERY
+   page.locator('[data-pt-title*="Tools"] .pt-c').click()
+   assert page.evaluate("getComputedStyle(document.body).backgroundColor !== 'rgba(0, 0, 0, 0)'")
    for width,height in [(1440,1050),(390,844)]:
     page.set_viewport_size(dict(width=width,height=height));page.screenshot(path=str(out/f'scanner-timeframe-{width}.png'),full_page=True)
     assert page.locator('#timeframeSel').is_visible()
+    assert page.locator('#timeframeSel').bounding_box()['x']+page.locator('#timeframeSel').bounding_box()['width']<=width, 'Timeframe selector outside viewport'
    assert not errors,errors
    (out/'scanner-timeframe-report.json').write_text(json.dumps(dict(passed=True,requests=len(POSTS),errors=errors),indent=2));browser.close()
  finally:server.shutdown()
