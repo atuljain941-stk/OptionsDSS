@@ -895,7 +895,7 @@ def _query_signal_opp(symbol, row, minimum_score):
 def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmark: str,
                         dry_run: bool, source_id: Optional[int], source_kind: str, source_label: str,
                         min_conviction_score: int = 0, direction_tags: Optional[List[str]] = None,
-                        combine_alerts: bool = False, score_expr: str = "Score()") -> Dict[str, Any]:
+                        combine_alerts: bool = False, score_expr: str = "Score()", default_timeframe: str = "1d") -> Dict[str, Any]:
     from .scanner_builder import (
         _parse_query, _expand_scan_nodes, _watchlist_symbols as _sb_watchlist_symbols,
         _scan_symbol, _eval, _explain, _required_timeframes,
@@ -922,7 +922,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
     if not symbols:
         return {"ok": False, "error": "No symbols found for the selected watchlist"}
 
-    req_tfs = _required_timeframes(root)
+    req_tfs = _required_timeframes(root, default_tf=default_timeframe)
     benchmark = (benchmark or "SPY").upper()
     fresh = set(scan_prices.prepare([benchmark,"SPY",*symbols]))
     symbols = [s for s in symbols if s.upper() in fresh]
@@ -943,13 +943,13 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
             evaluation_errors.append(dict(symbol=sym,error=str(err or 'No completed price/indicator context returned')))
             continue
         try:
-            ok = bool(_eval(root, ctx, shift=0, tf_default="1d"))
+            ok = bool(_eval(root, ctx, shift=0, tf_default=default_timeframe))
         except Exception as exc:
             evaluation_errors.append(dict(symbol=sym,error=f'{type(exc).__name__}: {exc}'))
             ok = False
         if ok:
             try:
-                reasons = _explain(root, ctx, shift=0, tf_default="1d")
+                reasons = _explain(root, ctx, shift=0, tf_default=default_timeframe)
             except Exception:
                 reasons = []
             passed.append({
@@ -1339,6 +1339,8 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
             watchlist_id = source.get("watchlist_id") or ""
             benchmark = source.get("benchmark") or "SPY"
             def_id = source.get("definition_id")
+            from .scanner_builder import _scanner_default_timeframe
+            default_timeframe = _scanner_default_timeframe(definition_id=def_id)
             if def_id:
                 from .scanner_builder import _conn as _sb_conn
                 sc = _sb_conn()
@@ -1355,6 +1357,7 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
                     sc.close()
             result = _run_scanner_query(
                 query_text=query_text, watchlist_id=watchlist_id, benchmark=benchmark,
+                default_timeframe=default_timeframe,
                 dry_run=dry_run, source_id=sid, source_kind=kind, source_label=label,
                 min_conviction_score=int(source.get("min_conviction_score") or 0),
                 direction_tags=_normalize_direction_tags(source.get("direction_tags")),

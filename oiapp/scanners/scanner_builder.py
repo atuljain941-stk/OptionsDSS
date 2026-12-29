@@ -320,7 +320,7 @@ FUNCTION_CATALOG = [
 FUNCTION_CATALOG.extend([
     {'name':'CISDThenMSS',
      'signature':'CISDThenMSS([side=bull, timeframe=1h, lookback=20, maxWait=5, signalAge=0, pivotBars=2, requireMSS=true])',
-     'description':'Completed CISD followed strictly by a later MSS close through a frozen confirmed swing. requireMSS=false confirms CISD only. All scanner timeframes; no Weekly/Daily or RR filter.',
+     'description':'Use timeframe=\"selected\" to follow the Scanner Builder dropdown. Positional settings only. Completed CISD followed strictly by a later MSS close through a frozen confirmed swing. requireMSS=false confirms CISD only. All scanner timeframes; no Weekly/Daily or RR filter.',
      'return_type':'boolean', 'format':'raw', 'unit':'true/false'},
     {'name':'CISDThenMSSInfo',
      'signature':'CISDThenMSSInfo(field[, side=bull, timeframe=1h, lookback=20, maxWait=5, signalAge=0, pivotBars=2, requireMSS=true])',
@@ -710,6 +710,7 @@ def _ensure_tables():
                 "ALTER TABLE scanner_definitions ADD COLUMN last_error TEXT",
                 "ALTER TABLE scanner_definitions ADD COLUMN result_columns_json TEXT",
                 "ALTER TABLE scanner_definitions ADD COLUMN result_template_id INTEGER",
+                "ALTER TABLE scanner_definitions ADD COLUMN default_timeframe TEXT NOT NULL DEFAULT '1d'",
             ]
             for _sql in migration_sql:
                 try:
@@ -839,6 +840,22 @@ def _normalize_tf(tf: Optional[str]) -> str:
         "3mth": "3m",
     }
     return aliases.get(t, t)
+
+
+def _scanner_default_timeframe(value=None, definition_id=None):
+    """Resolve a request override, then the saved scanner, then legacy daily."""
+    if value in (None, "") and definition_id not in (None, ""):
+        _ensure_tables()
+        con = _conn()
+        try:
+            row = con.execute("SELECT default_timeframe FROM scanner_definitions WHERE id=?", (int(definition_id),)).fetchone()
+            value = row[0] if row else None
+        finally:
+            con.close()
+    tf = _normalize_tf(value or "1d")
+    if tf not in TIMEFRAMES:
+        raise ValueError("Unsupported scanner timeframe")
+    return tf
 
 
 def _normalize_indicator(raw: str) -> str:
@@ -3913,14 +3930,14 @@ def _parse_column_nodes(columns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return parsed
 
 
-def _result_column_required_tfs(parsed_columns: List[Dict[str, Any]]) -> List[str]:
+def _result_column_required_tfs(parsed_columns: List[Dict[str, Any]], default_tf: str = "1d") -> List[str]:
     tfs = set()
     for col in parsed_columns or []:
         node = col.get("node")
         if node is None:
             continue
         try:
-            for tf in _required_timeframes(node):
+            for tf in _required_timeframes(node, default_tf=default_tf):
                 tfs.add(tf)
         except Exception:
             pass
@@ -3937,7 +3954,7 @@ def _collect_rsrank_periods_for_nodes(nodes: List[Node]) -> set[int]:
     return periods
 
 
-def _eval_result_columns(ctx: Dict[str, Any], parsed_columns: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _eval_result_columns(ctx: Dict[str, Any], parsed_columns: List[Dict[str, Any]], default_tf: str = "1d") -> Dict[str, Any]:
     values: Dict[str, Any] = {}
     errors: Dict[str, str] = {}
     for col in parsed_columns or []:
@@ -3956,7 +3973,7 @@ def _eval_result_columns(ctx: Dict[str, Any], parsed_columns: List[Dict[str, Any
                 errors[label] = str(col.get("error"))
             continue
         try:
-            values[label] = _eval(node, ctx, shift=0, tf_default="1d")
+            values[label] = _eval(node, ctx, shift=0, tf_default=default_tf)
         except Exception as e:
             values[label] = None
             errors[label] = str(e)
@@ -7433,7 +7450,8 @@ def _required_timeframes(node: Node, default_tf: str = "1d") -> List[str]:
             fname = n.name.lower().strip()
             if fname in {'cisdthenmss', 'cisdthenmssinfo'}:
                 tf_pos = 1 if fname == 'cisdthenmss' else 2
-                tfs.add(_normalize_tf(n.args[tf_pos].value) if len(n.args)>tf_pos and isinstance(n.args[tf_pos],StringNode) else '1h')
+                raw_tf = n.args[tf_pos].value if len(n.args)>tf_pos and isinstance(n.args[tf_pos],StringNode) else '1h'
+                tfs.add(_normalize_tf(default_tf if str(raw_tf).lower() == 'selected' else raw_tf))
             if fname == 'priceactionentry':
                 from ..services.price_action_entry import settings as pa_settings
                 if any(not isinstance(a,(StringNode,NumberNode)) for a in n.args[1:]):
@@ -8846,7 +8864,7 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
             if len(values)>7: raise ValueError('CISDThenMSS accepts at most seven settings')
             defaults = ['bull', '1h', 20, 5, 0, 2, True]
             defaults[:len(values)] = values
-            defaults[1] = _normalize_tf(defaults[1])
+            defaults[1] = _normalize_tf(tf_default if str(defaults[1]).lower() == "selected" else defaults[1])
             return sequence_value(ctx, field, *defaults, shift=shift)
         if fname == 'priceactionentry':
             from ..services.price_action_entry import query_value
@@ -11362,15 +11380,15 @@ def _adaptive_group(node):
     return None, ()
 
 
-def _adaptive_cost(node, loaded):
-    missing = set(_required_timeframes(node)) - set(loaded)
+def _adaptive_cost(node, loaded, default_tf="1d"):
+    missing = set(_required_timeframes(node, default_tf=default_tf)) - set(loaded)
     cost = .2 + (1, 2, 4, 15, 60)[min(4, _estimate_node_cost(node))]
     # Incremental data preparation is usually more expensive than arithmetic.
     cost += sum(40 if tf in ("1h", "2h", "4h") else 6 for tf in missing)
     return cost
 
 
-def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan):
+def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan, default_tf="1d"):
     """Price-only fast path: evaluate clauses before preparing unused timeframes."""
     try:
         from ..services import query_indicators
@@ -11382,7 +11400,7 @@ def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan):
                     with query_indicators.scope():
                         snap, _ = _scan_timeframe_snapshot(symbol, benchmark, tf, cache_only_intraday=True)
                     c["timeframes"][tf] = snap
-        hit = plan.evaluate(root, ctx, lambda n,c: _eval(n,c,shift=0,tf_default="1d"), ensure)
+        hit = plan.evaluate(root, ctx, lambda n,c: _eval(n,c,shift=0,tf_default=default_tf), ensure)
         if hit:
             # Keep full history validation for matches and their original
             # reason text / result columns. No missing branch can pass silently.
@@ -11581,7 +11599,7 @@ def api_catalog():
     try:
         rows = con.execute(
             """
-            SELECT id, name, description, query_text, watchlist_id, benchmark, updated_at, last_run_count, result_columns_json, result_template_id
+            SELECT id, name, description, query_text, watchlist_id, benchmark, default_timeframe, updated_at, last_run_count, result_columns_json, result_template_id
             FROM scanner_definitions
             ORDER BY lower(name)
             """
@@ -11706,7 +11724,7 @@ def api_definitions_list():
     try:
         rows = con.execute(
             """
-            SELECT id, name, description, query_text, builder_json, watchlist_id, benchmark,
+            SELECT id, name, description, query_text, builder_json, watchlist_id, benchmark, default_timeframe,
                    created_at, updated_at, last_run_at, last_run_count, last_error, result_columns_json, result_template_id
             FROM scanner_definitions
             ORDER BY updated_at DESC, created_at DESC
@@ -11727,6 +11745,10 @@ def api_definitions_create():
         return jsonify({"error": "name is required"}), 400
     if not query_text:
         return jsonify({"error": "query_text is required"}), 400
+    try:
+        default_tf = _scanner_default_timeframe(d.get("default_timeframe"))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
     builder_json = d.get("builder_json")
     if builder_json is None:
         builder_json = []
@@ -11747,10 +11769,10 @@ def api_definitions_create():
         con.execute(
             """
             INSERT INTO scanner_definitions
-              (name, description, query_text, builder_json, watchlist_id, benchmark, result_columns_json, result_template_id, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+              (name, description, query_text, builder_json, watchlist_id, benchmark, default_timeframe, result_columns_json, result_template_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
             """,
-            (name, desc, query_text, builder_json, watchlist_id, benchmark, result_columns_json, result_template_id),
+            (name, desc, query_text, builder_json, watchlist_id, benchmark, default_tf, result_columns_json, result_template_id),
         )
         con.commit()
         _scanner_query_text.cache_clear()
@@ -11766,9 +11788,14 @@ def api_definitions_create():
 def api_definitions_update(def_id: int):
     _ensure_tables()
     d = request.get_json(force=True) or {}
+    if "default_timeframe" in d:
+        try:
+            d["default_timeframe"] = _scanner_default_timeframe(d["default_timeframe"])
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
     fields = []
     vals = []
-    for key in ("name", "description", "query_text", "builder_json", "watchlist_id", "benchmark", "result_columns_json", "result_template_id"):
+    for key in ("name", "description", "query_text", "builder_json", "watchlist_id", "benchmark", "default_timeframe", "result_columns_json", "result_template_id"):
         if key in d:
             if key in {"builder_json", "result_columns_json"} and not isinstance(d[key], str):
                 vals.append(json.dumps(d[key]))
@@ -11829,6 +11856,11 @@ def _api_run_impl():
 
     _ensure_tables()
     payload = request.get_json(force=True) or {}
+    try:
+        default_tf = _scanner_default_timeframe(payload.get("default_timeframe"), payload.get("definition_id"))
+    except (ValueError, TypeError) as exc:
+        profiling.request_scope_end()
+        return jsonify(error=str(exc)), 400
     # The Scanner Builder UI's saved API timeout is also the intentional
     # end-to-end scan budget.  Previously it only affected the browser
     # request while this worker loop retained its unrelated 120s cap.
@@ -11920,7 +11952,7 @@ def _api_run_impl():
         return jsonify({"error": "No symbols found for the selected watchlist"}), 400
 
     symbols = list(dict.fromkeys(symbols))
-    req_tfs = sorted(set(_required_timeframes(root)) | set(_result_column_required_tfs(parsed_columns)), key=lambda tf: TIMEFRAMES.index(tf) if tf in TIMEFRAMES else 99)
+    req_tfs = sorted(set(_required_timeframes(root, default_tf=default_tf)) | set(_result_column_required_tfs(parsed_columns, default_tf=default_tf)), key=lambda tf: TIMEFRAMES.index(tf) if tf in TIMEFRAMES else 99)
 
     from ..services.query_optimizer import AdaptivePlan, load_stats, save_stats, VERSION as optimizer_version
     import hashlib
@@ -11931,8 +11963,8 @@ def _api_run_impl():
     # _symbol_ctx before evaluation. Avoid a second standalone builder pass.
     refresh_requested = payload.get("refresh_prices_and_indicators") is True
     _staged = bool(not refresh_requested and _adaptive_enabled and not pattern_tf and not _rank_periods and _price_only_filter(root))
-    _scope = hashlib.sha256(json.dumps([optimizer_version, query_text, benchmark, sorted(symbols), req_tfs, pattern_tf, bar_offset, _scanner_history_source_mode(), _staged], default=str).encode()).hexdigest()
-    _plan = AdaptivePlan(_adaptive_group, _node_to_text, _required_timeframes, _adaptive_cost, load_stats(DB_PATH, _scope)) if _adaptive_enabled else None
+    _scope = hashlib.sha256(json.dumps([optimizer_version, query_text, default_tf, benchmark, sorted(symbols), req_tfs, pattern_tf, bar_offset, _scanner_history_source_mode(), _staged], default=str).encode()).hexdigest()
+    _plan = AdaptivePlan(_adaptive_group, _node_to_text, lambda n: _required_timeframes(n, default_tf=default_tf), lambda n, loaded: _adaptive_cost(n, loaded, default_tf), load_stats(DB_PATH, _scope)) if _adaptive_enabled else None
 
     # Staged pre-filter: run any snapshot-free conditions (Sector(),
     # EarningsDays(), fundamentals, options-wall primitives) across the
@@ -12014,7 +12046,7 @@ def _api_run_impl():
             return evaluate_one(sym)
         def evaluate_one(sym):
             if _staged:
-                return _with_scan_backfills(_scan_backfills, _scan_symbol_adaptive, sym, root, benchmark, req_tfs, _plan)
+                return _with_scan_backfills(_scan_backfills, _scan_symbol_adaptive, sym, root, benchmark, req_tfs, _plan, default_tf)
             return _with_scan_backfills(_scan_backfills, _scan_symbol, sym, root, benchmark, req_tfs, pattern_tf, bar_offset, defer_flow)
         for fut,sym in rolling_as_completed(ex,scan_one,symbols,scan_deadline,on_timeout=timed_out_symbols.extend,window=6):
             try:
@@ -12083,14 +12115,14 @@ def _api_run_impl():
             if _staged:
                 ok = r.pop("_optimizer_hit", False)
             elif _plan is not None:
-                ok = _plan.evaluate(root, r, lambda n,c: _eval(n,c,shift=0,tf_default="1d"), lambda c,t: None)
+                ok = _plan.evaluate(root, r, lambda n,c: _eval(n,c,shift=0,tf_default=default_tf), lambda c,t: None)
             else:
-                ok = bool(_eval(_optimized_root, r, shift=0, tf_default="1d"))
+                ok = bool(_eval(_optimized_root, r, shift=0, tf_default=default_tf))
         except Exception as e:
             ok = False
             r.setdefault("scan_error", str(e))
         if ok:
-            r["reason"] = _explain(root, r, shift=0, tf_default="1d")
+            r["reason"] = _explain(root, r, shift=0, tf_default=default_tf)
             passed.append(r)
 
     passed.sort(key=lambda x: (x.get("leadership") or 0, x.get("relative_strength") or 0), reverse=True)
@@ -12100,7 +12132,7 @@ def _api_run_impl():
     for r in passed:
         if defer_flow:
             _enrich_scan_flow(r)
-        r["_result_columns"] = _eval_result_columns(r, parsed_columns)
+        r["_result_columns"] = _eval_result_columns(r, parsed_columns, default_tf=default_tf)
 
     summary = _build_scan_summary(passed)
     # Diagnostics must not force deferred timeframe work on rejected symbols.
@@ -12186,6 +12218,7 @@ def _api_run_impl():
     return jsonify({
         "ok": True,
         "query_text": query_text,
+        "default_timeframe": default_tf,
         "benchmark": benchmark,
         "watchlist_id": watchlist_id,
         "clauses": _flatten_atoms(root),
