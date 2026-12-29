@@ -232,3 +232,32 @@ def sequence_value(ctx, field='match', side='bull', tf='1h', lookback=20,
             cache[key] = scan_sequence(frame, sign, lookback, max_wait, signal_age, pivot_bars, require_mss)
     return cache[key].get(field)
 
+
+
+def three_candle_reversal(ctx, side='bull', tf='1d', lookback=1, shift=0):
+    """Mirror the three-candle query, searching N completed rejection bars.
+
+    Pure OHLC: no provider calls, indicators, persistence or alert delivery.
+    The completion helper sees a small view so its frame cache does not add
+    historical OHLC payloads to a matched Scanner Builder API result.
+    """
+    sign=side_sign(side)
+    lookback=integer(lookback,'lookback',1,500)
+    shift=integer(shift,'shift',0,10000)
+    if tf not in TIMEFRAMES:raise ValueError('Unsupported timeframe: '+str(tf))
+    view={k:ctx[k] for k in ('timeframes','_historical_candles','_price_action_asof') if k in ctx}
+    frame,status=completed_frame(view,tf,shift)
+    if frame is None or len(frame)<3:return False
+    rows=frame.tail(lookback+2)[['Open','High','Low','Close']].to_numpy(dtype=float)
+    if not np.isfinite(rows).all():return False
+    o,h,l,c=rows.T
+    ranges=h-l
+    # No compression across missing/zero-range bars and no division by zero.
+    valid=(rows>0).all(axis=1)&(h>=np.maximum(o,c))&(l<=np.minimum(o,c))&(ranges>0)
+    body=c-o
+    first=sign*body[:-2]<=-0.60*ranges[:-2]
+    indecision=(np.abs(body[1:-1])<=0.30*ranges[1:-1])&(ranges[1:-1]<=0.75*ranges[:-2])
+    rejection=sign*body[2:]>=0.60*ranges[2:]
+    midpoint=sign*(c[2:]-(o[:-2]+c[:-2])/2)>0
+    matches=first&indecision&rejection&midpoint&valid[:-2]&valid[1:-1]&valid[2:]
+    return bool(matches.any())

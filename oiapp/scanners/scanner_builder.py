@@ -349,6 +349,15 @@ FUNCTION_CATALOG.append({
     'return_type':'field-dependent','format':'raw','unit':'field-defined',
     'help':'Patterns: reclaim, break_retest, impulse_inside. Side: bull/bear. Both timeframes are configurable; entryTF must be lower. Shift/Lookback steps completed entryTF candles. No provider or alert IO.'})
 
+FUNCTION_CATALOG.append({
+    'name':'ThreeCandleReversal',
+    'signature':'ThreeCandleReversal([side=bull, timeframe=selected, lookback=1])',
+    'description':'Strong directional candle, small indecision candle, then strong opposite rejection closing beyond the first body midpoint. Completed candles only; bull/bear directions are mirrored.',
+    'return_type':'boolean','format':'raw','unit':'true/false',
+    'examples':['ThreeCandleReversal("bull", "selected", 1)', 'ThreeCandleReversal("bear", "1h", 5)'],
+    'insert_text':'ThreeCandleReversal("bull", "selected", 1)',
+    'help':'lookback=1 checks the latest completed rejection candle; 5 checks the latest five completed candles. Strong bodies >=60% of range; indecision body <=30% of range and range <=75% of first candle. Pattern detection only, not a break of the rejection high/low. Explicit timeframe overrides the dropdown; selected or omitted follows it.'})
+
 # Enrich autocomplete metadata with return type/unit/help. Keep the core
 # catalog compact above and apply metadata here so every API/catalog consumer
 # gets the same hover-help contract.
@@ -7759,7 +7768,7 @@ def _price_only_filter(node):
         from ..services.query_indicators import INDICATORS
         if _normalize_indicator(node.name) in INDICATORS:
             return all(_price_only_filter(arg) for arg in node.args)
-        return node.name.lower().strip() in {"cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","motherrange","priceactionentry","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+        return node.name.lower().strip() in {"threecandlereversal","cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","motherrange","priceactionentry","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
             "rangecompression","atrcompression","volumedryup","strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout",
             "iscupandhandle","is_cup_and_handle","isinvertedcupandhandle","cuphandledeveloping","invertedcuphandledeveloping",
             "strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout",
@@ -8001,7 +8010,7 @@ _COST_TIER_CHEAP_LOOKUP = {
     "sector", "sectoretf", "earningsdays", "earnscore", "beta", "symbol",
 }
 _COST_TIER_INDICATOR = {
-    "cisdthenmss", "cisdthenmssinfo", "isbullflag", "is_bull_flag", "isbearflag", "is_bear_flag",
+    "threecandlereversal", "cisdthenmss", "cisdthenmssinfo", "isbullflag", "is_bull_flag", "isbearflag", "is_bear_flag",
     "mtfsweepcisd", "motherrange", "priceactionentry",
     "rsi", "ema", "sma", "macd", "adx", "rsidiff90", "rsidiff90sma",
     "highest", "lowest", "stddev", "average", "atr", "vwap",
@@ -8854,6 +8863,15 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
             if args2:
                 raise ValueError(f'{fname}([timeframe]) accepts only an optional timeframe')
             return _series_at(ctx,fname,shift=shift,tf_default=tf)
+        if fname == 'threecandlereversal':
+            from ..services.price_action_patterns import three_candle_reversal
+            if len(args)>3:
+                raise ValueError('ThreeCandleReversal accepts (side, timeframe, lookback)')
+            values=[_eval(a,ctx,shift=shift,tf_default=tf_default,stack=stack) for a in args]
+            defaults=['bull',tf_default,1]
+            defaults[:len(values)]=values
+            defaults[1]=_normalize_tf(tf_default if str(defaults[1]).strip().lower()=='selected' else defaults[1])
+            return three_candle_reversal(ctx,*defaults,shift=shift)
         if fname in {'cisdthenmss', 'cisdthenmssinfo'}:
             from ..services.price_action_patterns import sequence_value
             values = [_eval(a, ctx, shift=shift, tf_default=tf_default, stack=stack) for a in args]
