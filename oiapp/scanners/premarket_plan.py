@@ -446,6 +446,9 @@ def _plan_markdown(payload):
     lines = [f"# Pre-Market Context Plan — {d}", "",
              "> Context and journaling document only. It does not generate trade recommendations or POP.",
              ""]
+    if payload.get('sector_brief'):
+        from ..services.ema_market_context import brief_lines
+        lines += ['## Sector rotation and watchlist',*brief_lines(payload['sector_brief']),'']
     lines += ["## 1. Event calendar"]
     if events:
         for e in events:
@@ -631,7 +634,12 @@ def _normalise_payload(body):
         item.update(supplied.get(ticker) or {})
         item["ticker"] = ticker
         instruments.append(item)
-    return {"date": d, "events": events, "instruments": instruments}
+    payload={"date": d, "events": events, "instruments": instruments}
+    try:
+        from ..services.ema_market_context import build_brief
+        payload['sector_brief']=build_brief(d,refresh=False)
+    except Exception as exc:payload['sector_brief']={'partial':True,'notes':[str(exc)[:150]]}
+    return payload
 
 
 def _save_payload(payload):
@@ -685,7 +693,7 @@ def _context(target_date):
 
 
 def run_scheduled_premarket_plan():
-    """Generate the daily 09:25 America/New_York context plan.
+    """Generate the daily 09:30 America/New_York context plan.
 
     Events are intentionally not invented. If a same-day plan was already
     saved manually, retain its event entries while refreshing market context.
@@ -707,7 +715,12 @@ def run_scheduled_premarket_plan():
                     pass
     finally:
         con.close()
-    result = _save_payload(_normalise_payload(body))
+    payload=_normalise_payload(body)
+    try:
+        from ..services.ema_market_context import build_brief
+        payload['sector_brief']=build_brief(plan_date,refresh=True)
+    except Exception as exc:payload['sector_brief']={'partial':True,'notes':[str(exc)[:150]]}
+    result = _save_payload(payload)
     return {"ok": True, "skipped": False, "date": plan_date, "path": result["path"], "telegram": result["telegram"]}
 
 

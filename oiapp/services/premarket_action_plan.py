@@ -57,6 +57,9 @@ def build(item):
 
 def telegram(payload):
  lines=[f"Premarket plan | {payload['date']} | conditional, not an entry alert"]
+ if payload.get('sector_brief'):
+  from .ema_market_context import brief_lines
+  lines.extend(brief_lines(payload['sector_brief']))
  for item in payload.get('instruments') or []:
   p=build(item);f=lambda x:'N/A' if x is None else f'{x:.2f}'
   lines.append(f"\n{item.get('ticker')} ref {f(p['reference'])} [{item.get('spot_time') or item.get('spot_source') or 'as-of unverified'}] | {p['context']}")

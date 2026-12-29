@@ -160,9 +160,12 @@ def _run_job(key: str, job: Dict[str, Any]) -> None:
             return
         run_id = log_run_start(key)
         result = job["fn"]()
-        mark_run(key, True, f"{result}" if result is not None else "ok")
-        log_run_finish(run_id, True, f"{result}" if result is not None else "ok")
-        _log_job_notification(key, True, result)
+        from .job_failures import has_failure,describe
+        ok=not has_failure(result) if isinstance(result,dict) else True
+        note=(str(result) if result is not None else 'ok') if ok else describe(result)
+        mark_run(key,ok,note)
+        log_run_finish(run_id,ok,note)
+        _log_job_notification(key,ok,result)
     except Exception as e:  # noqa: BLE001
         mark_run(key, False, str(e))
         log_run_finish(run_id, False, str(e))

@@ -203,7 +203,7 @@ function fmtSourceMeta(s) {
   return parts;
 }
 
-const KIND_LABELS = { earnings_swing: 'Earnings continuation', trade_scanner: 'Trade Scanner', dashboard_tile: 'Dashboard Tile', scanner_query: 'Scanner Query', swing_positioning: 'Swing Positioning Scanner', impulse_cisd: 'Impulse & CISD', price_patterns: 'Price Action Patterns' };
+const KIND_LABELS = { cvd_capture: 'CVD aggregate capture', ema_context: 'EMA Context', earnings_swing: 'Earnings continuation', trade_scanner: 'Trade Scanner', dashboard_tile: 'Dashboard Tile', scanner_query: 'Scanner Query', swing_positioning: 'Swing Positioning Scanner', impulse_cisd: 'Impulse & CISD', price_patterns: 'Price Action Patterns' };
 
 function renderSources() {
   const wrap = $('sn-sources');
@@ -438,6 +438,8 @@ function scannerOptionsHtml() {
 }
 
 function openSourceModal(source = null) {
+  if(source?.kind==='cvd_capture'){window.location.href='/mrt-scanner/cvd?source_id='+encodeURIComponent(source.id);return;}
+  if(source?.kind==='ema_context'){window.location.href='/mrt-scanner/ema-context?source_id='+encodeURIComponent(source.id);return;}
   showModalError('');
   state.editingSourceId = source ? source.id : null;
   $('sn-modal-title-text').textContent = source ? 'Edit alert source' : 'Add alert source';

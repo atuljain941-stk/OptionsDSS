@@ -252,18 +252,20 @@ def get_spot(symbol: str):
     return None
 
 
-def get_expirations(symbol: str):
+def get_expirations(symbol: str, *, strict=False):
     """Live yfinance expirations — cached 5 min."""
     key = f"expirations:{symbol}"
     cached = _get(key)
     if cached is not None:
         return cached
     if yf is None:
+        if strict:raise RuntimeError('Options expiry lookup unavailable: yfinance is not installed')
         return []
     try:
         exps = list(yf.Ticker(symbol).options or [])
         return _set(key, exps, _EXP_TTL)
     except Exception as e:
+        if strict:raise RuntimeError(f'Options expiry lookup failed for {symbol}: {type(e).__name__}: {e}') from e
         print("[expirations] error:", e)
         return []
 

@@ -225,6 +225,9 @@ def warmup_requirements(root,sb,entry_tf):
             explicit=[sb._normalize_tf(a.value) for a in node.args if isinstance(a,sb.StringNode) and sb._normalize_tf(a.value) in TFS]
             tf=explicit[-1] if explicit else default;name=node.name.lower()
             if re.fullmatch(r'ema\d+',name):needs[tf]=max(needs.get(tf,2),6*int(name[3:])+2)
+            elif name=='threecandlereversal':
+                recent=int(node.args[2].value) if len(node.args)>2 and isinstance(node.args[2],sb.NumberNode) else 1
+                needs[tf]=max(needs.get(tf,2),max(1,min(500,recent))+2)
             elif name in ('rsi3','rsi14'):needs[tf]=max(needs.get(tf,2),86)
             elif name.startswith('macd'):needs[tf]=max(needs.get(tf,2),212)
             elif name=='rsidiff90':needs[tf]=max(needs.get(tf,2),515)

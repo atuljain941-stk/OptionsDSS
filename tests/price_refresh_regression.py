@@ -157,14 +157,18 @@ class ScannerIntegration(unittest.TestCase):
         tree=ast.parse((ROOT/'oiapp/scanners/signal_notifier.py').read_text())
         node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='run_source')
         node.decorator_list=[]
+        notices=types.ModuleType(PKG+'.services.job_failures')
+        notices.report_source=Mock();notices.has_failure=lambda r:bool(r.get('partial'));notices.describe=lambda r:r.get('warning') or 'Partial coverage'
+        self.addCleanup(lambda:sys.modules.pop(notices.__name__,None));sys.modules[notices.__name__]=notices
         mark=Mock()
         result=dict(ok=True,sent=0,prices=dict(cached=0,refreshed=3,unavailable=7))
-        ns=dict(vars(typing),scan_prices=prices,_run_scanner_query=Mock(return_value=result),
+        ns=dict(vars(typing),__package__=PKG+'.scanners',scan_prices=prices,_run_scanner_query=Mock(return_value=result),
                 _normalize_direction_tags=lambda value:[],_mark_source_run=mark)
         exec(compile(ast.Module(body=[node],type_ignores=[]),'signal_notifier.py','exec'),ns)
         response=ns['run_source'](dict(id=1,kind='scanner_query',query_text='close > 0'),scheduled=True)
         self.assertTrue(response['partial']);self.assertIn('3/10',response['warning'])
         self.assertEqual(mark.call_args.args[2],response['warning'])
+        notices.report_source.assert_called_once()
 
 
 if __name__=='__main__':unittest.main()

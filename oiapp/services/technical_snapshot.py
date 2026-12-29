@@ -449,14 +449,16 @@ def get_or_compute_technical_snapshot(symbol: str, timeframe: str = "1d") -> Opt
     return get_technical_snapshot(symbol, timeframe)
 
 
-def compute_and_store_for_symbol(symbol: str, timeframe: str = "1d") -> bool:
+def compute_and_store_for_symbol(symbol: str, timeframe: str = "1d", failure_details=None) -> bool:
     """Compute from completed local bars only; no ingestion side effects."""
     from .market_data_access import history as _history
     df = _history(symbol, timeframe)
     if df is None or df.empty:
+        if failure_details is not None:failure_details.append('No local completed price history for '+timeframe)
         return False
     snap = compute_technical_snapshot(df)
     if snap is None:
+        if failure_details is not None:failure_details.append('Insufficient or unusable price history for indicator warm-up on '+timeframe)
         return False
 
     if timeframe == "1d":
@@ -511,15 +513,19 @@ def run_technical_snapshot_batch(symbols: List[str], timeframes: Optional[List[s
     once) -- same underlying function, different callers/batch sizes,
     matching the price-backfill pattern already established."""
     timeframes = timeframes or ["1d", "1w", "1h", "2h", "4h"]
-    result = {"processed": 0, "succeeded": 0, "failed": 0}
+    result = {"processed": 0, "succeeded": 0, "failed": 0,"sample_errors":[]}
     for symbol in symbols:
         for tf in timeframes:
             result["processed"] += 1
+            reasons=[]
             try:
-                ok = compute_and_store_for_symbol(symbol, tf)
+                ok = compute_and_store_for_symbol(symbol, tf,failure_details=reasons)
             except Exception as e:  # noqa: BLE001
-                print(f"[technical_snapshot] {symbol} ({tf}) failed: {type(e).__name__}: {e}")
+                reasons.append(f'{type(e).__name__}: {e}')
                 ok = False
+            if not ok and len(result['sample_errors'])<10:
+                from .job_failures import redact
+                result['sample_errors'].append(dict(symbol=symbol,timeframe=tf,error=redact('; '.join(reasons) or 'Indicator computation returned no snapshot')))
             result["succeeded" if ok else "failed"] += 1
             time.sleep(delay_seconds)
     return result
@@ -658,22 +664,35 @@ def api_bulk_compute():
 
     def _run():
         global _bulk_status
-        with _bulk_lock:
-            _bulk_status = {"running": True, "processed": 0, "total": len(work_items),
-                             "succeeded": len(already_done & set(work_items)), "failed": 0,
-                             "skipped_already_current": len(already_done & set(work_items))}
-        for symbol, tf in todo:
-            try:
-                ok = compute_and_store_for_symbol(symbol, tf)
-            except Exception:
-                ok = False
+        from .job_registry import log_run_start,log_run_finish
+        from .job_failures import describe,report_job,redact
+        key='wl_indicators_'+str(payload['watchlist_id']) if payload.get('watchlist_id') else 'bulk_compute_indicators'
+        run_id=None
+        try:
+            try:run_id=log_run_start(key)
+            except Exception:pass
             with _bulk_lock:
-                _bulk_status["processed"] += 1
-                _bulk_status["succeeded" if ok else "failed"] += 1
-            time.sleep(0.3)
-        with _bulk_lock:
-            _bulk_status["processed"] = _bulk_status["total"]
-            _bulk_status["running"] = False
+                _bulk_status = {"running": True,"processed":len(already_done & set(work_items)),"total":len(work_items),
+                               "succeeded":len(already_done & set(work_items)),"failed":0,"sample_errors":[],
+                               "skipped_already_current":len(already_done & set(work_items))}
+            for symbol,tf in todo:
+                reasons=[]
+                try:ok=compute_and_store_for_symbol(symbol,tf,failure_details=reasons)
+                except Exception as exc:ok=False;reasons.append(f'{type(exc).__name__}: {exc}')
+                with _bulk_lock:
+                    _bulk_status['processed']+=1
+                    _bulk_status['succeeded' if ok else 'failed']+=1
+                    if not ok and len(_bulk_status['sample_errors'])<10:
+                        _bulk_status['sample_errors'].append(dict(symbol=symbol,timeframe=tf,error=redact('; '.join(reasons) or 'Indicator computation returned no snapshot')))
+                time.sleep(.3)
+        except Exception as exc:
+            _bulk_status.update(error=redact(f'{type(exc).__name__}: {exc}'),failed=max(1,_bulk_status.get('failed',0)))
+        finally:
+            _bulk_status['running']=False
+            ok=not _bulk_status.get('failed')
+            note=f"{_bulk_status.get('succeeded',0)}/{len(work_items)} indicators prepared"+('; '+describe(_bulk_status) if not ok else '')
+            if run_id is not None:log_run_finish(run_id,ok,note)
+            else:report_job(key,ok,note)
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"ok": True, "started": True, "symbol_count": len(symbols), "timeframes": timeframes,
@@ -692,3 +711,4 @@ def api_get_snapshot(symbol):
     if snap is None:
         return jsonify({"symbol": symbol, "timeframe": tf, "error": "no snapshot computed yet"})
     return jsonify(snap)
+

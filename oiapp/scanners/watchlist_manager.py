@@ -1353,9 +1353,11 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                     # silently skip every one of them and write nothing,
                     # which looks exactly like "stuck" from the outside.
                     try:
-                        exps = get_expirations(sym)[:10]
+                        exps = get_expirations(sym,strict=True)[:10]
                         if exps:
-                            fetch_store_for(sym, exps)
+                            result=fetch_store_for(sym, exps)
+                            if isinstance(result,dict) and result.get('ok') is False:
+                                raise RuntimeError(result.get('error') or result.get('reason') or 'OI provider reported failure')
                             _oi_stats["fetched"] += 1
                         else:
                             mark_fetch_failed(sym)
@@ -1432,6 +1434,7 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
     # used everywhere else in the app.
     action_key = f"wl_fetch_{'oi' if fetch_oi else 'price'}_{wl_id}"
 
+    outcome={"ok":False,"error":"Fetch did not complete","job_key":action_key}
     def _run_and_log():
         from ..services.job_registry import log_run_start, log_run_finish
         # log_run_start() previously ran BEFORE this try block -- if it
@@ -1453,8 +1456,12 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
             except Exception as e:
                 print(f"[watchlist_manager] log_run_start failed (non-fatal, fetch proceeds anyway): {e}")
             stats = _run()
-            success = fetch_oi or bool(stats and stats.get("current") == len(syms))
-            detail = f"{mode}: {len(syms)} symbols" if fetch_oi else f"Price: {stats['current']}/{len(syms)} current through {stats['session']}; {stats['rows']} rows written; {len(stats['stale_symbols'])} stale"
+            from ..services.job_failures import describe
+            oi_stats=_last_oi_fetch_result.get(wl_id,{}) if fetch_oi else {}
+            success = not (oi_stats.get('errored') or oi_stats.get('timed_out')) if fetch_oi else bool(stats and stats.get("current") == len(syms))
+            detail = (f"{mode}: {oi_stats.get('fetched',0)}/{len(syms)} fetched; {oi_stats.get('no_options',0)} without options chain" if fetch_oi else f"Price: {stats['current']}/{len(syms)} current through {stats['session']}; {stats['rows']} rows written; {len(stats['stale_symbols'])} stale")
+            if not success:detail+='; '+describe(oi_stats if fetch_oi else stats)
+            outcome.update(ok=success,error=None if success else detail,job_key=action_key)
             if run_id is not None:
                 try:
                     log_run_finish(run_id, success, detail)
@@ -1474,6 +1481,7 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
             _set_fetch_progress(wl_id, running=False, message=detail,
                                 finished_at=_dt.datetime.now().isoformat(timespec="seconds"))
         except Exception as e:
+            outcome.update(ok=False,error=f"{type(e).__name__}: {e}")
             _set_fetch_progress(wl_id, running=False, message=f"Failed: {type(e).__name__}: {e}",
                                 finished_at=_dt.datetime.now().isoformat(timespec="seconds"))
             if run_id is not None:
@@ -1482,7 +1490,8 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
                 except Exception as e2:
                     print(f"[watchlist_manager] log_run_finish failed (non-fatal): {e2}")
             else:
-                print(f"[watchlist_manager] fetch for wl_id={wl_id} failed: {e}")
+                from ..services.job_failures import report_job
+                report_job(action_key,False,f"{type(e).__name__}: {e}")
         finally:
             with _fetch_in_progress_lock:
                 _fetch_in_progress.discard(wl_id)
@@ -1497,7 +1506,7 @@ def _fetch_data_for_watchlist_core(wl_id, source="manual", remote_addr="?", user
         # own dedicated background thread, not the main app/request
         # thread, so blocking it doesn't block anything else.
         _run_and_log()
-        return 200, {"ok": True, "watchlist": wl_name, "symbols": len(syms), "mode": mode, "table": table, "status": "completed"}
+        return 200, dict(outcome,watchlist=wl_name,symbols=len(syms),mode=mode,table=table,status="completed" if outcome['ok'] else "failed")
     t.start()
     return 200, {"ok": True, "watchlist": wl_name, "symbols": len(syms),
                  "mode": mode, "table": table, "status": "started"}
@@ -1567,11 +1576,12 @@ def fetch_intraday_price_for_watchlist(wl_id):
             from ..services.job_registry import log_run_start, log_run_finish
             run_id = log_run_start(f"wl_fetch_intraday_price_{wl_id}")
             result = _fetch_intraday_price_for_watchlist_core(wl_id)
+            from ..services.job_failures import describe
             ok = bool(result.get("ok"))
             log_run_finish(
                 run_id, ok,
                 f"{result.get('symbols', 0)} symbol(s); "
-                f"{sum(r.get('bars', 0) for r in result.get('results', []))} two-minute bars",
+                f"{sum(r.get('bars', 0) for r in result.get('results', []))} two-minute bars; " + (describe(result) if not ok else 'completed'),
             )
             _set_intraday_fetch_progress(wl_id, running=False, message="Completed",
                                          symbols=result.get("symbols", 0),

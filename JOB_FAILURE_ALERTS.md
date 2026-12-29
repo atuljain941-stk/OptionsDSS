@@ -1,0 +1,13 @@
+# Operational job failure alerts
+
+Scheduled watchlist jobs and Signal Notifier sources now queue an operational Telegram notice when they report a failure or partial failure. Notices include the watchlist/source or job name, Eastern timestamp, failed counts and a sample of affected symbols/timeframes with provider reasons when those are returned. Missing history, unavailable benchmark prices, provider errors and refresh deadlines are reported. Secrets are redacted before notices are persisted.
+
+Coverage includes watchlist price/OI and intraday fetches, daily/intraday backfills, manual and scheduled indicator builds, registered scheduled/interval/manual jobs, scheduled Signal Notifier sources, calendar errors that prevent source evaluation, and Telegram outbox delivery errors. OI and indicator partial failures are no longer recorded as unconditional success. A provider returning no usable history is distinguished from a successful calculation. Results that only contain zero matches are successful; paused, busy, cancelled and intentionally skipped work does not generate a failure alert.
+
+Failure alerts are on by default and use the existing configured Telegram destination. The existing Signal Notifier background loop drains operational notices even with its trading master switch off. No trading source, collector or scheduler is enabled by this feature. The app must be running for detection and delivery; no new external monitoring service is created.
+
+One notification is queued per ongoing incident. Repeated identical errors update its stored reason/count without sending duplicates. A changed reason can notify after a 15-minute cooldown. A successful run resolves the incident so a subsequent failure can alert again. Incidents and queued notices are committed together, and operational outbox rows are claimed atomically before delivery.
+
+Details remain in the existing bell/alert history (when initialized), job/action run history, source status and Signal Notifier outbox. If Telegram itself is unavailable, its failed delivery is recorded in the app; the app cannot deliver a Telegram notice through an unavailable Telegram connection. Failure notices do not recursively generate more failure notices and are not automatically resent after uncertain delivery.
+
+`python tests/job_failures_regression.py` uses synthetic results and temporary SQLite databases to verify incident deduplication, partial failures, scheduled source routing, watchlist OI accuracy, symbol/timeframe reasons, credential redaction, recovery, atomic concurrent inserts and delivery without recursion. Tests never contact Telegram or providers.
