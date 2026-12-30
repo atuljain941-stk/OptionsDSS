@@ -2,7 +2,7 @@
 import math
 
 
-def by_strike(rows):
+def by_strike(rows, expected_rows=None):
     values={}
     def finite(value):
         try:
@@ -19,8 +19,12 @@ def by_strike(rows):
         # Exact repeats must not double count. Conflicting observations are
         # unknown, not summed into invented session volume.
         values[key]=volume if key not in values else values[key] if values[key]==volume else None
+    strikes={k for k,_ in values}
+    for row in expected_rows or []:
+        k=finite(row.get('strike'))
+        if k is not None and k>0 and str(row.get('type','')).lower() in ('call','put'):strikes.add(k)
     result=[dict(strike=k,call=values.get((k,'call')),put=values.get((k,'put')))
-            for k in sorted({k for k,_ in values})]
+            for k in sorted(strikes)]
     known=sum(row[side] is not None for row in result for side in ('call','put'))
     expected=len(result)*2
     totals={side:sum(r[side] for r in result if r[side] is not None)

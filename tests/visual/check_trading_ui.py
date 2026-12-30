@@ -25,7 +25,7 @@ def gamma(symbol):
  p=PRICES[SYMS.index(symbol)]
  volumes=[dict(strike=p+i,call=1000+300*i*i,put=700+200*(i-2)**2) for i in range(-10,11)]
  gamma_rows=[dict(strike=p+i,call=(12-abs(i))*1e6,put=(11-abs(i+1))*1e6) for i in range(-10,11)]
- return dict(symbol=symbol,expiry=DAY,dte=0,chain_source='Synthetic layout fixture',regime='Synthetic fixture',location='Selected strike window',trade_read='Synthetic data for layout verification',gex_quality='OK',spot=p,pin=p,max_pain=p-.5,gamma_flip=p+.25,oi_walls=dict(calls=[dict(strike=p+i,oi=21000-i*1000) for i in (1,2)],puts=[dict(strike=p-i,oi=23000-i*1000) for i in (1,2)]),volume_quality='COMPLETE',volume_observed_contracts=42,volume_expected_contracts=42,volume_by_strike=volumes,gamma_by_strike=gamma_rows,gamma_totals=dict(call=sum(r['call'] for r in gamma_rows),put=sum(r['put'] for r in gamma_rows)),live_volume=dict(quality='COMPLETE',call_volume=sum(r['call'] for r in volumes),put_volume=sum(r['put'] for r in volumes)),top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
+ return dict(symbol=symbol,expiry=DAY,dte=0,chain_source='Synthetic layout fixture',regime='Synthetic fixture',net_gex=300e6 if symbol=='SPY' else -150e6,gross_gex=1e9,model_quality='OK',chain_asof=datetime.now(ZoneInfo('America/New_York')).isoformat(),volume_asof=datetime.now(ZoneInfo('America/New_York')).isoformat(),location='Selected strike window',trade_read='Synthetic data for layout verification',gex_quality='OK',spot=p,pin=p,max_pain=p-.5,gamma_flip=p+.25,oi_walls=dict(calls=[dict(strike=p+i,oi=21000-i*1000) for i in (1,2)],puts=[dict(strike=p-i,oi=23000-i*1000) for i in (1,2)]),volume_quality='COMPLETE',volume_observed_contracts=42,volume_expected_contracts=42,volume_by_strike=volumes,gamma_by_strike=gamma_rows,gamma_totals=dict(call=sum(r['call'] for r in gamma_rows),put=sum(r['put'] for r in gamma_rows)),live_volume=dict(quality='COMPLETE',call_volume=sum(r['call'] for r in volumes),put_volume=sum(r['put'] for r in volumes)),top_gex_levels=[dict(side=k,rank=i+1,strike=p+(i if k=='call' else -i),exposure=(5-i)*1e6,strength_pct=50-i*10) for k in ['call','put'] for i in range(2)])
 def flow(symbol):
  p=PRICES[SYMS.index(symbol)]
  return dict(symbol=symbol,expiry=DAY,status='collecting',seen=100,classified=97,rows=[dict(time=DAY+f'T{9+(30+2*i)//60:02d}:{(30+2*i)%60:02d}:00-05:00',price=p+math.sin(i/5),ema13=p+.3*math.sin(i/7),ema50=p,call=-i*1e6,put=-i*.7e6) for i in range(60)],assessment=dict(status='No qualified reversal',levels=[]),momentum=[],opportunity={})
@@ -230,6 +230,11 @@ def run(out):
    assert page.locator('#grid .overview-rsi b').count()==30
    assert page.locator('#grid .overview-atr').count()==3
    assert page.locator('#grid .overview-commentary[open]').count()==0
+   assert page.locator('#grid .overview-gex-summary').count()==3
+   assert 'Positive gamma' in page.locator('#grid .overview-gex-summary').first.inner_text()
+   assert '+30%' in page.locator('#grid .overview-gex-summary').first.inner_text()
+   assert page.locator('#grid .volume-summary').count()==3
+   assert all('Cumulative session volume' in text and 'ET' in text for text in page.locator('#grid .volume-summary').all_text_contents())
    assert page.locator('#grid .clock:visible').count()==0
    assert page.locator('#grid .overview-key-levels').count()==3
    reads=[]
@@ -244,10 +249,24 @@ def run(out):
    page.locator('#grid .overview-commentary summary').first.click()
    assert page.locator('#grid .overview-commentary[open]').count()==1
    page.locator('#grid .overview-commentary summary').first.click()
+   page.locator('#grid .volume-details summary').first.click()
+   assert page.locator('#grid .volume-details[open] tbody tr').count()==21
    volumes=page.locator('#grid .strike-volume').evaluate_all('(els)=>els.map(el=>el.innerHTML)')
    page.locator('[data-mode="split"]').click()
    assert volumes==page.locator('#grid .strike-volume').evaluate_all('(els)=>els.map(el=>el.innerHTML)')
+   assert page.locator('#grid .volume-details[open]').count()==1
+   page.locator('#grid .volume-details summary').first.click()
    page.locator('[data-mode="net"]').click()
+   def flipped(route):
+    rows=[gamma(symbol) for symbol in SYMS];rows[0]['net_gex']=-400e6
+    route.fulfill(json=dict(results=rows,pending=False,snapshot_at=time.time(),updated=DAY))
+   page.route('**/gex/market-overview?format=json',flipped)
+   page.evaluate("gexRefresh.request('overview')")
+   page.wait_for_function("document.querySelector('#grid .gex-regime-change')?.textContent.includes('Positive gamma → Negative gamma')")
+   assert 'Negative gamma' in page.locator('#grid .overview-gex-summary').first.inner_text()
+   assert '-40%' in page.locator('#grid .overview-gex-summary').first.inner_text()
+   assert page.locator('#grid .overview-commentary[open]').count()==0
+   page.screenshot(path=str(out/'gex-regime-change.png'),full_page=True)
    for width,height in [(1440,1000),(390,844)]:
     page.set_viewport_size(dict(width=width,height=height));page.wait_for_timeout(500)
     assert page.locator('#grid .volume-call').count()==63
