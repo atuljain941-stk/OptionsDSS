@@ -368,6 +368,7 @@ FUNCTION_CATALOG.extend([
     {'name':'EarlyWMReversalInfo','signature':'EarlyWMReversalInfo(field[, side=bull, timeframe=selected, lookback=60, recentBars=1, pivotBars=1, minSwingATR=0.5, maxWait=5])',
      'description':'Frozen early W/M setup levels and causal close event: first_pivot, second_pivot, neckline, trigger_level, entry, signal_age, signal_time, event_id, before_neckline, status, data_status.',
      'return_type':'field-dependent','format':'raw','unit':'field-defined',
+     'examples':['EarlyWMReversalInfo("trigger_level", "bull", "selected", 60, 1)', 'EarlyWMReversalInfo("signal_age", "bear", "2m", 60, 1)'],
      'insert_text':'EarlyWMReversalInfo("trigger_level", "bull", "selected", 60, 1)',
      'help':'Use the same positional settings as EarlyWMReversal. Fields include frozen first/second pivot prices, neckline, trigger_level, entry, signal_time, signal_age, before_neckline, event_id, status and data_status; field types vary.'}
 ])

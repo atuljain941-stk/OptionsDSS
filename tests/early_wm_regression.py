@@ -116,6 +116,20 @@ class BuilderTests(unittest.TestCase):
         self.assertIn('higher low 100 -> 103',text);self.assertIn('close 108.5 > 108',text);self.assertIn('neckline 112',text)
         self.assertIn(frame(ROWS)._closed_at.iloc[-1].isoformat(),text)
 
+    def test_public_catalog_entries_have_help_examples_and_insert_text(self):
+        tree=ast.parse((ROOT/'oiapp/scanners/scanner_builder.py').read_text());entries=[]
+        for node in tree.body:
+            if not isinstance(node,ast.Expr) or not isinstance(node.value,ast.Call):continue
+            call=node.value
+            if not isinstance(call.func,ast.Attribute) or call.func.attr!='extend' or not call.args:continue
+            try:items=ast.literal_eval(call.args[0])
+            except (ValueError,TypeError):continue
+            entries.extend(row for row in items if isinstance(row,dict) and row.get('name','').startswith('EarlyWMReversal'))
+        self.assertEqual(len(entries),2)
+        for entry in entries:
+            self.assertTrue(entry.get('help'));self.assertTrue(entry.get('examples'))
+            for text in [entry['insert_text'],*entry['examples']]:self.assertIsInstance(ns['_parse_query'](text),ns['FuncCallNode'])
+
     def test_price_only_and_backtest_warmup(self):
         tree=ast.parse((ROOT/'oiapp/scanners/scanner_builder.py').read_text());node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='_price_only_filter')
         exec(compile(ast.Module(body=[node],type_ignores=[]),'builder.py','exec'),ns)
