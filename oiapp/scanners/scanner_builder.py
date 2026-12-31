@@ -358,6 +358,20 @@ FUNCTION_CATALOG.append({
     'insert_text':'ThreeCandleReversal("bull", "selected", 1)',
     'help':'lookback=1 checks the latest completed rejection candle; 5 checks the latest five completed candles. Strong bodies >=60% of range; indecision body <=30% of range and range <=75% of first candle. Pattern detection only, not a break of the rejection high/low. Explicit timeframe overrides the dropdown; selected or omitted follows it.'})
 
+FUNCTION_CATALOG.extend([
+    {'name':'EarlyWMReversal','signature':'EarlyWMReversal([side=bull, timeframe=selected, lookback=60, recentBars=1, pivotBars=1, minSwingATR=0.5, maxWait=5])',
+     'description':'Early bullish W higher second low / bearish M lower second high, confirmed by a completed close through the second-pivot candle high/low. Does not require a neckline break.',
+     'return_type':'boolean','format':'raw','unit':'true/false',
+     'examples':['EarlyWMReversal("bull", "selected", 60, 1)', 'EarlyWMReversal("bear", "2m", 60, 1)'],
+     'insert_text':'EarlyWMReversal("bull", "selected", 60, 1)',
+     'help':'Causal alternating price pivots; an initial downswing/upswing and a higher second low/lower second high. Pivot confirmation is delayed by pivotBars completed candles. recentBars=1 is a fresh close; minSwingATR=0 disables the OHLC noise filter. No EMA/RSI/OI requirement.'},
+    {'name':'EarlyWMReversalInfo','signature':'EarlyWMReversalInfo(field[, side=bull, timeframe=selected, lookback=60, recentBars=1, pivotBars=1, minSwingATR=0.5, maxWait=5])',
+     'description':'Frozen early W/M setup levels and causal close event: first_pivot, second_pivot, neckline, trigger_level, entry, signal_age, signal_time, event_id, before_neckline, status, data_status.',
+     'return_type':'field-dependent','format':'raw','unit':'field-defined',
+     'insert_text':'EarlyWMReversalInfo("trigger_level", "bull", "selected", 60, 1)',
+     'help':'Use the same positional settings as EarlyWMReversal. Fields include frozen first/second pivot prices, neckline, trigger_level, entry, signal_time, signal_age, before_neckline, event_id, status and data_status; field types vary.'}
+])
+
 # Enrich autocomplete metadata with return type/unit/help. Keep the core
 # catalog compact above and apply metadata here so every API/catalog consumer
 # gets the same hover-help contract.
@@ -490,6 +504,8 @@ BUILTIN_SCANNERS = [
     {"name": "Strong Bull Candle Retest Mid", "category": "Price action / Regime", "description": "Bull/Weak Bull names retesting the midpoint of a prior strong bull candle", "query_text": '(UAEBull("1d") OR UAEWeakBull("1d")) AND StrongBullCandle(20, "1d", 55, 2, 1.2, 60) AND TouchStrongCandleLevel("bull", 50, 20, 0.75, "1d", 55, 2, 1.2, 60)'},
     {"name": "Strong Bear Candle Retest High", "category": "Price action / Regime", "description": "Bear/Weak Bear names bouncing into the high of a prior strong bear candle", "query_text": '(UAEBear("1d") OR UAEWeakBear("1d")) AND StrongBearCandle(20, "1d", 55, 2, 1.2, 60) AND TouchStrongCandleLevel("bear", "high", 20, 0.75, "1d", 55, 2, 1.2, 60)'},
     {"name": "Strong Bear Candle Retest Mid", "category": "Price action / Regime", "description": "Bear/Weak Bear names retesting the midpoint of a prior strong bear candle", "query_text": '(UAEBear("1d") OR UAEWeakBear("1d")) AND StrongBearCandle(20, "1d", 55, 2, 1.2, 60) AND TouchStrongCandleLevel("bear", 50, 20, 0.75, "1d", 55, 2, 1.2, 60)'},
+    {"name":"Early W Higher-Low Turn", "category":"Price action / Reversal", "description":"Fresh completed close turning up from the higher second W bottom", "query_text":'EarlyWMReversal("bull", "selected", 60, 1)'},
+    {"name":"Early M Lower-High Turn", "category":"Price action / Reversal", "description":"Fresh completed close turning down from the lower second M top", "query_text":'EarlyWMReversal("bear", "selected", 60, 1)'},
     {"name": "Second Leg Up / M Top Zone", "category": "Price action / Reversal", "description": "Loose M/double-top retest: price rallied back near a prior swing high after a pullback", "query_text": 'SecondLegUp(45, "1d", 5, 3, 3) AND SecondLegScore("up", 45, "1d") >= 60'},
     {"name": "Second Leg Down / W Bottom Zone", "category": "Price action / Reversal", "description": "Loose W/double-bottom retest: price sold back near a prior swing low after a bounce", "query_text": 'SecondLegDown(45, "1d", 5, 3, 3) AND SecondLegScore("down", 45, "1d") >= 60'},
     {"name": "Confirmed M Breakdown", "category": "Price action / Reversal", "description": "Potential M top confirmed by a move below the neckline", "query_text": 'SecondLegUp(60, "1d", 6, 3, 5) AND close[1d] < SecondLegNeckline("up", 60, "1d", 6, 3, 5)'},
@@ -7768,7 +7784,7 @@ def _price_only_filter(node):
         from ..services.query_indicators import INDICATORS
         if _normalize_indicator(node.name) in INDICATORS:
             return all(_price_only_filter(arg) for arg in node.args)
-        return node.name.lower().strip() in {"threecandlereversal","cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","motherrange","priceactionentry","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+        return node.name.lower().strip() in {"earlywmreversal","earlywmreversalinfo","threecandlereversal","cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","motherrange","priceactionentry","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
             "rangecompression","atrcompression","volumedryup","strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout",
             "iscupandhandle","is_cup_and_handle","isinvertedcupandhandle","cuphandledeveloping","invertedcuphandledeveloping",
             "strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout",
@@ -8010,7 +8026,7 @@ _COST_TIER_CHEAP_LOOKUP = {
     "sector", "sectoretf", "earningsdays", "earnscore", "beta", "symbol",
 }
 _COST_TIER_INDICATOR = {
-    "threecandlereversal", "cisdthenmss", "cisdthenmssinfo", "isbullflag", "is_bull_flag", "isbearflag", "is_bear_flag",
+    "earlywmreversal", "earlywmreversalinfo", "threecandlereversal", "cisdthenmss", "cisdthenmssinfo", "isbullflag", "is_bull_flag", "isbearflag", "is_bear_flag",
     "mtfsweepcisd", "motherrange", "priceactionentry",
     "rsi", "ema", "sma", "macd", "adx", "rsidiff90", "rsidiff90sma",
     "highest", "lowest", "stddev", "average", "atr", "vwap",
@@ -8863,6 +8879,17 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
             if args2:
                 raise ValueError(f'{fname}([timeframe]) accepts only an optional timeframe')
             return _series_at(ctx,fname,shift=shift,tf_default=tf)
+        if fname in {'earlywmreversal','earlywmreversalinfo'}:
+            from ..services.early_wm import query_value
+            values=[_eval(a,ctx,shift=shift,tf_default=tf_default,stack=stack) for a in args]
+            field='match'
+            if fname=='earlywmreversalinfo':
+                if not values:raise ValueError('EarlyWMReversalInfo requires a field')
+                field=values.pop(0)
+            if len(values)>7:raise ValueError('EarlyWMReversal accepts at most seven settings')
+            defaults=['bull',tf_default,60,1,1,.5,5];defaults[:len(values)]=values
+            defaults[1]=_normalize_tf(tf_default if str(defaults[1]).strip().lower()=='selected' else defaults[1])
+            return query_value(ctx,field,*defaults,shift=shift)
         if fname == 'threecandlereversal':
             from ..services.price_action_patterns import three_candle_reversal
             if len(args)>3:
@@ -11350,6 +11377,12 @@ def _cross_value(ctx: Dict[str, Any], left: Node, right: Node, shift: int = 0, t
 
 
 def _explain(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str = "1d", stack: Tuple[str, ...] = ()) -> List[str]:
+    if isinstance(node, FuncCallNode) and node.name.lower()=='earlywmreversal' and _eval(node,ctx,shift=shift,tf_default=tf_default,stack=stack):
+        def info(field):
+            return _eval(FuncCallNode('EarlyWMReversalInfo',[StringNode(field),*node.args]),ctx,shift=shift,tf_default=tf_default,stack=stack)
+        side=info('direction');first=info('first_pivot');second=info('second_pivot');trigger=info('trigger_level');entry=info('entry')
+        kind='W bullish' if side=='bull' else 'M bearish';structure='higher low' if side=='bull' else 'lower high';cross='>' if side=='bull' else '<'
+        return [f"Early {kind} turn on {info('timeframe')}: {structure} {first:g} -> {second:g}; close {entry:g} {cross} {trigger:g}; neckline {info('neckline'):g}; closed {info('signal_time')} (age {info('signal_age')} bars)"]
     if isinstance(node, BinaryNode) and node.op in {"AND", "OR"}:
         return _explain(node.left, ctx, shift=shift, tf_default=tf_default, stack=stack) + _explain(node.right, ctx, shift=shift, tf_default=tf_default, stack=stack)
     if isinstance(node, UnaryNode):
