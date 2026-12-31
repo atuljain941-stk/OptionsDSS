@@ -364,7 +364,7 @@ FUNCTION_CATALOG.extend([
      'return_type':'boolean','format':'raw','unit':'true/false',
      'examples':['EarlyWMReversal("bull", "selected", 60, 1)', 'EarlyWMReversal("bear", "2m", 60, 1)'],
      'insert_text':'EarlyWMReversal("bull", "selected", 60, 1)',
-     'help':'Causal alternating price pivots; an initial downswing/upswing and a higher second low/lower second high. Pivot confirmation is delayed by pivotBars completed candles. recentBars=1 is a fresh close; minSwingATR=0 disables the OHLC noise filter. No EMA/RSI/OI requirement.'},
+     'help':'Causal alternating price pivots; an initial lower low/higher high followed by a higher second low/lower second high; skips routine continuation pullbacks. Pivot confirmation is delayed by pivotBars completed candles. recentBars=1 is a fresh close; minSwingATR=0 disables the OHLC noise filter. No EMA/RSI/OI requirement.'},
     {'name':'EarlyWMReversalInfo','signature':'EarlyWMReversalInfo(field[, side=bull, timeframe=selected, lookback=60, recentBars=1, pivotBars=1, minSwingATR=0.5, maxWait=5])',
      'description':'Frozen early W/M setup levels and causal close event: first_pivot, second_pivot, neckline, trigger_level, entry, signal_age, signal_time, event_id, before_neckline, status, data_status.',
      'return_type':'field-dependent','format':'raw','unit':'field-defined',

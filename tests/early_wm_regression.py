@@ -16,7 +16,7 @@ ns=fx.engine();PKG=fx.PKG
 stub=types.ModuleType(PKG+'.services.delta_flow');stub.ET=ZoneInfo('America/New_York');sys.modules.setdefault(stub.__name__,stub)
 wm=importlib.import_module(PKG+'.services.early_wm');pa=importlib.import_module(PKG+'.services.price_action_patterns')
 QUIET=(110,111,109,110)
-ROWS=[QUIET]*15+[(111,116,110,114),(113,114,108,109),(109,110,100,102),(103,108,102,107),(107,112,105,110),(109,110,105,106),(106,108,103,104),(104,109,104,108.5)]
+ROWS=[QUIET]*12+[(110,111,106,108),(108,112,108,111),(111,113,110,112)]+[(111,116,110,114),(113,114,108,109),(109,110,100,102),(103,108,102,107),(107,112,105,110),(109,110,105,106),(106,108,103,104),(104,109,104,108.5)]
 AFTER=(108,109,107,108)
 def mirror(rows):return [(220-o,220-l,220-h,220-c) for o,h,l,c in rows]
 def frame(rows):
@@ -52,10 +52,17 @@ class PatternTests(unittest.TestCase):
             self.assertFalse(result(rows)['match'])
             self.assertFalse(result(mirror(rows),'bear')['match'])
     def test_initial_bounce_can_break_previous_high_and_noise_filter_is_optional(self):
-        rows=list(ROWS);rows[15]=(111,111.5,110,111);rows[16]=(110,111,108,109)
+        rows=list(ROWS);rows[19]=(107,118,105,117)
         self.assertTrue(result(rows)['match'])
         self.assertTrue(result(mirror(rows),'bear')['match'])
         self.assertFalse(result(min_swing_atr=5)['match']);self.assertTrue(result(min_swing_atr=0)['match'])
+    def test_routine_higher_lows_after_the_first_reversal_do_not_retrigger(self):
+        rows=ROWS+[(108.5,114,108,113),(113,113.5,109,110),(110,111,105,106),(106,112,106,111.5)]
+        r=result(rows);self.assertFalse(r['match']);self.assertEqual(r['event_id'],result()['event_id'])
+        self.assertFalse(result(mirror(rows),'bear')['match'])
+        absent=[QUIET]*15+ROWS[15:]
+        self.assertFalse(result(absent)['match'])
+
     def test_only_completed_candles_count_and_prefixes_do_not_repaint(self):
         f=frame(ROWS);ctx=context(asof=f._closed_at.iloc[-1]-pd.Timedelta(seconds=1))
         self.assertFalse(wm.query_value(ctx,tf='2m'))

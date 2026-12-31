@@ -59,11 +59,12 @@ def scan(frame,sign,tf,lookback,recent_bars,pivot_bars,minimum,max_wait):
                 if pivots and pivots[-1][1]==kind:
                     if kind*(price-pivots[-1][2])>0:pivots[-1]=point
                 else:pivots.append(point)
-                if len(pivots)>=4:
-                    a,b,mid,second=pivots[-4:]
+                if len(pivots)>=5:
+                    prior,a,b,mid,second=pivots[-5:]
                     second_id=second[0]
-                    if ([v[1] for v in (a,b,mid,second)]==[sign,-sign,sign,-sign]
-                        and second_id not in seen and a[0]>=lower
+                    if ([v[1] for v in (prior,a,b,mid,second)]==[-sign,sign,-sign,sign,-sign]
+                        and second_id not in seen and prior[0]>=lower
+                        and sign*(prior[2]-b[2])>0
                         and sign*(a[2]-b[2])>0 and sign*(second[2]-b[2])>0
                         and sign*(mid[2]-second[2])>0):
                         atr=float(tr[second_id-13:second_id+1].mean()) if minimum and second_id>=14 else None
@@ -73,7 +74,7 @@ def scan(frame,sign,tf,lookback,recent_bars,pivot_bars,minimum,max_wait):
                             active=dict(first_pivot=b[2],second_pivot=second[2],neckline=mid[2],
                                 trigger_level=float(h[second_id] if sign>0 else l[second_id]),
                                 second_pivot_time=stamp(second_id),atr_at_pivot=atr,
-                                start=a[0],pivot=second_id,known_at=t,expires=t+max_wait-1)
+                                start=prior[0],pivot=second_id,known_at=t,expires=t+max_wait-1)
         if active is None:continue
         # A break of the second pivot, an expired wait or an old initial leg
         # cancels this setup. No rolling trigger can move the entry later.
