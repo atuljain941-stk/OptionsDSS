@@ -19,7 +19,7 @@ class Handler(BaseHTTPRequestHandler):
   if path.endswith('/api/settings/timeout'):return self.send(dict(timeout_sec=120))
   if path.endswith('/api/watchlists'):return self.send(dict(watchlists=[dict(id=1,name='Options Watchlist',symbol_count=223,is_default=1)]))
   if path.endswith('/api/definitions'):return self.send(dict(definitions=DEFINITIONS))
-  if path.endswith('/api/catalog'):return self.send(dict(saved_scanners=DEFINITIONS,builtin_scanners=[],function_meta=[dict(name=r['name'],signature=r['name']+'('+r['parameters']+')',description=r['description'],custom=True) for r in PRIMITIVES]))
+  if path.endswith('/api/catalog'):return self.send(dict(saved_scanners=DEFINITIONS,builtin_scanners=[],function_meta=[dict(name=r['name'],signature=r['name']+'('+r['parameters']+')',description=r['description'],return_type='value',category='My primitives',custom=True) for r in PRIMITIVES]))
   if path.endswith('/api/custom-primitives'):return self.send(dict(primitives=PRIMITIVES))
   if path.endswith('/api/column-templates'):return self.send(dict(templates=[]))
   self.send({})
@@ -55,8 +55,14 @@ def run(out):
    assert PRIMITIVES[0]['parameters']=='side="bear", tf="selected", bars=1, pivot=10'
    page.wait_for_function("[...document.querySelector('#primitiveSelect').options].some(o=>o.textContent.includes('StrongSRBreak'))")
    page.locator('#cp-insert').click();assert 'StrongSRBreak()' in page.input_value('#queryText')
-   page.screenshot(path=str(out/'custom-primitives-desktop.png'),full_page=True)
-   page.set_viewport_size(dict(width=390,height=844));page.screenshot(path=str(out/'custom-primitives-mobile.png'),full_page=True)
+   page.locator('#customPrimitivePanel').evaluate("el=>el.scrollIntoView({block:'start'})")
+   page.screenshot(path=str(out/'custom-primitives-desktop.png'))
+   page.set_viewport_size(dict(width=390,height=844))
+   page.locator('#customPrimitivePanel').evaluate("el=>el.scrollIntoView({block:'start'})")
+   for selector in ['#cp-name','#cp-parameters','#cp-body']:
+    bounds=page.locator(selector).bounding_box();assert bounds['x']>=0 and bounds['x']+bounds['width']<=390,(selector,bounds)
+   page.screenshot(path=str(out/'custom-primitives-mobile.png'))
+   page.locator('#cp-save').scroll_into_view_if_needed();page.screenshot(path=str(out/'custom-primitives-mobile-actions.png'))
    page.set_viewport_size(dict(width=1440,height=1050));page.locator('#customPrimitivePanel > summary').click()
 
    assert page.input_value('#timeframeSel')=='1d'

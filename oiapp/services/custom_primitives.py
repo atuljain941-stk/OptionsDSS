@@ -176,7 +176,7 @@ def expand(root, ns, registry=None):
 
 def catalog(path):
     return [dict(name=r['name'],signature=r['name']+'('+r['parameters']+')',description=r['description'],
-                 category='My primitives',custom=True,revision=r['revision']) for r in definitions(path).values()]
+                 category='My primitives',return_type='value',custom=True,revision=r['revision']) for r in definitions(path).values()]
 
 
 def validate(payload,ns,registry,old=None):
