@@ -3424,6 +3424,7 @@ async function jrnLoadOpen() {
   if (!el) return;
   el.innerHTML = '<div style="color:var(--muted);padding:12px">Loading open trades…</div>';
   _loadPortfolioHeader();  // async, non-blocking
+  _jrnLoadStructureStatus();
   try {
     const trades = await api('/journal/trades?status=OPEN');
     _jrnOpenData = trades;
@@ -3726,6 +3727,22 @@ async function _jrnDeleteClosed(tid){
   if(!confirm(`Delete closed trade #${tid}? Removes from P&L history.`))return;
   try{await api(`/journal/trade/${tid}/delete`,{method:'DELETE'});jrnLoadClosed();if(typeof _loadPortfolioHeader==='function')_loadPortfolioHeader();}
   catch(e){alert('Error: '+e.message);}
+}
+
+async function _jrnLoadStructureStatus() {
+  const el = document.getElementById('jrn-structure-status');
+  if (!el) return;
+  const rule = 'Auto LH/HL warnings · 16+ DTE: daily · 8–15: 4h · 0–7: 1h · two completed candles confirm the swing.';
+  try {
+    const data = await api('/journal/structure-alerts');
+    const last = data.last_result;
+    const problem = last?.errors?.[0];
+    el.textContent = rule + (!data.enabled ? ' Paused: Signal Notifier global switch is off.' :
+      problem ? ' Data issue: ' + problem : last ? ' Last check: ' + new Date(last.time).toLocaleString() : ' Waiting for first check.');
+    el.title = (last?.errors || []).join('\n');
+  } catch (e) {
+    el.textContent = rule + ' Monitor status unavailable: ' + e.message;
+  }
 }
 
 async function jrnLoadClosed() {
@@ -4405,6 +4422,9 @@ function _jrnOpenEdit(tid) {
     // Fill reason
     const reasonEl = document.getElementById('jrn-add-reason');
     if (reasonEl) reasonEl.value = (trade.entry_reason || '').replace(/^\[\w+\]\s*/, '');
+    const reasonTypeEl = document.getElementById('jrn-add-reason-type');
+    const savedReasonType = String(trade.entry_reason || '').match(/^\[(\w+)\]/)?.[1];
+    if (reasonTypeEl) reasonTypeEl.value = Array.from(reasonTypeEl.options).some(o => o.value === savedReasonType) ? savedReasonType : 'OTHER';
 
     // Fill stop loss / take profit price fields
     const slEl = document.getElementById('jrn-add-sl-price');
@@ -18374,6 +18394,7 @@ function _quickTradeOpenFullJournal() {
       set('jrn-add-entry-date', payload.entry_date);
       set('jrn-add-price', Number(payload.entry_price || 0).toFixed(2));
       set('jrn-add-reason', String(payload.entry_reason || '').replace(/^\[[^\]]+\]\s*/, ''));
+      set('jrn-add-reason-type', String(payload.entry_reason || '').match(/^\[(\w+)\]/)?.[1] || 'OTHER');
       if (typeof _jrnLegs !== 'undefined') {
         _jrnLegs = (payload.legs || []).map(l => ({...l}));
         if (typeof _renderLegs === 'function') _renderLegs();

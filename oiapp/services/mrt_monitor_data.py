@@ -228,7 +228,7 @@ def resolve(item, now):
     return contract
 
 
-def load(item, tf, now, *, warmup=True):
+def load(item, tf, now, *, warmup=True, history_bars=None):
     """One bounded snapshot per base stream per minute; warm reads request deltas."""
     from .tastytrade_feed import feed
     contract = resolve(item, now)
@@ -236,11 +236,15 @@ def load(item, tf, now, *, warmup=True):
     base = base_interval(tf)
     unit = MINUTES[base]
     count = 650 if warmup else 120
+    if history_bars is not None:
+        if type(history_bars) is not int or not 20 <= history_bars <= 650:
+            raise ValueError('history_bars must be an integer from 20 to 650')
+        count = history_bars
     mode = session_mode(item, tf)
     daily_minutes = 1380 if mode == "futures" else 960 if mode == "extended" else 390
     days = max(10, math.ceil(count*width/daily_minutes*1.8))
     if tf == "1d":
-        days = 1200
+        days = 1200 if history_bars is None else max(45, math.ceil(count*1.8))
     if tf == "1w":
         days = 4600
     key = (contract, base, item["calendar"], mode)

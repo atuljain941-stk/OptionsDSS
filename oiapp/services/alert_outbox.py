@@ -187,6 +187,23 @@ def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
             finally:con.close()
             if not claimed:continue
             ok,err=_dispatch(row)
+        elif row["source"] == "journal_structure":
+            con = _conn()
+            try:
+                claimed = con.execute("UPDATE alert_outbox SET status='sending' WHERE id=? AND status='pending'", (row['id'],)).rowcount
+                con.commit()
+            finally:
+                con.close()
+            if not claimed:
+                continue
+            try:
+                from .journal_structure import delivery_allowed
+                if delivery_allowed(json.loads(row['payload_json'])):
+                    ok, err = _dispatch(row)
+                else:
+                    ok, err = False, 'Journal trade closed, changed, expired, superseded, or global alerts disabled'
+            except Exception as exc:
+                ok, err = False, 'Journal structure delivery requires reconciliation: '+type(exc).__name__
         elif row["source"] == "ema_context":
             con=_conn()
             try:

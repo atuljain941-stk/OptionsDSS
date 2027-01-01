@@ -288,6 +288,8 @@
             <select id="quick-trade-reason-type" onchange="_quickTradeScheduleDraftScore()">
               <option value="MEAN_REVERSION">Mean Reversion</option>
               <option value="TRENDING">Trending / momentum</option>
+              <option value="EMA13">EMA13</option>
+              <option value="HLLH">HLLH — higher low / lower high</option>
               <option value="EARNINGS_PLAY">Earnings Play</option>
               <option value="BREAKOUT">S/R Breakout</option>
               <option value="HEDGE">Hedge / protection</option>
@@ -2294,6 +2296,7 @@
 
       <!-- Open trades panel -->
       <div id="jrn-open" class="jrn-panel">
+        <div id="jrn-structure-status" style="font-size:11px;color:var(--muted);margin-bottom:8px">Auto LH/HL warnings · 16+ DTE: daily · 8–15: 4h · 0–7: 1h · two completed candles confirm the swing.</div>
         <div id="jrn-status" style="font-size:11px;color:var(--muted);margin-bottom:8px"></div>
         <div id="jrn-open-grid"></div>
       </div>
@@ -2447,6 +2450,8 @@
       <select id="jrn-add-reason-type" style="width:100%">
         <option value="MEAN_REVERSION">Mean Reversion (oversold/overbought)</option>
         <option value="TRENDING">Trending — momentum entry</option>
+        <option value="EMA13">EMA13</option>
+        <option value="HLLH">HLLH — higher low / lower high</option>
         <option value="EARNINGS_PLAY">Earnings Play</option>
         <option value="BREAKOUT">S/R Breakout</option>
         <option value="HEDGE">Hedge / Portfolio Protection</option>

@@ -1552,6 +1552,15 @@ def _watcher_loop(app):
     while True:
         try:
             cfg = get_config()
+            # Built-in journal structure warnings need no configured source.
+            # A single bounded worker shares symbol/timeframe reads and honors
+            # the existing global switch without enabling unrelated scanners.
+            if cfg['enabled']:
+                try:
+                    from ..services.journal_structure import maybe_run
+                    maybe_run(app)
+                except Exception:
+                    app.logger.exception('Journal structure worker unavailable')
             # Operational failure notices remain deliverable with scanners off.
             # Do not activate any source or unrelated scheduled work.
             try:

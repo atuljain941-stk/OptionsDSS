@@ -28,6 +28,7 @@ jobs:
       - run: python tests/visual/check_ema_context.py --out visual-results
       - run: python tests/visual/check_cvd.py --out visual-results
       - run: python tests/visual/check_scanner_timeframe.py --out visual-results
+      - run: python tests/visual/check_journal_structure.py --out visual-results
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -37,6 +38,7 @@ jobs:
             visual-results/ema-context-report.json
             visual-results/cvd-report.json
             visual-results/scanner-timeframe-report.json
+            visual-results/journal-structure-report.json
             visual-results/report.json
             visual-results/notifier-report.json
             visual-results/market-data-report.json
