@@ -228,7 +228,7 @@ def resolve(item, now):
     return contract
 
 
-def load(item, tf, now, *, warmup=True, history_bars=None):
+def load(item, tf, now, *, warmup=True, history_bars=None, include_volume=False):
     """One bounded snapshot per base stream per minute; warm reads request deltas."""
     from .tastytrade_feed import feed
     contract = resolve(item, now)
@@ -249,13 +249,14 @@ def load(item, tf, now, *, warmup=True, history_bars=None):
         days = 4600
     key = (contract, base, item["calendar"], mode)
     old = _cache.get(key)
+    need_volume = include_volume and old is not None and ('Volume' not in old['raw'] or old['raw']['Volume'].tail(30).isna().any())
     ttl = max(15, min(60, int(item.get("refresh", 60))))
     # A larger setup timeframe may require more history than an earlier read.
     if old and now.timestamp()-old["fetched"] < 60 and old.get("error"):
         raise ValueError(old["error"])
     if not old or now.timestamp()-old["fetched"] >= ttl or old["days"] < days:
         full_start = start = now-timedelta(days=days)
-        if old and old.get('source','tastytrade') == 'tastytrade' and old["days"] >= days and not old["raw"].empty:
+        if old and not need_volume and old.get('source','tastytrade') == 'tastytrade' and old["days"] >= days and not old["raw"].empty:
             start = old["raw"].index[-1].to_pydatetime()-timedelta(minutes=unit*2)
         try:
             from .price_fallback import candle_events
@@ -265,8 +266,8 @@ def load(item, tf, now, *, warmup=True, history_bars=None):
             rows = {}
             for event in events:
                 if event.time:
-                    rows[int(event.time)] = [getattr(event, c.lower(), None) for c in ("Open", "High", "Low", "Close")]
-            raw = pd.DataFrame.from_dict(rows, orient="index", columns=["Open", "High", "Low", "Close"])
+                    rows[int(event.time)] = [getattr(event, c.lower(), None) for c in ("Open", "High", "Low", "Close", "Volume")]
+            raw = pd.DataFrame.from_dict(rows, orient="index", columns=["Open", "High", "Low", "Close", "Volume"])
             raw.index = pd.to_datetime(raw.index, unit="ms", utc=True)
             if old and old.get('source','tastytrade') == source and old["days"] >= days:
                 raw = pd.concat([old["raw"], raw])
@@ -293,6 +294,8 @@ def load(item, tf, now, *, warmup=True, history_bars=None):
         want = expected.isoformat() if expected is not None else "none"
         raise ValueError(f"Incomplete {tf}: last close {last}; expected {want}")
     bars = bars.tail(1200)
+    if include_volume:
+        bars['Volume'] = aligned_volume(old['raw'], bars, cal, tf, unit)
     developing = None
     if item.get("show_developing") and tf not in ("1d", "1w") and bars.index[-1] == expected_close(cal, tf, unit, now):
         provisional = complete(old["raw"], cal, tf, unit, now, forming=True)
@@ -304,3 +307,25 @@ def load(item, tf, now, *, warmup=True, history_bars=None):
                       primary_error=old.get('primary_error'),
                       session=mode, base=base, developing=developing)
     return bars
+
+
+def aligned_volume(raw, bars, cal, tf, unit):
+    """Unknown source volume remains NaN; aggregate the exact OHLC session grid."""
+    if 'Volume' not in raw:
+        return pd.Series(float('nan'), index=bars.index)
+    volumes = pd.to_numeric(raw['Volume'], errors='coerce')
+    volumes = volumes.where((volumes >= 0) & (volumes < float('inf')))
+    values = {}
+    if tf in ('1d', '1w'):
+        daily = volumes.copy()
+        daily.index = daily.index.tz_convert('UTC').normalize().tz_localize(None)
+        for end in bars.index:
+            days = cal.index[cal.market_close == end] if tf == '1d' else cal.index[cal.index.to_period('W-FRI') == end.tz_convert('America/New_York').tz_localize(None).to_period('W-FRI')]
+            selected = daily.reindex(days)
+            values[end] = selected.sum(min_count=len(days)) if len(days) else float('nan')
+    else:
+        wanted = set(bars.index)
+        for _, end, slots in buckets(cal, MINUTES[tf], unit):
+            if end in wanted:
+                values[end] = volumes.reindex(slots).sum(min_count=len(slots))
+    return pd.Series(values, index=bars.index, dtype=float)

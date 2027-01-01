@@ -28,6 +28,8 @@ jobs:
       - run: python tests/early_wm_regression.py
       - run: python tests/trend_pullback_regression.py
       - run: python tests/journal_structure_regression.py
+      - run: python tests/price_action10_regression.py
+      - run: node --check oiapp/static/price_action10.js
       - run: python tests/scanner_help_regression.py
       - run: python tests/mother_range_regression.py
       - run: python tests/price_action_entry_regression.py
@@ -69,5 +71,3 @@ jobs:
       - run: node --check oiapp/static/app.js
       - run: node --check oiapp/static/directional_backtest.js
       - run: node --check oiapp/static/watchlist_ui.js
-
-
