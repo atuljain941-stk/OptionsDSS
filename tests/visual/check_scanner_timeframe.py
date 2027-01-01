@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[2]
-POSTS=[];DEFINITIONS=[]
+POSTS=[];DEFINITIONS=[];PRIMITIVES=[]
 QUERY='CISDThenMSS("bull", "selected", 20, 5, 0, 2, false)'
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
@@ -14,16 +14,20 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urlparse(self.path).path
   if path=='/scanner-builder':return self.send((ROOT/'templates/scanner_builder.html').read_text(),'text/html')
-  if path in ('/static/style.css','/static/theme_uplift.css','/static/panel_tools.js'):
+  if path in ('/static/style.css','/static/theme_uplift.css','/static/panel_tools.js','/static/custom_primitives.js'):
    target=ROOT/'oiapp'/path.lstrip('/');return self.send(target.read_text(),'text/css' if path.endswith('.css') else 'application/javascript')
   if path.endswith('/api/settings/timeout'):return self.send(dict(timeout_sec=120))
   if path.endswith('/api/watchlists'):return self.send(dict(watchlists=[dict(id=1,name='Options Watchlist',symbol_count=223,is_default=1)]))
   if path.endswith('/api/definitions'):return self.send(dict(definitions=DEFINITIONS))
-  if path.endswith('/api/catalog'):return self.send(dict(saved_scanners=DEFINITIONS,builtin_scanners=[],function_meta=[]))
+  if path.endswith('/api/catalog'):return self.send(dict(saved_scanners=DEFINITIONS,builtin_scanners=[],function_meta=[dict(name=r['name'],signature=r['name']+'('+r['parameters']+')',description=r['description'],return_type='value',category='My primitives',custom=True) for r in PRIMITIVES]))
+  if path.endswith('/api/custom-primitives'):return self.send(dict(primitives=PRIMITIVES))
   if path.endswith('/api/column-templates'):return self.send(dict(templates=[]))
   self.send({})
  def do_POST(self):
   path=urlparse(self.path).path;d=json.loads(self.rfile.read(int(self.headers['Content-Length'])));POSTS.append((path,d))
+  if path.endswith('/api/custom-primitives/validate'):return self.send(dict(ok=True,primitive=d))
+  if path.endswith('/api/custom-primitives'):
+   row=dict(d,revision=1);PRIMITIVES.append(row);return self.send(dict(ok=True,primitive=row))
   if path.endswith('/api/definitions'):
    row=dict(d,id=len(DEFINITIONS)+1);DEFINITIONS.append(row);return self.send(dict(ok=True,definition=row))
   if path.endswith('/api/run'):
@@ -43,6 +47,24 @@ def run(out):
    page.wait_for_function("document.querySelector('[data-pt-title*=\"Tools\"]').classList.contains('pt-on')")
    page.locator('[data-pt-title*="Tools"].pt-collapsed .pt-c').click()
    assert not POSTS,'Opening Scanner Builder must not start a scan'
+   page.locator('#customPrimitivePanel > summary').click()
+   page.wait_for_function("document.querySelector('#cp-body').value.includes('StrongCandle')")
+   page.locator('#cp-validate').click();page.wait_for_function("document.querySelector('#cp-status').textContent.includes('valid')")
+   assert all('/api/run' not in path for path,d in POSTS),'Validating a primitive must not run a scanner'
+   page.locator('#cp-save').click();page.wait_for_function("document.querySelector('#cp-status').textContent.includes('Saved StrongSRBreak')")
+   assert PRIMITIVES[0]['parameters']=='side="bear", tf="selected", bars=1, pivot=10'
+   page.wait_for_function("[...document.querySelector('#primitiveSelect').options].some(o=>o.textContent.includes('StrongSRBreak'))")
+   page.locator('#cp-insert').click();assert 'StrongSRBreak()' in page.input_value('#queryText')
+   page.locator('#customPrimitivePanel').evaluate("el=>el.scrollIntoView({block:'start'})")
+   page.screenshot(path=str(out/'custom-primitives-desktop.png'))
+   page.set_viewport_size(dict(width=390,height=844))
+   page.locator('#customPrimitivePanel').evaluate("el=>el.scrollIntoView({block:'start'})")
+   for selector in ['#cp-name','#cp-parameters','#cp-body']:
+    bounds=page.locator(selector).bounding_box();assert bounds['x']>=0 and bounds['x']+bounds['width']<=390,(selector,bounds)
+   page.screenshot(path=str(out/'custom-primitives-mobile.png'))
+   page.locator('#cp-save').scroll_into_view_if_needed();page.screenshot(path=str(out/'custom-primitives-mobile-actions.png'))
+   page.set_viewport_size(dict(width=1440,height=1050));page.locator('#customPrimitivePanel > summary').click()
+
    assert page.input_value('#timeframeSel')=='1d'
    page.fill('#queryText',QUERY);page.select_option('#timeframeSel','1h');page.click('#runBtn')
    page.wait_for_function("document.querySelector('#resultsSummary').textContent.includes('Query timeframe: 1h')")
@@ -74,3 +96,4 @@ def run(out):
  finally:server.shutdown()
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--out',type=Path,default=Path('visual-results'));run(p.parse_args().out)
+
