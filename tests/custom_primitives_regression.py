@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from scanner_timeframe_regression import engine, context, PKG, ROOT
 
 custom=importlib.import_module(PKG+'.services.custom_primitives')
@@ -103,6 +104,22 @@ class Composition(unittest.TestCase):
         for _ in range(14):q='MyRepeat('+q+')'
         with self.assertRaisesRegex(ValueError,'size/depth'):self.ns['_parse_query'](q)
 
+    def test_windows_ansi_locale_reads_registry_as_utf8_and_saves_user_definition(self):
+        # Windows cp1252 cannot decode several UTF-8 bytes in scanner source.
+        original=Path.read_text;reads=[]
+        def windows_read(path,encoding=None,errors=None):
+            reads.append(encoding)
+            return original(path,encoding=encoding or 'cp1252',errors=errors)
+        custom.builtin_names.cache_clear()
+        self.addCleanup(custom.builtin_names.cache_clear)
+        body='let bearLow = StrongCandleLow("bear", bars);\nclose < bearLow AND Shift(close, 1) >= bearLow'
+        with patch.object(Path,'read_text',windows_read):
+            self.save('CrossBelowStrongBearLow','bars=10, tf="selected"',body)
+            node=self.ns['_parse_query']('CrossBelowStrongBearLow(bars=10, tf="1d")')
+        self.assertEqual(reads,['utf-8'])
+        self.assertIn('1d',self.ns['_required_timeframes'](node))
+        self.assertEqual(custom.definitions(self.path)['crossbelowstrongbearlow']['body'],body)
+
     def test_reads_do_not_create_database_or_tables(self):
         self.assertTrue(self.evaluate('close > 1'))
         self.assertFalse(Path(self.path).exists())
@@ -110,7 +127,7 @@ class Composition(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('flask'),'Flask endpoints verified in CI')
     def test_real_http_crud_validation_and_no_scan(self):
         from flask import Flask,request,jsonify
-        tree=ast.parse((ROOT/'oiapp/scanners/scanner_builder.py').read_text())
+        tree=ast.parse((ROOT/'oiapp/scanners/scanner_builder.py').read_text(encoding='utf-8'))
         names={'api_custom_primitives_list','api_custom_primitives_validate','api_custom_primitives_save','api_custom_primitives_delete'}
         nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
         for n in nodes:n.decorator_list=[]
