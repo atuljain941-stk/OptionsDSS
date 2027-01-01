@@ -843,6 +843,12 @@ def _maybe_log_oi_shift_alert(t, live):
         pass
 
 
+@journal_bp.route('/journal/structure-alerts', methods=['GET'])
+def journal_structure_alert_status():
+    from ..services.journal_structure import status
+    return jsonify(status())
+
+
 def _scan_trade_pnr_alerts_once():
     global _trade_alert_last_run_at, _trade_alert_last_result
     if not _pnr_alerts_enabled():
@@ -5776,3 +5782,4 @@ def health_alert_state():
     }
     payload.update({"global_alert_settings": _alert_settings_payload()})
     return _jsonify_safe(payload)
+

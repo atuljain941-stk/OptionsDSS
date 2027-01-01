@@ -225,6 +225,14 @@ def warmup_requirements(root,sb,entry_tf):
             explicit=[sb._normalize_tf(a.value) for a in node.args if isinstance(a,sb.StringNode) and sb._normalize_tf(a.value) in TFS]
             tf=explicit[-1] if explicit else default;name=node.name.lower()
             if re.fullmatch(r'ema\d+',name):needs[tf]=max(needs.get(tf,2),6*int(name[3:])+2)
+            elif name in ('trendpullback','trendpullbackinfo'):
+                args=node.args[1:] if name.endswith('info') else node.args
+                def number_at(i,default):return int(args[i].value) if len(args)>i and isinstance(args[i],sb.NumberNode) else default
+                needs[tf]=max(needs.get(tf,2),number_at(2,60)+number_at(3,2)+number_at(4,1)+2*number_at(5,1)+15)
+            elif name in ('earlywmreversal','earlywmreversalinfo'):
+                args=node.args[1:] if name.endswith('info') else node.args
+                def number_at(i,default):return int(args[i].value) if len(args)>i and isinstance(args[i],sb.NumberNode) else default
+                needs[tf]=max(needs.get(tf,2),number_at(2,60)+number_at(3,1)+2*number_at(4,1)+15)
             elif name=='threecandlereversal':
                 recent=int(node.args[2].value) if len(node.args)>2 and isinstance(node.args[2],sb.NumberNode) else 1
                 needs[tf]=max(needs.get(tf,2),max(1,min(500,recent))+2)

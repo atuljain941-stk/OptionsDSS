@@ -38,6 +38,13 @@ class VolumeTests(unittest.TestCase):
         self.assertEqual([r['strike'] for r in p['rows']],[100,102])
         self.assertEqual(p['quality'],'UNAVAILABLE')
 
+    def test_missing_whole_strike_remains_visible_with_expected_window(self):
+        rows=[dict(strike=100,type='call',session_volume=5),dict(strike=100,type='put',session_volume=7)]
+        expected=[dict(strike=k,type=side) for k in (100,101) for side in ('call','put')]
+        result=volume.by_strike(rows,expected_rows=expected)
+        self.assertEqual(result['expected_contracts'],4);self.assertEqual(result['observed_contracts'],2)
+        self.assertEqual(result['rows'][1],dict(strike=101,call=None,put=None));self.assertEqual(result['quality'],'PARTIAL')
+
     def test_true_zero_is_complete_but_ratio_undefined_without_calls(self):
         p=volume.by_strike([dict(strike=100,type=k,session_volume=0) for k in ('call','put')])
         self.assertEqual(p['quality'],'COMPLETE');self.assertIsNone(p['put_call_ratio'])

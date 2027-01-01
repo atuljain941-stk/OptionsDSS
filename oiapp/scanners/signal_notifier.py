@@ -50,7 +50,7 @@ _WATCHER_STARTED = False
 _WATCHER_LOCK = threading.Lock()
 _WATCHER_TICK_SEC = 30  # how often the background loop wakes up to check sources
 
-SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns", "impulse_cisd", "earnings_swing", "ema_context", "cvd_capture")
+SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns", "impulse_cisd", "earnings_swing", "ema_context", "cvd_capture", "pa10")
 
 
 # ── DB helpers ──────────────────────────────────────────────────────────
@@ -1126,6 +1126,9 @@ def create_source(payload: Dict[str, Any]) -> Dict[str, Any]:
     if kind=='ema_context':
         from ..services.ema_context import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload.get('query_text') or '{}'))))
+    if kind=='pa10':
+        from ..services.price_action10.service import normalize_payload
+        payload=normalize_payload(payload)
     if kind=='cvd_capture':
         from ..services.cvd import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload.get('query_text') or '{}'))))
@@ -1198,6 +1201,9 @@ def update_source(source_id: int, payload: Dict[str, Any]) -> Optional[Dict[str,
     if existing['kind']=='ema_context' and 'query_text' in payload:
         from ..services.ema_context import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload['query_text'] or '{}'))))
+    if existing['kind']=='pa10':
+        from ..services.price_action10.service import normalize_payload
+        payload=normalize_payload(payload,existing)
     if existing['kind']=='cvd_capture' and 'query_text' in payload:
         from ..services.cvd import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload['query_text'] or '{}'))))
@@ -1299,6 +1305,9 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
                 source_id=sid,
                 source_label=label,
             )
+        elif kind == "pa10":
+            from ..services.price_action10.service import run
+            result=run(source,dry_run=dry_run or not scheduled,scheduled=scheduled)
         elif kind == "cvd_capture":
             from ..services.cvd import run
             result=run(source,dry_run=dry_run or not scheduled,scheduled=scheduled)
@@ -1377,14 +1386,14 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
-    if result.get('ok') and kind not in ('ema_context','cvd_capture'):
+    if result.get('ok') and kind not in ('ema_context','cvd_capture','pa10'):
         warning = scan_prices.partial_warning(result.get('prices') or scan_prices.summary())
         if warning:
             result.update(partial=True,warning=warning)
     if scheduled and not dry_run and sid is not None:
         from ..services.job_failures import has_failure,describe
         if has_failure(result):result.setdefault('warning',describe(result))
-    if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd','earnings_swing','ema_context','cvd_capture') or scheduled):
+    if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd','earnings_swing','ema_context','cvd_capture','pa10') or scheduled):
         _mark_source_run(sid, int(result.get("sent") or 0), result.get('warning') if result.get("ok") else result.get("error"))
     if scheduled and not dry_run and sid is not None:
         from ..services.job_failures import report_source
@@ -1552,6 +1561,15 @@ def _watcher_loop(app):
     while True:
         try:
             cfg = get_config()
+            # Built-in journal structure warnings need no configured source.
+            # A single bounded worker shares symbol/timeframe reads and honors
+            # the existing global switch without enabling unrelated scanners.
+            if cfg['enabled']:
+                try:
+                    from ..services.journal_structure import maybe_run
+                    maybe_run(app)
+                except Exception:
+                    app.logger.exception('Journal structure worker unavailable')
             # Operational failure notices remain deliverable with scanners off.
             # Do not activate any source or unrelated scheduled work.
             try:
@@ -2238,3 +2256,4 @@ def _run_pattern_source(source, dry_run):
                 c.executemany("UPDATE pattern_alert_trials SET delivery=? WHERE id=?", [("sent" if ok else "failed",item[0]) for item in batch]);c.commit()
         for _,_,entry in batch:entry.update(telegram_ok=ok,telegram_error=delivery_error)
     return {"ok":True,"sent":sum(a["telegram_ok"] for a in alerts),"candidates":len(alerts),"alerts":alerts,"preview":dry_run}
+

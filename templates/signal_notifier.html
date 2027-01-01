@@ -365,7 +365,7 @@
         <div class="sn-kind-tab active" data-kind="trade_scanner">Trade Opportunity Scanner</div>
         <div class="sn-kind-tab" data-kind="dashboard_tile">Scanner Dashboard Tile</div>
         <div class="sn-kind-tab" data-kind="scanner_query">Scanner Query</div>
-        <div class="sn-kind-tab" data-kind="swing_positioning">Swing Positioning Scanner</div><div class="sn-kind-tab" data-kind="mrt_scanner">Level Trades</div><div class="sn-kind-tab" data-kind="impulse_cisd">Impulse &amp; CISD</div><div class="sn-kind-tab" data-kind="earnings_swing">Earnings continuation</div><div class="sn-kind-tab" data-kind="price_patterns">Price Action Patterns</div>
+        <div class="sn-kind-tab" data-kind="swing_positioning">Swing Positioning Scanner</div><div class="sn-kind-tab" data-kind="mrt_scanner">Level Trades</div><div class="sn-kind-tab" data-kind="impulse_cisd">Impulse &amp; CISD</div><div class="sn-kind-tab" data-kind="earnings_swing">Earnings continuation</div><div class="sn-kind-tab" data-kind="price_patterns">Price Action Patterns</div><div class="sn-kind-tab" data-kind="pa10">Price Action 10 + Strong Candle</div>
       </div>
 
       <div class="sn-field">
@@ -419,6 +419,11 @@
         </div>
       </div>
 
+      <div id="sn-kind-pa10" class="sn-kind-panel" style="display:none">
+        <div id="sn-pa10-editor">Select this source type to load settings.</div>
+        <p class="sn-help">Use the shared controls above for refresh, check frequency, run window and candle session. A one-minute interval is recommended for candle-close monitoring; sparse schedules can miss signals. Regular/extended windows include a five-minute final-candle grace period. With live refresh off, this scanner only uses a shared cache already read after the latest candle close; missing fresh cache is reported and never fetched silently.</p>
+        <a id="sn-pa10-open" href="/price-action-10/" target="_blank" rel="noopener">Open scanner charts, rules &amp; paper outcomes</a>
+      </div>
       <div id="sn-kind-trade_scanner" class="sn-kind-panel">
         <div class="sn-row2">
           <div class="sn-field">
@@ -559,7 +564,8 @@
     </div>
   </div>
 
-  <script src="/static/signal_notifier.js?v=20261222-source-policy"></script>
+  <script src="/static/signal_notifier.js?v=20270101-pa10"></script>
   <script src="/static/panel_tools.js"></script>
 </body>
 </html>
+

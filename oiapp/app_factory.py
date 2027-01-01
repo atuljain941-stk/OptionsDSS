@@ -758,6 +758,8 @@ def create_app():
     app.register_blueprint(earnings_swing_bp)
 
     from .scanners.command_center import bp as command_center_bp
+    from .scanners.price_action10 import bp as price_action10_bp
+    app.register_blueprint(price_action10_bp)
     app.register_blueprint(command_center_bp)
     from .scanners.oi_reliability import bp as oi_reliability_bp
     app.register_blueprint(oi_reliability_bp)

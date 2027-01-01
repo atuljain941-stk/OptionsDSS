@@ -228,30 +228,56 @@ def resolve(item, now):
     return contract
 
 
-def load(item, tf, now, *, warmup=True):
-    """One bounded snapshot per base stream per minute; warm reads request deltas."""
+def load(item, tf, now, *, warmup=True, history_bars=None, include_volume=False, history_days=None, output_bars=1200, cache_only=False):
+    """Refresh before source evaluation; reuse a base stream only within that run."""
+    from . import alert_source_policy
+    source_policy = alert_source_policy.current()
+    cache_only = cache_only or bool(source_policy and not source_policy.get("refresh_before_run", True))
+    reads = alert_source_policy.fresh_reads()
+    force = bool(source_policy.get("refresh_before_run") and not cache_only)
     from .tastytrade_feed import feed
     contract = resolve(item, now)
     width = MINUTES[tf]
     base = base_interval(tf)
     unit = MINUTES[base]
     count = 650 if warmup else 120
+    if history_bars is not None:
+        if type(history_bars) is not int or not 20 <= history_bars <= 650:
+            raise ValueError('history_bars must be an integer from 20 to 650')
+        count = history_bars
     mode = session_mode(item, tf)
     daily_minutes = 1380 if mode == "futures" else 960 if mode == "extended" else 390
     days = max(10, math.ceil(count*width/daily_minutes*1.8))
     if tf == "1d":
-        days = 1200
+        days = 1200 if history_bars is None else max(45, math.ceil(count*1.8))
     if tf == "1w":
         days = 4600
+    if history_days is not None:
+        if type(history_days) is not int or not 1 <= history_days <= 5000:
+            raise ValueError('history_days must be an integer from 1 to 5000')
+        days = max(days, history_days)
+    if type(output_bars) is not int or not 60 <= output_bars <= 16000:
+        raise ValueError('output_bars must be an integer from 60 to 16000')
     key = (contract, base, item["calendar"], mode)
     old = _cache.get(key)
+    run_due = force and (reads is None or reads.get(key) is not old or old is None)
+    need_volume = include_volume and old is not None and ('Volume' not in old['raw'] or old['raw']['Volume'].tail(30).isna().any())
     ttl = max(15, min(60, int(item.get("refresh", 60))))
     # A larger setup timeframe may require more history than an earlier read.
-    if old and now.timestamp()-old["fetched"] < 60 and old.get("error"):
+    if not run_due and old and now.timestamp()-old["fetched"] < 60 and old.get("error"):
         raise ValueError(old["error"])
-    if not old or now.timestamp()-old["fetched"] >= ttl or old["days"] < days:
+    cal = schedule(item, now, days+10, tf=tf)
+    cut = pd.Timestamp(now)-pd.Timedelta(seconds=5)
+    expected = expected_close(cal, tf, unit, cut)
+    # A forming candle cached just BEFORE its close must never become a final
+    # signal merely because time passed. Read again after the close/grace.
+    close_due = bool(old and expected is not None and old['fetched'] < expected.timestamp()+5)
+    refresh_needed = run_due or need_volume or not old or old['days'] < days or close_due or (not cache_only and now.timestamp()-old['fetched'] >= ttl)
+    if cache_only and refresh_needed:
+        raise ValueError('Fresh completed candles are not cached; enable live refresh or update the shared candle feed')
+    if refresh_needed:
         full_start = start = now-timedelta(days=days)
-        if old and old.get('source','tastytrade') == 'tastytrade' and old["days"] >= days and not old["raw"].empty:
+        if old and not need_volume and old.get('source','tastytrade') == 'tastytrade' and old["days"] >= days and not old["raw"].empty:
             start = old["raw"].index[-1].to_pydatetime()-timedelta(minutes=unit*2)
         try:
             from .price_fallback import candle_events
@@ -261,15 +287,19 @@ def load(item, tf, now, *, warmup=True):
             rows = {}
             for event in events:
                 if event.time:
-                    rows[int(event.time)] = [getattr(event, c.lower(), None) for c in ("Open", "High", "Low", "Close")]
-            raw = pd.DataFrame.from_dict(rows, orient="index", columns=["Open", "High", "Low", "Close"])
+                    rows[int(event.time)] = [getattr(event, c.lower(), None) for c in ("Open", "High", "Low", "Close", "Volume")]
+            raw = pd.DataFrame.from_dict(rows, orient="index", columns=["Open", "High", "Low", "Close", "Volume"])
             raw.index = pd.to_datetime(raw.index, unit="ms", utc=True)
+            if raw.empty:
+                raise ValueError("Provider returned no candles")
             if old and old.get('source','tastytrade') == source and old["days"] >= days:
                 raw = pd.concat([old["raw"], raw])
                 raw = raw[~raw.index.duplicated(keep="last")]
             old = dict(raw=raw.sort_index().tail(16000), days=days, fetched=now.timestamp(),
                        source=source, primary_error=primary_error)
             _cache[key] = old
+            if force and reads is not None:
+                reads[key] = old
         except Exception as exc:
             _cache[key] = dict(raw=old["raw"] if old else pd.DataFrame(), days=0,
                                fetched=now.timestamp(), error="Provider unavailable: "+type(exc).__name__)
@@ -280,15 +310,14 @@ def load(item, tf, now, *, warmup=True):
     for stale in list(_cache):
         if now.timestamp()-_cache[stale]["fetched"] > 86400:
             del _cache[stale]
-    cal = schedule(item, now, days+10, tf=tf)
-    cut = pd.Timestamp(now)-pd.Timedelta(seconds=5)
     bars = complete(old["raw"], cal, tf, unit, cut)
-    expected = expected_close(cal, tf, unit, cut)
     if bars.empty or expected is None or bars.index[-1] != expected:
         last = bars.index[-1].isoformat() if len(bars) else "none"
         want = expected.isoformat() if expected is not None else "none"
         raise ValueError(f"Incomplete {tf}: last close {last}; expected {want}")
-    bars = bars.tail(1200)
+    bars = bars.tail(output_bars)
+    if include_volume:
+        bars['Volume'] = aligned_volume(old['raw'], bars, cal, tf, unit)
     developing = None
     if item.get("show_developing") and tf not in ("1d", "1w") and bars.index[-1] == expected_close(cal, tf, unit, now):
         provisional = complete(old["raw"], cal, tf, unit, now, forming=True)
@@ -300,3 +329,26 @@ def load(item, tf, now, *, warmup=True):
                       primary_error=old.get('primary_error'),
                       session=mode, base=base, developing=developing)
     return bars
+
+
+def aligned_volume(raw, bars, cal, tf, unit):
+    """Unknown source volume remains NaN; aggregate the exact OHLC session grid."""
+    if 'Volume' not in raw:
+        return pd.Series(float('nan'), index=bars.index)
+    volumes = pd.to_numeric(raw['Volume'], errors='coerce')
+    volumes = volumes.where((volumes >= 0) & (volumes < float('inf')))
+    values = {}
+    if tf in ('1d', '1w'):
+        daily = volumes.copy()
+        daily.index = daily.index.tz_convert('UTC').normalize().tz_localize(None)
+        for end in bars.index:
+            days = cal.index[cal.market_close == end] if tf == '1d' else cal.index[cal.index.to_period('W-FRI') == end.tz_convert('America/New_York').tz_localize(None).to_period('W-FRI')]
+            selected = daily.reindex(days)
+            values[end] = selected.sum(min_count=len(days)) if len(days) else float('nan')
+    else:
+        wanted = set(bars.index)
+        for _, end, slots in buckets(cal, MINUTES[tf], unit):
+            if end in wanted:
+                values[end] = volumes.reindex(slots).sum(min_count=len(slots))
+    return pd.Series(values, index=bars.index, dtype=float)
+

@@ -33,6 +33,12 @@ def run(source, dry_run=True, scheduled=False, path=None, now=None, adapter=None
                 c.execute('INSERT INTO es_runs VALUES(?,?,?,NULL,?,NULL)',(run_id,sid,calendar.iso(now),'running'))
         if adapter is None and cfg['live_quotes']:
             names = data.quote_refresh_order(names,path)
+        if adapter is None:
+            from .. import alert_source_policy, scan_prices
+            if alert_source_policy.current().get('refresh_before_run'):
+                # Resolve required context before evaluating any price condition.
+                sectors = [data.sector_for(symbol,cfg)[0] for symbol in names]
+                scan_prices.prepare([cfg['benchmark'],*names,*[s for s in sectors if s]])
         loader = adapter or data
         cache,rows,errors = {},[],[]
         live_calls = 0
@@ -253,3 +259,4 @@ def maybe_maintenance(sources):
         start_job('maintenance')
     except RuntimeError:
         pass
+

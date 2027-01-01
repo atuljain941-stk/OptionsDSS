@@ -109,10 +109,13 @@ class TestScanPrices(TestCase):
             self.assertEqual(result["results"][0]["close"],101)
             self.assertEqual(result["errors"][0]["symbol"],"B")
             self.assertFalse(prices.active())
+            # A second checked run must fetch again even inside the cache TTL.
+            self.assertEqual(sb.api_run()["refresh"]["refreshed"],2)
+            self.assertEqual(self.download.call_count,2)
             payload["refresh_prices_and_indicators"]=False
             stack.enter_context(patch.object(sb,"_history",return_value=raw))
             self.assertEqual(sb.api_run()["count"],0)
-            self.assertEqual(self.download.call_count,1)
+            self.assertEqual(self.download.call_count,2)
 
 
 class TestNativeIntraday(TestCase):
@@ -160,12 +163,20 @@ class TestNativeIntraday(TestCase):
             self.assertTrue(all(len(f)==12 for f in result))
             self.assertEqual(fetch.call_count,1)
 
-    def test_another_source_reuses_same_completed_native_candle(self):
+    def test_another_source_refreshes_even_with_same_completed_native_candle(self):
         with patch.object(prices.yf,'download',return_value=self.raw) as fetch:
             prices.native_intraday('SPY','5m')
             prices._active.get()['items']['SPY']={'quote':{'observed':self.now.isoformat()}}
             a=prices.native_intraday('SPY','5m')
-            self.assertEqual(len(a),12);self.assertEqual(fetch.call_count,1)
+            self.assertEqual(len(a),12);self.assertEqual(fetch.call_count,2)
+
+    def test_failed_forced_native_refresh_cannot_reuse_prior_run(self):
+        with patch.object(prices.yf,'download',return_value=self.raw):
+            prices.native_intraday('SPY','5m')
+        prices._active.get()['items']['SPY']={'quote':{'observed':self.now.isoformat()}}
+        with patch.object(prices.yf,'download',side_effect=TimeoutError),self.assertRaises(TimeoutError):
+            prices.native_intraday('SPY','5m')
+        self.assertNotIn('5m',prices._active.get()['items']['SPY']['native_intraday'])
 
     def test_next_closed_bucket_refreshes_only_tail_and_merges_prior_history(self):
         with patch.object(prices.yf,'download',return_value=self.raw):
@@ -189,3 +200,4 @@ class TestNativeIntraday(TestCase):
         with patch.object(prices.alert_source_policy,'current',return_value={'candle_session':'extended'}),patch.object(prices,'_extended_calendar',return_value=extended),patch.object(prices.yf,'download',return_value=raw) as fetch:
             a=prices.native_intraday('SPY','15m')
             self.assertEqual(a.index[-1],at('04:45'));self.assertTrue(fetch.call_args.kwargs['prepost'])
+

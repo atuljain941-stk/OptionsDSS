@@ -25,6 +25,11 @@ jobs:
       - run: python tests/mtf_sweep_cisd_regression.py
       - run: python tests/price_action_patterns_regression.py
       - run: python tests/three_candle_reversal_regression.py
+      - run: python tests/early_wm_regression.py
+      - run: python tests/trend_pullback_regression.py
+      - run: python tests/journal_structure_regression.py
+      - run: python tests/price_action10_regression.py
+      - run: node --check oiapp/static/price_action10.js
       - run: python tests/scanner_help_regression.py
       - run: python tests/mother_range_regression.py
       - run: python tests/price_action_entry_regression.py
@@ -50,6 +55,7 @@ jobs:
       - run: python tests/strike_snapshots_regression.py
       - run: python tests/pin_references_regression.py
       - run: python tests/strike_volume_regression.py
+      - run: python tests/gex_regime_visibility_regression.py
       - run: python -m unittest discover -s tests -p execution_rsi_regression.py
       - run: python tests/gex_refresh_regression.py
       - run: python tests/gex_routes_regression.py
@@ -65,5 +71,3 @@ jobs:
       - run: node --check oiapp/static/app.js
       - run: node --check oiapp/static/directional_backtest.js
       - run: node --check oiapp/static/watchlist_ui.js
-
-
