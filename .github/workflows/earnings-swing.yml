@@ -26,6 +26,7 @@ jobs:
       - run: python tests/price_action_patterns_regression.py
       - run: python tests/three_candle_reversal_regression.py
       - run: python tests/early_wm_regression.py
+      - run: python tests/trend_pullback_regression.py
       - run: python tests/scanner_help_regression.py
       - run: python tests/mother_range_regression.py
       - run: python tests/price_action_entry_regression.py
