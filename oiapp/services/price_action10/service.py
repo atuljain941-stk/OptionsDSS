@@ -36,6 +36,7 @@ def notifier():
 
 def policy(src,cfg):
     logical={k:v for k,v in cfg.items() if k not in ('telegram','setup_alerts','refresh_gex')}
+    if 11 not in cfg['setups']:logical.pop('level_lookback_days',None)
     return hashlib.sha256(json.dumps([engine.VERSION,src.get('watchlist_id') or '',logical],sort_keys=True).encode()).hexdigest()
 
 
@@ -184,22 +185,34 @@ def run(src,dry_run=False,scheduled=False,loader=None,clock=None,gamma_loader=No
             if not dry_run and prior.get('policy')==pol and prior.get('bar_close')==pd.Timestamp(expected).isoformat() and not prior.get('data_error'):return dict(prior,_cached=True)
             frames={}
             def frame(tf):
-                if tf not in frames:frames[tf]=load(symbol,cfg,now,tf,volume=bool(cfg['volume_ratio'] and tf==cfg['timeframe']))
+                if tf not in frames:frames[tf]=load(symbol,cfg,now,tf,volume=bool((cfg['volume_ratio'] or 11 in cfg['setups']) and tf==cfg['timeframe']))
                 return frames[tf]
             bars=frame(cfg['timeframe'])
             if bars.index[-1]!=expected:raise ValueError('Latest completed candle is stale')
-            ext=data.external(symbol,cfg,now,frame)
-            patterns,_=engine.detect(bars,cfg,ext)
-            gamma=(gamma_loader or data.gamma)(symbol,float(bars.Close.iloc[-1]),cfg,now) if patterns else engine.gamma_read(None,now,cfg)
-            htf=engine.stats(frame(cfg['htf']))['regime'] if patterns and cfg['htf']!='off' else None
+            context_errors=[]
+            try:ext=data.external(symbol,cfg,now,frame)
+            except Exception as exc:
+                ext={};context_errors.append('Magnet context unavailable: '+str(exc)[:120])
+            patterns,precontext=engine.detect(bars,cfg,ext)
+            if cfg['setups']==[11] and 'unavailable' in precontext.get('strong_candle',{}).get('state','').lower():
+                context_errors.append(precontext['strong_candle']['state'])
+            try:gamma=(gamma_loader or data.gamma)(symbol,float(bars.Close.iloc[-1]),cfg,now) if patterns else engine.gamma_read(None,now,cfg)
+            except Exception as exc:gamma=dict(engine.gamma_read(None,now,cfg),note='GEX unavailable: '+type(exc).__name__)
+            htf=None
+            if patterns and cfg['htf']!='off':
+                try:htf=engine.stats(frame(cfg['htf']))['regime']
+                except Exception as exc:context_errors.append('Higher timeframe unavailable: '+str(exc)[:120])
             volume=None
             if cfg['volume_ratio'] and 'Volume' in bars:
                 history=bars.Volume.iloc[-21:-1]
                 if history.notna().all() and len(history)==20 and history.mean()>0 and pd.notna(bars.Volume.iloc[-1]):volume=float(bars.Volume.iloc[-1]/history.mean())
             baseline=not prior or prior.get('policy')!=pol
             changed=not prior.get('bar_close') or pd.Timestamp(prior['bar_close'])<bars.index[-1]
-            row=engine.analyze(bars,cfg,prior if not baseline else None,gamma,htf,ext,volume,can_arm=not dry_run and not baseline and changed and symbol in members)
-            row.update(symbol=symbol,policy=pol,baseline=baseline,checked_at=now.isoformat(),gamma=gamma,external=ext,data_error=None)
+            row=engine.analyze(bars,cfg,prior if not baseline else None,gamma,htf,ext,volume,can_arm=not dry_run and not baseline and changed and symbol in members and not context_errors)
+            if context_errors:
+                for match in row['matches']:match['status']='Blocked';match['blocked'].extend(context_errors)
+                row['risk_note']='New setups withheld: '+'; '.join(context_errors)
+            row.update(symbol=symbol,policy=pol,baseline=baseline,checked_at=now.isoformat(),gamma=gamma,external=ext,data_error=None,context_errors=context_errors)
             if symbol.startswith('/'):
                 if row.get('plan'):row['plan']['units']=None
                 for e in row['events']:e['units']=None
@@ -217,6 +230,8 @@ def run(src,dry_run=False,scheduled=False,loader=None,clock=None,gamma_loader=No
                 try:
                     row=future.result();cached=row.pop('_cached',False)
                     result['cached']+=cached;result['rows'].append(row);result['scanned']+=1
+                    if row.get('data_error'):result['errors'].append(dict(symbol=symbol,error=row['data_error']))
+                    if row.get('context_errors'):result['errors'].append(dict(symbol=symbol,error='; '.join(row['context_errors'])))
                     if not dry_run and not cached:result['queued']+=persist(src,cfg,symbol,row,prior,now,symbol in members)
                 except Exception as exc:
                     error=dict(symbol=symbol,error=str(exc)[:300]);result['errors'].append(error)

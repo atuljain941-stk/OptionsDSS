@@ -11,8 +11,9 @@ import types
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[2]
-pkg=types.ModuleType('_pa10_ui');pkg.__path__=[str(ROOT/'oiapp/services/price_action10')];sys.modules[pkg.__name__]=pkg
-engine=importlib.import_module('_pa10_ui.engine');book=importlib.import_module('_pa10_ui.playbook')
+for suffix,path in [('',ROOT/'oiapp'),('.services',ROOT/'oiapp/services')]:
+    pkg=types.ModuleType('_pa10_ui'+suffix);pkg.__path__=[str(path)];sys.modules[pkg.__name__]=pkg
+engine=importlib.import_module('_pa10_ui.services.price_action10.engine');book=importlib.import_module('_pa10_ui.services.price_action10.playbook')
 sys.path.insert(0,str(ROOT/'tests'));from pa10_fixtures import fixtures
 DATA=fixtures();POSTS=[]
 CFG=engine.config();MONITORS=[];SOURCE=None
@@ -52,7 +53,7 @@ def run(out):
             page.on('pageerror',lambda e:errors.append(str(e)));page.goto(f'http://127.0.0.1:{server.server_port}/')
             page.wait_for_selector('[data-pa-setup]');page.wait_for_function('document.querySelector("#pa-timeframe").value==="5m"')
             assert len(POSTS)==0,'Opening page must not start scan/save/send'
-            assert page.locator('[data-pa-setup]').count()==10
+            assert page.locator('[data-pa-setup]').count()==11
             page.select_option('#pa-universe','watchlist');assert page.locator('#pa-watchlist').is_visible()
             page.select_option('#pa-watchlist','1');page.fill('#pa-label','Options PA10');page.check('#pa-enabled')
             page.select_option('#pa-timeframe','1h');page.select_option('#pa-session','extended');page.select_option('#pa-gex_mode','strict')
@@ -64,7 +65,7 @@ def run(out):
             assert POSTS[-1][0].endswith('/preview');assert page.locator('#pa-rows tr').count()==3
             page.locator('[data-pa-row="0"]').click();assert page.locator('#pa-chart svg').is_visible()
             assert page.locator('#pa-details').text_content()
-            page.locator('#pa-playbook summary').first.click();assert page.locator('#pa-rules .rule').count()==10
+            page.locator('#pa-playbook summary').first.click();assert page.locator('#pa-rules .rule').count()==11
             page.locator('#pa-rules .rule summary').first.click()
             assert 'trend line' in page.locator('#pa-rules .rule').first.text_content()
             for width,height in [(1440,1050),(390,844)]:

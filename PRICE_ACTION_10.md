@@ -1,6 +1,6 @@
 # Price Action 10
 
-Dedicated page: `/price-action-10/`, also linked under Tools → Price Action 10. This is an explicit, rules-based approximation of the requested ten discretionary concepts, not a claim that qualitative chart reading has one uniquely correct algorithm. Thresholds are declared defaults; no win-rate or profitability claim is made.
+Dedicated page: `/price-action-10/`, also linked under Tools → Price Action 10. This is an explicit, rules-based approximation of the requested ten discretionary concepts plus the app StrongCandle swing-break setup, not a claim that qualitative chart reading has one uniquely correct algorithm. Thresholds are declared defaults; no win-rate or profitability claim is made.
 
 ## Use the page
 
@@ -30,7 +30,7 @@ An entry/exit event is an underlying-price paper observation made after a candle
 
 ### Signal
 
-Directional real body ≥60% of bar range; close within outer 25% in its direction. Both are configurable.
+Original ten setups: directional real body ≥60% of bar range; close within outer 25% in its direction. Both are configurable. The additional swing-break setup uses the existing app StrongCandle move/volume definition instead.
 
 ### Context
 
@@ -79,7 +79,7 @@ Alerts are completed-bar observations, including trigger/exit crossings seen ins
 3. Is this a signal awaiting a trigger, or did the next candle actually trigger?
 4. Where is structural invalidation, and does the real target justify the risk?
 
-## The ten setups
+## The original ten setups and additional swing break
 
 ### 1. Major Trend Reversal
 
@@ -241,11 +241,27 @@ Alerts are completed-bar observations, including trigger/exit crossings seen ins
 
 **Failure:** A line is not automatically support. Require breakout first, then retest and response; skip when a nearby magnet destroys blended R.
 
+### 11. Strong Candle · Swing Level Break
+
+**Discretionary:** An exceptional directional candle closes through the last confirmed swing high or low, rather than just probing it with a wick.
+
+**Quantitative:** Use the app StrongCandle exactly: absolute close-to-close percentage move ≥2 × EMA(abs(close-to-close percentage move),60), and volume / EMA(volume,20) >1. The existing EMA baselines include the signal candle. Search the most recent confirmed swing high (bull) or low (bear) whose pivot is within X calendar days; default X=20. The pivot requires two closed bars on each side before the signal. Previous close must be on the unbroken side and signal close beyond the level. No arbitrary range/EMA level is substituted.
+
+**Stop:** Beyond the strong candle low/high or 0.1 ATR back inside the broken swing level, whichever is farther, then buffer.
+
+**Target:** Project the last known swing high–low span from the broken level; nearer observed magnets can reduce T1.
+
+**Invalidation:** No confirmed swing in X days, missing strength/volume data, no true close-cross, failed next-bar trigger, or insufficient reward/risk.
+
+**Gamma:** Strict: negative gamma, for either bullish or bearish continuation.
+
+**Failure:** A large-looking bar alone is not the app StrongCandle condition. Do not replace the latest confirmed swing with an older convenient one. Missing volume cannot confirm this extra setup. Intraday X is bounded to 30 calendar days; daily/weekly X to 365.
+
 ## Monitoring, data and operational limits
 
 - Saved sources use kind `pa10` in Signal Notifier. The page supplies its native editor; manual source tests are previews. No other scanner or source is enabled by this change.
 - Scheduled checks run about every minute through the existing notifier loop, subject to other work. Only a new expected exchange-close timestamp needs a data refresh. A source uses a cross-process lease, at most four concurrent symbol reads, at most 40 symbols per bounded pass and a rotating cursor. Large universes can take several passes. The page reports checked/total coverage and data errors; it does not promise every symbol every minute. Use smaller watchlists for fast intraday timeframes.
-- Prices use the existing Tastytrade candle reader and configured Yahoo fallback. Recent OHLC is aligned to exchange sessions and checked against the latest 100 expected completed closes. Incomplete/stale data suppresses new signals and revokes stale pending delivery. An active paper plan whose previous candle is no longer in the available history is flagged for reconciliation, never given a fabricated exit.
+- Prices use the existing Tastytrade candle reader and configured Yahoo fallback. Recent OHLC is aligned to exchange sessions and checked against the latest 100 expected completed closes. The extra StrongCandle scan requests up to 500 warmup candles and the configured X-calendar-day window; missing longer-window history withholds that extra setup while valid original setups remain available. Intraday X is bounded to 30 calendar days; daily/weekly X to 365. A genuine recent swing is required; an older convenient level is never substituted. The app StrongCandle series are shared directly with Scanner Builder, preserving its existing 60/20 EMA formulas. Incomplete/stale data suppresses new signals and revokes stale pending delivery. An active paper plan whose previous candle is no longer in the available history is flagged for reconciliation, never given a fabricated exit.
 - Optional volume aggregates exactly the same source slots as OHLC. Missing volume remains unknown and blocks an enabled relative-volume filter. Existing callers retain their previous OHLC-only output by default.
 - Higher-timeframe alignment is optional and requires an actual higher timeframe. The 5m/60m EMA20 magnet option fetches those frames explicitly; otherwise only already-requested EMA frames are reused. Daily/weekly stock candles use their regular-session close. Supported futures use their exchange calendars. Opening reversal is regular-session 2m/5m/15m only.
 - Gamma is evaluated at the signal observation, stored with its timestamp/expiry and frozen in the plan. It is not retroactively assigned to old historical bars. Qualified inputs must be at most 120 seconds old, have valid positive gross exposure and a current/future expiry. Default Advisory mode annotates; Strict requires the documented supportive relationship. With refresh off, only already-cached canonical inputs are considered. With refresh on, the app refreshes only matching candidates for a known saved/listed expiry; unsupported or unverifiable input stays unknown.

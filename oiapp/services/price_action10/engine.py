@@ -12,13 +12,13 @@ import pandas as pd
 
 VERSION='pa10-v1'
 TFS=('2m','5m','15m','1h','2h','4h','1d','1w')
-NAMES={1:'Major Trend Reversal',2:'Final Flag',3:'Breakout',4:'High 2 / Low 2 Flag',5:'Wedge',6:'Channel',7:'Measured Move',8:'Trading Range Reversal',9:'Opening Reversal',10:'Magnets'}
+NAMES={1:'Major Trend Reversal',2:'Final Flag',3:'Breakout',4:'High 2 / Low 2 Flag',5:'Wedge',6:'Channel',7:'Measured Move',8:'Trading Range Reversal',9:'Opening Reversal',10:'Magnets',11:'Strong Candle · Swing Level Break'}
 # These are declared defaults, not fitted profitability claims.
 DEFAULTS=dict(timeframe='5m',session='regular',setups=list(NAMES),symbols=['SPY','QQQ','IWM'],
     htf='off',volume_ratio=0.,gex_mode='advisory',refresh_gex=False,gex_neutral_pct=5.,
     signal_body=.6,close_edge=.25,buffer_atr=.02,min_tick=.01,min_rr=1.5,
     account=0.,risk_pct=.5,portfolio_risk_pct=2.,daily_loss_r=3.,max_hold=20,
-    telegram=True,setup_alerts=True,ema_magnets=False)
+    telegram=True,setup_alerts=True,ema_magnets=False,level_lookback_days=20)
 
 
 def config(body=None):
@@ -32,17 +32,20 @@ def config(body=None):
     if c['htf']!='off' and TFS.index(c['htf'])<=TFS.index(c['timeframe']):raise ValueError('Higher timeframe must exceed the signal timeframe')
     for k,lo,hi in [('volume_ratio',0,5),('gex_neutral_pct',0,25),('signal_body',.5,.95),('close_edge',.05,.4),
         ('buffer_atr',0,.5),('min_tick',.000001,100),('min_rr',1.5,5),('account',0,1e10),('risk_pct',.05,1),
-        ('portfolio_risk_pct',.1,5),('daily_loss_r',1,10),('max_hold',2,200)]:
+        ('portfolio_risk_pct',.1,5),('daily_loss_r',1,10),('max_hold',2,200),('level_lookback_days',1,365)]:
         try:v=float(c[k])
         except (TypeError,ValueError):raise ValueError('Invalid '+k) from None
         if isinstance(c[k],bool) or not math.isfinite(v) or not lo<=v<=hi:raise ValueError(f'{k} must be {lo}–{hi}')
         c[k]=v
     if c['max_hold']!=int(c['max_hold']):raise ValueError('max_hold must be an integer')
     c['max_hold']=int(c['max_hold'])
+    if c['level_lookback_days']!=int(c['level_lookback_days']):raise ValueError('Swing lookback days must be an integer')
+    c['level_lookback_days']=int(c['level_lookback_days'])
+    if c['timeframe'] not in ('1d','1w') and c['level_lookback_days']>30:raise ValueError('Intraday swing-day window is bounded to 30 calendar days')
     if c['portfolio_risk_pct']<c['risk_pct']:raise ValueError('Portfolio cap must cover one trade')
     for k in ('telegram','setup_alerts','refresh_gex','ema_magnets'):
         if type(c[k]) is not bool:raise ValueError('Invalid '+k+' switch')
-    if not isinstance(c['setups'],list) or not c['setups'] or any(type(x) is not int or x not in NAMES for x in c['setups']):raise ValueError('Select setups 1–10')
+    if not isinstance(c['setups'],list) or not c['setups'] or any(type(x) is not int or x not in NAMES for x in c['setups']):raise ValueError('Select setups 1–11')
     c['setups']=sorted(set(c['setups']))
     symbols=c['symbols'].split(',') if isinstance(c['symbols'],str) else c['symbols']
     if not isinstance(symbols,list) or len(symbols)>300:raise ValueError('Use up to 300 symbols or a watchlist')
@@ -167,6 +170,28 @@ def detect(bars,c,external=None):
                 target=float(b.Low)+impulse
                 put(10,1,float(b.Low),target,'Confirmed prior high broken, retested and reclaimed; project preceding impulse',magnet=level)
                 break
+    # 11. Reuse the application's actual StrongCandle test, not body size.
+    if 11 in c['setups']:
+        from ..strong_signal import current
+        reading=dict(strong=False,state=bars.attrs['strong_history_status']) if bars.attrs.get('strong_history_status') else current(bars)
+        s['strong_candle']=reading
+        if reading['strong']:
+            cutoff=f.index[-1]-pd.Timedelta(days=c['level_lookback_days'])
+            sign=1 if reading['change_pct']>0 else -1
+            full=bars.iloc[:-1]
+            choices=pivots(full,'high' if sign>0 else 'low')
+            recent=[(i,level) for i,level in choices if full.index[i]>=cutoff]
+            if recent:
+                i,level=recent[-1];old_close=float(pre.Close.iloc[-1])
+                if sign*(old_close-level)<=0 and sign*(float(b.Close)-level)>0:
+                    opposite=pivots(full,'low' if sign>0 else 'high')
+                    origin=opposite[-1][1] if opposite else (float(box.Low.min()) if sign>0 else float(box.High.max()))
+                    span=sign*(level-origin)
+                    if span>0:
+                        stop=min(float(b.Low),level-.1*a) if sign>0 else max(float(b.High),level+.1*a)
+                        put(11,sign,stop,level+sign*span,
+                            'App StrongCandle closes through the most recent confirmed swing '+('high' if sign>0 else 'low'),
+                            broken_level=level,level_time=full.index[i].isoformat(),lookback_days=c['level_lookback_days'],strong_candle=reading)
     return found,dict(s,ema20_current=float(f.Close.ewm(span=20,adjust=False).mean().iloc[-1]))
 
 
@@ -195,7 +220,7 @@ def gamma_fit(pattern,g,entry,atr):
     if not g['qualified']:return 'unknown'
     call_rejection=near('call_wall') and entry<=g['call_wall']
     contained='put_wall' in g and 'call_wall' in g and g['put_wall']<=entry<=g['call_wall']
-    good=(regime=='positive' and call_rejection if k in (2,5) else regime=='positive' if k==6 else regime=='positive' and contained if k==8 else regime=='negative' if k in (3,7) else
+    good=(regime=='positive' and call_rejection if k in (2,5) else regime=='positive' if k==6 else regime=='positive' and contained if k==8 else regime=='negative' if k in (3,7,11) else
           near('flip') and flip_hold if k==4 else near('put_wall') and flip_hold if k==1 else call_rejection if k==9 else any(near(x) for x in ('call_wall','put_wall','flip')))
     if good:return 'supportive'
     return 'adverse' if regime in ('positive','negative') else 'neutral'

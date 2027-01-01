@@ -17,15 +17,22 @@ def expected(symbol,c,now,tf=None):
 
 def load(symbol,c,now,tf=None,volume=False):
     tf=tf or c['timeframe'];i=item(symbol,c)
-    bars=candles.load(i,tf,now,warmup=False,history_bars=140,include_volume=volume)
+    swing=11 in c['setups'] and tf==c['timeframe']
+    options=dict(history_bars=500,history_days=c['level_lookback_days']+14,output_bars=16000) if swing else dict(history_bars=140)
+    bars=candles.load(i,tf,now,warmup=False,include_volume=volume,**options)
     days=max(180,(pd.Timestamp(now)-bars.index[0]).days+10)
     cal=candles.schedule(i,now,days=days,tf=tf);cut=pd.Timestamp(now)-pd.Timedelta(seconds=5)
     if tf=='1d':grid=list(cal.market_close[cal.market_close<=cut])
     elif tf=='1w':
         closed=cal.groupby(cal.index.to_period('W-FRI')).market_close.max();grid=list(closed[closed<=cut])
     else:grid=[right for _,right,_ in candles.buckets(cal,candles.MINUTES[tf],candles.MINUTES[candles.base_interval(tf)]) if right<=cut]
-    needed=pd.DatetimeIndex(grid[-100:])
-    if len(needed)<60 or not needed.isin(bars.index).all():raise ValueError('Missing completed candles in the latest 100-bar context')
+    count=max(min(500,len(bars)),sum(t>=cut-pd.Timedelta(days=c['level_lookback_days']+2) for t in grid)) if swing else 100
+    needed=pd.DatetimeIndex(grid[-count:])
+    base=pd.DatetimeIndex(grid[-100:])
+    if len(base)<60 or not base.isin(bars.index).all():raise ValueError('Missing completed candles in the latest 100-bar context')
+    if swing and not needed.isin(bars.index).all():
+        result=bars.loc[base].copy();result.attrs['strong_history_status']='StrongCandle unavailable: incomplete swing-day history; reduce X or refresh history'
+        return result
     return bars.loc[needed]
 
 

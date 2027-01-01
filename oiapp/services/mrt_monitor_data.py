@@ -228,7 +228,7 @@ def resolve(item, now):
     return contract
 
 
-def load(item, tf, now, *, warmup=True, history_bars=None, include_volume=False):
+def load(item, tf, now, *, warmup=True, history_bars=None, include_volume=False, history_days=None, output_bars=1200):
     """One bounded snapshot per base stream per minute; warm reads request deltas."""
     from .tastytrade_feed import feed
     contract = resolve(item, now)
@@ -247,6 +247,12 @@ def load(item, tf, now, *, warmup=True, history_bars=None, include_volume=False)
         days = 1200 if history_bars is None else max(45, math.ceil(count*1.8))
     if tf == "1w":
         days = 4600
+    if history_days is not None:
+        if type(history_days) is not int or not 1 <= history_days <= 5000:
+            raise ValueError('history_days must be an integer from 1 to 5000')
+        days = max(days, history_days)
+    if type(output_bars) is not int or not 60 <= output_bars <= 16000:
+        raise ValueError('output_bars must be an integer from 60 to 16000')
     key = (contract, base, item["calendar"], mode)
     old = _cache.get(key)
     need_volume = include_volume and old is not None and ('Volume' not in old['raw'] or old['raw']['Volume'].tail(30).isna().any())
@@ -293,7 +299,7 @@ def load(item, tf, now, *, warmup=True, history_bars=None, include_volume=False)
         last = bars.index[-1].isoformat() if len(bars) else "none"
         want = expected.isoformat() if expected is not None else "none"
         raise ValueError(f"Incomplete {tf}: last close {last}; expected {want}")
-    bars = bars.tail(1200)
+    bars = bars.tail(output_bars)
     if include_volume:
         bars['Volume'] = aligned_volume(old['raw'], bars, cal, tf, unit)
     developing = None

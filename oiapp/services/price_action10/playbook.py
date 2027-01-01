@@ -1,6 +1,6 @@
 """Original implementation rules; configurable heuristics, not claimed win rates."""
 COMMON=dict(
-    signal='Directional real body ≥60% of bar range; close within outer 25% in its direction. Both are configurable.',
+    signal='Original ten setups: directional real body ≥60% of bar range; close within outer 25% in its direction. Both are configurable. The additional swing-break setup uses the existing app StrongCandle move/volume definition instead.',
     context='EMA20 slope over five intervals >0.25 ATR plus ≥65% of the last 20 closes above EMA20 and efficiency >0.30 defines uptrend; mirror for downtrend. Range: efficiency ≤0.35 and mean adjacent overlap ≥45%. Otherwise mixed. Three same-direction bars with ≥60% bodies and price ≥2 ATR from EMA20 flag a climax.',
     pivots='A confirmed swing exceeds/falls below two bars on BOTH sides. Historical trend lines use only pivots already confirmed before the signal.',
     trigger='Only the immediately following completed candle may trigger: signal high + max(one tick, 0.02 ATR) for longs; signal low minus buffer for shorts. Levels freeze at signal time. Untriggered next-bar setups cancel.',
@@ -45,6 +45,16 @@ RULES=[
  dict(id=10,discretionary='A prior high breaks, becomes support, and produces a fresh bull signal toward the next magnet.',
       quantitative='A confirmed swing high 4–35 bars old is closed above before the signal. Signal low retests within ±0.35 ATR and closes back above it. Measure the preceding breakout impulse from its local origin.',
       stop='Below the retest signal.',target='Retest low plus that breakout-impulse distance; nearer magnets may reduce T1.',invalidation='Retest fails or no next-bar trigger.',gamma='Strict: entry within 0.75 ATR of a qualified wall or gamma flip.',failure='A line is not automatically support. Require breakout first, then retest and response; skip when a nearby magnet destroys blended R.')]
+
+
+RULES.append(dict(id=11,
+    discretionary='An exceptional directional candle closes through the last confirmed swing high or low, rather than just probing it with a wick.',
+    quantitative='Use the app StrongCandle exactly: absolute close-to-close percentage move ≥2 × EMA(abs(close-to-close percentage move),60), and volume / EMA(volume,20) >1. The existing EMA baselines include the signal candle. Search the most recent confirmed swing high (bull) or low (bear) whose pivot is within X calendar days; default X=20. The pivot requires two closed bars on each side before the signal. Previous close must be on the unbroken side and signal close beyond the level. No arbitrary range/EMA level is substituted.',
+    stop='Beyond the strong candle low/high or 0.1 ATR back inside the broken swing level, whichever is farther, then buffer.',
+    target='Project the last known swing high–low span from the broken level; nearer observed magnets can reduce T1.',
+    invalidation='No confirmed swing in X days, missing strength/volume data, no true close-cross, failed next-bar trigger, or insufficient reward/risk.',
+    gamma='Strict: negative gamma, for either bullish or bearish continuation.',
+    failure='A large-looking bar alone is not the app StrongCandle condition. Do not replace the latest confirmed swing with an older convenient one. Missing volume cannot confirm this extra setup. Intraday X is bounded to 30 calendar days; daily/weekly X to 365.'))
 
 
 def document():

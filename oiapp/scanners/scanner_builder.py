@@ -6008,30 +6008,8 @@ def _strong_signal_frames(ctx: Dict[str, Any], tf_default: str = "1d", shift: in
     volume = snap.get("series", {}).get("volume")
     if close is None or high is None or low is None or volume is None:
         return None
-    close_s = pd.to_numeric(close, errors="coerce")
-    high_s = pd.to_numeric(high, errors="coerce")
-    low_s = pd.to_numeric(low, errors="coerce")
-    volume_s = pd.to_numeric(volume, errors="coerce")
-    change_pct = close_s.pct_change() * 100.0
-    abs_change = change_pct.abs()
-    abs_change_ema = abs_change.ewm(span=60, adjust=False).mean()
-    vol_ema = volume_s.ewm(span=20, adjust=False).mean().replace(0, pd.NA)
-    rel_volume = volume_s / vol_ema
-    strong_score = abs_change * rel_volume
-    strong_score_ema = strong_score.ewm(span=60, adjust=False).mean()
-    return {
-        "tf": tf,
-        "close": close_s,
-        "high": high_s,
-        "low": low_s,
-        "volume": volume_s,
-        "change_pct": change_pct,
-        "abs_change": abs_change,
-        "abs_change_ema": abs_change_ema,
-        "rel_volume": rel_volume,
-        "strong_score": strong_score,
-        "strong_score_ema": strong_score_ema,
-    }
+    from ..services.strong_signal import frames
+    return {"tf": tf, **frames(close, high, low, volume)}
 
 
 def _signal_bar_index(ctx: Dict[str, Any], lookback_bars: int, shift: int = 0, tf_default: str = "1d") -> Optional[int]:

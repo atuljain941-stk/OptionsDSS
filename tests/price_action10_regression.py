@@ -34,6 +34,38 @@ def pending():
 
 
 class PatternTests(unittest.TestCase):
+    def test_extra_strong_candle_breaks_latest_swing_bull_and_bear(self):
+        f=DATA[10].copy();f['Volume']=100.;f.iloc[-1,f.columns.get_loc('Volume')]=300.
+        f.iloc[-1,f.columns.get_loc('Close')]=116.;f.iloc[-1,f.columns.get_loc('High')]=116.5
+        c=engine.config(dict(setups=[11]));found,ctx=engine.detect(f,c)
+        self.assertEqual(found[0]['setup'],11);self.assertEqual(found[0]['broken_level'],115.5);self.assertTrue(ctx['strong_candle']['strong'])
+        mirrored=f.copy();mirrored.Open=250-f.Open;mirrored.Close=250-f.Close;mirrored.High=250-f.Low;mirrored.Low=250-f.High
+        found,_=engine.detect(mirrored,c);self.assertEqual(found[0]['side'],'bear');self.assertEqual(found[0]['broken_level'],134.5)
+        no_volume=f.drop(columns='Volume');self.assertEqual(engine.detect(no_volume,c)[0],[])
+        flat_volume=f.copy();flat_volume.Volume=100.;self.assertEqual(engine.detect(flat_volume,c)[0],[])
+        not_past=f.copy();not_past.iloc[-2]=[109,109.5,108.5,109,100];not_past.iloc[-1]=[110.7,113.5,108.8,113,300]
+        self.assertTrue(importlib.import_module(PKG+'.services.strong_signal').current(not_past)['strong'])
+        self.assertEqual(engine.detect(not_past,c)[0],[])  # older level is not substituted
+    def test_swing_window_is_calendar_days_and_does_not_mean_bars(self):
+        f=DATA[10].copy();f['Volume']=100.;f.iloc[-1,f.columns.get_loc('Volume')]=300.
+        f.iloc[-1,f.columns.get_loc('Close')]=116.;f.iloc[-1,f.columns.get_loc('High')]=116.5
+        f.index=pd.date_range(end=NOW,periods=len(f),freq='D')
+        c=engine.config(dict(setups=[11],timeframe='1d',level_lookback_days=5));self.assertEqual(engine.detect(f,c)[0],[])
+        c['level_lookback_days']=20;self.assertEqual(engine.detect(f,c)[0][0]['setup'],11)
+        with self.assertRaises(ValueError):engine.config(dict(level_lookback_days=31))
+    def test_builder_and_scanner_share_identical_strong_candle_series(self):
+        import ast
+        f=DATA[10].copy();f['Volume']=np.linspace(100,200,len(f))
+        tree=ast.parse((ROOT/'oiapp/scanners/scanner_builder.py').read_text())
+        node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='_strong_signal_frames')
+        scope=dict(__package__=PKG+'.scanners',_normalize_tf=lambda x:x)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__',names=[ast.alias(name='annotations')],level=0),node],type_ignores=[])),'builder.py','exec'),scope)
+        ctx=dict(timeframes={'1d':dict(series={col.lower():f[col] for col in f})})
+        result=scope['_strong_signal_frames'](ctx)
+        shared=importlib.import_module(PKG+'.services.strong_signal').frames(f.Close,f.High,f.Low,f.Volume)
+        for name,series in shared.items():pd.testing.assert_series_equal(result[name],series)
+        pd.testing.assert_series_equal(shared['abs_change_ema'],f.Close.pct_change().abs().mul(100).ewm(span=60,adjust=False).mean(),check_names=False)
+
     def test_all_ten_real_ohlc_patterns_and_weak_signal_rejection(self):
         for k,f in DATA.items():
             c=engine.config(dict(setups=[k]));external=dict(prior_high=103.,prior_low=95.)
@@ -212,7 +244,7 @@ class PersistenceTests(unittest.TestCase):
             with app.test_client() as client,patch.object(service.data,'load') as load:
                 self.assertEqual(client.get('/price-action-10/').status_code,200)
                 self.assertEqual(client.get('/price-action-10/api/state?source_id=new').status_code,200);load.assert_not_called()
-                self.assertEqual(len(client.get('/price-action-10/api/playbook').json['setups']),10)
+                self.assertEqual(len(client.get('/price-action-10/api/playbook').json['setups']),11)
                 with patch.object(service,'run',return_value=dict(ok=True,preview=True)) as run:
                     self.assertEqual(client.post('/price-action-10/api/preview',json=dict(config=self.cfg)).status_code,200)
                     self.assertTrue(run.call_args.kwargs['dry_run'])
@@ -223,6 +255,16 @@ class PersistenceTests(unittest.TestCase):
         with patch.object(service.data,'expected',return_value=f.index[-1]),patch.object(service.data,'external',return_value={}),patch.object(service.data,'gamma',return_value=engine.gamma_read(None,self.now,c)):
             result=service.run(self.src,dry_run=True,loader=lambda *a,**k:f,clock=lambda:self.now)
         self.assertTrue(result['preview']);self.assertEqual(self.read('pa10_events'),[]);self.assertEqual(self.read('pa10_rows'),[])
+    def test_optional_gamma_failure_does_not_discard_price_matches(self):
+        f=DATA[3]
+        with patch.object(service.data,'expected',return_value=f.index[-1]),patch.object(service.data,'external',return_value={}):
+            result=service.run(self.src,dry_run=True,loader=lambda *a,**k:f,clock=lambda:self.now,gamma_loader=lambda *a:(_ for _ in ()).throw(ValueError('options offline')))
+        self.assertEqual(result['errors'],[]);self.assertTrue(result['rows'][0]['matches']);self.assertEqual(result['rows'][0]['gamma']['regime'],'unknown')
+    def test_classic_monitor_policy_survives_addition_of_extra_swing_setting(self):
+        import hashlib
+        original={k:v for k,v in self.cfg.items() if k not in ('telegram','setup_alerts','refresh_gex','level_lookback_days')}
+        legacy=hashlib.sha256(json.dumps([engine.VERSION,'',original],sort_keys=True).encode()).hexdigest()
+        self.assertEqual(service.policy(self.src,self.cfg),legacy)
     def test_scheduled_first_read_baseline_then_cached_no_provider(self):
         f=DATA[3]
         with patch.object(service.data,'expected',return_value=f.index[-1]),patch.object(service.data,'external',return_value={}),patch.object(service.data,'gamma',return_value=engine.gamma_read(None,self.now,self.cfg)),patch.object(service.data,'load',return_value=f) as load:
