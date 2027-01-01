@@ -24,7 +24,7 @@ PAGE='''<!doctype html><meta name="viewport" content="width=device-width, initia
 <input id="jrn-add-symbol" value="SPY"><select id="jrn-add-type"><option>PS</option><option>CB</option><option>CS</option><option>PB</option></select>
 <input id="jrn-add-entry-date" type="date"><input id="jrn-add-price" value="1.50"><input id="jrn-add-reason">
 <h2>Automatic structure alerts</h2>'''+status+'''</main><script>
-window.jrnTab=()=>{};window._jrnLegs=[];window._jrnInferQtyFromLegs=()=>1;
+window.jrnTab=()=>{};window._jrnLegs=[];window._jrnInferQtyFromLegs=()=>1;window._quickTradeScheduleDraftScore=()=>{};
 window.api=async(u)=>(await fetch(u)).json();
 </script><script src="/fixture.js"></script>'''
 STATE=dict(enabled=True,last_result=dict(time='2026-12-30T15:00:10-05:00',errors=[]))
@@ -32,7 +32,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):
         body=PAGE if self.path=='/' else scripts if self.path=='/fixture.js' else json.dumps(STATE)
-        self.send_response(200);self.send_header('Content-Type','text/html' if self.path=='/' else 'application/javascript' if self.path=='/fixture.js' else 'application/json');self.end_headers();self.wfile.write(body.encode())
+        self.send_response(200);self.send_header('Content-Type',('text/html' if self.path=='/' else 'application/javascript' if self.path=='/fixture.js' else 'application/json')+'; charset=utf-8');self.end_headers();self.wfile.write(body.encode())
     def do_POST(self):raise AssertionError('UI must not send a trade or alert')
 
 def run(out):
