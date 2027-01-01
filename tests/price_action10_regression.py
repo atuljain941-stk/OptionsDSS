@@ -277,6 +277,31 @@ class PersistenceTests(unittest.TestCase):
         original={k:v for k,v in self.cfg.items() if k not in ('telegram','setup_alerts','refresh_gex','level_lookback_days')}
         legacy=hashlib.sha256(json.dumps([engine.VERSION,'',original],sort_keys=True).encode()).hexdigest()
         self.assertEqual(service.policy(self.src,self.cfg),legacy)
+    def test_shared_notifier_session_normalizes_native_config(self):
+        value=service.normalize_payload(dict(query_text=json.dumps(self.cfg),candle_session='extended',refresh_before_run=False))
+        self.assertEqual(json.loads(value['query_text'])['session'],'extended');self.assertEqual(value['candle_session'],'extended')
+        self.assertFalse(value['refresh_before_run'])
+    def test_scanner_save_preserves_shared_schedule_and_refresh_controls(self):
+        self.src.update(interval_sec=3600,schedule_kind='time',schedule_times=['10:30'],refresh_before_run=0,run_session='extended')
+        saved=[];self.sn.update_source=lambda sid,payload:(saved.append(payload) or dict(self.src,**payload))
+        with patch.object(service,'view',return_value={}):service.save(dict(source_id=7,config=self.cfg,enabled=True,label='Keep source policy'))
+        p=saved[0];self.assertEqual((p['interval_sec'],p['schedule_kind'],p['schedule_times']),(3600,'time',['10:30']))
+        self.assertEqual(p['refresh_before_run'],0);self.assertEqual(p['run_session'],'extended')
+    def test_refresh_off_uses_cache_only_and_does_not_force_gamma_fetch(self):
+        self.src.update(refresh_before_run=False);self.cfg['refresh_gex']=True;self.src['query_text']=json.dumps(self.cfg);f=DATA[3]
+        seen=[];gex=[]
+        def loader(*args,**kwargs):seen.append(kwargs['cache_only']);return f
+        def gamma(symbol,spot,c,now):gex.append(c['refresh_gex']);return engine.gamma_read(None,now,c)
+        with patch.object(service.data,'expected',return_value=f.index[-1]),patch.object(service.data,'external',return_value={}):
+            result=service.run(self.src,dry_run=True,loader=loader,clock=lambda:self.now,gamma_loader=gamma)
+        self.assertEqual(result['errors'],[]);self.assertTrue(all(seen));self.assertEqual(gex,[False,False,False])
+    def test_regular_window_allows_only_brief_final_close_grace(self):
+        policy=importlib.import_module(PKG+'.services.alert_source_policy')
+        opened=pd.Timestamp('2026-11-27 09:30',tz='America/New_York');closed=opened.replace(hour=13,minute=0)
+        with patch.object(policy,'windows',return_value=[(opened,closed)]):
+            self.assertTrue(policy.session_open(dict(kind='pa10',run_session='regular'),closed+pd.Timedelta(minutes=3)))
+            self.assertFalse(policy.session_open(dict(kind='pa10',run_session='regular'),closed+pd.Timedelta(minutes=6)))
+            self.assertFalse(policy.session_open(dict(kind='scanner_query',run_session='regular'),closed+pd.Timedelta(minutes=3)))
     def test_scheduled_first_read_baseline_then_cached_no_provider(self):
         f=DATA[3]
         with patch.object(service.data,'expected',return_value=f.index[-1]),patch.object(service.data,'external',return_value={}),patch.object(service.data,'gamma',return_value=engine.gamma_read(None,self.now,self.cfg)),patch.object(service.data,'load',return_value=f) as load:
@@ -291,3 +316,4 @@ class PersistenceTests(unittest.TestCase):
         self.assertTrue(service.run(self.src,scheduled=False)['paused'])
 
 if __name__=='__main__':unittest.main()
+

@@ -26,6 +26,8 @@ def preview():
     try:
         body=request.get_json(silent=True)
         if not isinstance(body,dict):raise ValueError('Expected settings')
-        cfg=engine.config(body.get('config'));src=dict(id=0,kind='pa10',watchlist_id=str(body.get('watchlist_id') or ''),query_text=json.dumps(cfg),refresh_before_run=True)
+        cfg=engine.config(body.get('config'));saved=service.source(body['source_id']) if body.get('source_id') else None
+        src=dict(id=0,kind='pa10',watchlist_id=str(body.get('watchlist_id') or ''),query_text=json.dumps(cfg),refresh_before_run=(saved or {}).get('refresh_before_run',True))
         return jsonify(service.run(src,dry_run=True))
     except (ValueError,TypeError) as exc:return jsonify(error=str(exc)),400
+

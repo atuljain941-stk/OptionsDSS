@@ -1,6 +1,7 @@
 """Explicit saved monitors, bounded scans, durable paper lifecycle and Telegram."""
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import closing
+from contextvars import copy_context
 from copy import deepcopy
 import hashlib
 import json
@@ -10,6 +11,7 @@ import uuid
 import pandas as pd
 from . import engine, data
 from ..market_clock import market_now
+from .. import alert_source_policy
 
 _pool=ThreadPoolExecutor(max_workers=4,thread_name_prefix='pa10')
 
@@ -79,18 +81,35 @@ def save(body):
     if not 1<=len(label)<=100:raise ValueError('Use a monitor name of 1–100 characters')
     if old:
         validate_update(old,dict(watchlist_id=watch,query_text=json.dumps(cfg)))
-    payload=dict(kind='pa10',label=label,enabled=body.get('enabled',False),interval_sec=60,schedule_kind='interval',watchlist_id=watch,query_text=json.dumps(cfg),refresh_before_run=1,run_session='always',candle_session=cfg['session'])
+    shared=old or {}
+    payload=dict(kind='pa10',label=label,enabled=body.get('enabled',False),
+        interval_sec=shared.get('interval_sec',60),schedule_kind=shared.get('schedule_kind','interval'),schedule_times=shared.get('schedule_times',[]),
+        watchlist_id=watch,query_text=json.dumps(cfg),refresh_before_run=shared.get('refresh_before_run',1),run_session=shared.get('run_session','always'),candle_session=cfg['session'])
     result=notifier().update_source(old['id'],payload) if old else notifier().create_source(payload)
     return view(result['id'])
 
 
 def validate_update(old,payload):
+    if not {'query_text','watchlist_id','candle_session'}.intersection(payload):return
     cfg=engine.config(json.loads(payload.get('query_text',old['query_text'])))
     proposed=dict(old,**payload)
     if policy(old,engine.config(json.loads(old['query_text'])))!=policy(proposed,cfg):
         install()
         with closing(connection()) as c:rows=[json.loads(r[0]) for r in c.execute('SELECT body FROM pa10_rows WHERE source_id=?',(old['id'],))]
         if any((r.get('plan') or {}).get('status') in ('Pending','Active') for r in rows):raise ValueError('This monitor has pending/active paper plans. Create a new monitor to change trading rules; retain this one for exits.')
+
+
+def normalize_payload(payload,existing=None):
+    """Keep native scanner settings and the shared Notifier session in sync."""
+    if existing and not {'query_text','watchlist_id','candle_session'}.intersection(payload):return dict(payload)
+    out=dict(payload);base=existing or {}
+    cfg=engine.config(json.loads(out.get('query_text',base.get('query_text','{}')) or '{}'))
+    cfg['session']=out.get('candle_session',cfg['session'])
+    cfg=engine.config(cfg)
+    symbols(dict(watchlist_id=out.get('watchlist_id',base.get('watchlist_id',''))),cfg)
+    out.update(query_text=json.dumps(cfg),candle_session=cfg['session'])
+    if existing:validate_update(existing,out)
+    return out
 
 
 def message(symbol,e):
@@ -149,7 +168,9 @@ def delivery_allowed(payload):
     if not src or src['kind']!='pa10' or not src.get('enabled') or not master.get('enabled'):return False
     if payload['stage'] in ('Setup','Entry') and bool(master.get('ai_gate_enabled'))!=bool(payload.get('ai_gate_enabled')):return False
     cfg=engine.config(json.loads(src['query_text']))
-    if not cfg['telegram'] or policy(src,cfg)!=payload['policy'] or not src.get('refresh_before_run',True) or market_now().timestamp()>=payload['expires']:return False
+    if not cfg['telegram'] or policy(src,cfg)!=payload['policy'] or market_now().timestamp()>=payload['expires']:return False
+    from ..alert_source_policy import session_open
+    if not session_open(src,market_now()):return False
     with closing(connection()) as c:
         event=c.execute('SELECT body FROM pa10_events WHERE event_id=?',(payload['event_id'],)).fetchone()
         r=c.execute('SELECT body FROM pa10_rows WHERE source_id=? AND symbol=?',(src['id'],payload['symbol'])).fetchone()
@@ -162,10 +183,10 @@ def delivery_allowed(payload):
     return True
 
 
+@alert_source_policy.scoped
 def run(src,dry_run=False,scheduled=False,loader=None,clock=None,gamma_loader=None):
     cfg=engine.config(json.loads(src.get('query_text') or '{}'));sn=notifier()
     if not dry_run and (not scheduled or not src.get('enabled') or not sn.get_config().get('enabled')):return dict(ok=True,paused=True,sent=0)
-    if not src.get('refresh_before_run',True):return dict(ok=True,paused=True,reason='Live candle refresh disabled',sent=0)
     install();now=pd.Timestamp((clock or market_now)());sid=int(src.get('id') or 0);token=uuid.uuid4().hex;pol=policy(src,cfg)
     with closing(connection()) as c:
         rows={r['symbol']:json.loads(r['body']) for r in c.execute('SELECT symbol,body FROM pa10_rows WHERE source_id=?',(sid,))}
@@ -185,7 +206,7 @@ def run(src,dry_run=False,scheduled=False,loader=None,clock=None,gamma_loader=No
             if not dry_run and prior.get('policy')==pol and prior.get('bar_close')==pd.Timestamp(expected).isoformat() and not prior.get('data_error'):return dict(prior,_cached=True)
             frames={}
             def frame(tf):
-                if tf not in frames:frames[tf]=load(symbol,cfg,now,tf,volume=bool((cfg['volume_ratio'] or 11 in cfg['setups']) and tf==cfg['timeframe']))
+                if tf not in frames:frames[tf]=load(symbol,cfg,now,tf,volume=bool((cfg['volume_ratio'] or 11 in cfg['setups']) and tf==cfg['timeframe']),cache_only=not src.get('refresh_before_run',True))
                 return frames[tf]
             bars=frame(cfg['timeframe'])
             if bars.index[-1]!=expected:raise ValueError('Latest completed candle is stale')
@@ -196,7 +217,8 @@ def run(src,dry_run=False,scheduled=False,loader=None,clock=None,gamma_loader=No
             patterns,precontext=engine.detect(bars,cfg,ext)
             if cfg['setups']==[11] and 'unavailable' in precontext.get('strong_candle',{}).get('state','').lower():
                 context_errors.append(precontext['strong_candle']['state'])
-            try:gamma=(gamma_loader or data.gamma)(symbol,float(bars.Close.iloc[-1]),cfg,now) if patterns else engine.gamma_read(None,now,cfg)
+            gex_cfg=cfg if src.get('refresh_before_run',True) else dict(cfg,refresh_gex=False)
+            try:gamma=(gamma_loader or data.gamma)(symbol,float(bars.Close.iloc[-1]),gex_cfg,now) if patterns else engine.gamma_read(None,now,cfg)
             except Exception as exc:gamma=dict(engine.gamma_read(None,now,cfg),note='GEX unavailable: '+type(exc).__name__)
             htf=None
             if patterns and cfg['htf']!='off':
@@ -220,7 +242,7 @@ def run(src,dry_run=False,scheduled=False,loader=None,clock=None,gamma_loader=No
         def submit_one():
             nonlocal index
             if index<len(ordered) and index<40 and monotonic()-start<40:
-                symbol=ordered[index];index+=1;pending[_pool.submit(evaluate,symbol)]=symbol
+                symbol=ordered[index];index+=1;pending[_pool.submit(copy_context().run,evaluate,symbol)]=symbol
         for _ in range(min(4,len(ordered))):submit_one()
         while pending:
             done,_=wait(pending,timeout=max(.01,45-(monotonic()-start)),return_when=FIRST_COMPLETED)
@@ -251,3 +273,4 @@ def run(src,dry_run=False,scheduled=False,loader=None,clock=None,gamma_loader=No
         if not dry_run:
             with closing(connection()) as c:
                 with c:c.execute('UPDATE pa10_runtime SET cursor=?,lease=0,result=? WHERE source_id=? AND owner=?',(cursor+consumed,json.dumps({k:v for k,v in result.items() if k!='rows'}),sid,token))
+

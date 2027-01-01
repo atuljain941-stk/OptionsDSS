@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from flask import Flask, render_template
 from playwright.sync_api import sync_playwright
+from check_price_action10 import engine
 
 ROOT=Path(__file__).resolve().parents[2]
 APP=Flask(__name__,template_folder=str(ROOT/'templates'))
@@ -30,6 +31,8 @@ class Handler(BaseHTTPRequestHandler):
   elif path.endswith('/picker/scanners'):body={'scanners':[]}
   elif path.endswith('/picker/dashboards'):body={'dashboards':[]}
   elif path=='/signal-notifier/sources':body={'sources':[SOURCE]}
+  elif path=='/price-action-10/api/state':
+   body={'config':engine.config(),'setups':engine.NAMES,'watchlists':[{'id':1,'name':'Options Watchlist'}]}
   elif path.endswith('/config'):body={'enabled':True,'interval_sec':3600}
   elif path.endswith('/history/sources'):body={'sources':[]}
   elif path.endswith('/history'):body={'rows':[]}
@@ -73,7 +76,25 @@ def run(out):
    assert not page.locator('#sn-f-refresh-prices').is_checked()
    for tab in page.locator('.sn-kind-tab').all():
     tab.click();assert page.locator('#sn-f-refresh-prices').is_visible()
+   page.locator('[data-kind="pa10"]').click()
+   page.locator('#sn-pa10-timeframe').wait_for()
+   assert page.locator('.sn-pa10-setup').count()==11
+   page.screenshot(path=str(out/'notifier-pa10-desktop.png'),full_page=True)
    page.set_viewport_size({'width':390,'height':844});page.screenshot(path=str(out/'notifier-source-policy-mobile.png'),full_page=True)
+   page.locator('#sn-modal-cancel').click()
+   SOURCE.update(kind='pa10',label='Hourly price action',query_text=json.dumps(engine.config()),refresh_before_run=1,run_session='regular',candle_session='regular')
+   page.reload();page.locator('[data-action="edit"]').first.wait_for(state='attached')
+   if not page.locator('[data-action="edit"]').first.is_visible():page.locator('#sn-sources-title > span').click()
+   page.locator('[data-action="edit"]').first.click();page.locator('#sn-pa10-timeframe').wait_for()
+   page.select_option('#sn-pa10-timeframe','1h');page.select_option('#sn-f-candle-session','extended')
+   for box in page.locator('.sn-pa10-setup').all():box.uncheck()
+   page.locator('.sn-pa10-setup[value="11"]').check()
+   page.locator('#sn-pa10-level_lookback_days').fill('25')
+   page.locator('#sn-f-refresh-prices').check();page.locator('#sn-modal-save').click()
+   page.wait_for_function("document.querySelector('#sn-modal-backdrop').style.display==='none'")
+   saved=json.loads(SOURCE['query_text'])
+   assert saved['timeframe']=='1h' and saved['session']=='extended' and saved['setups']==[11] and saved['level_lookback_days']==25,saved
+   assert SOURCE['refresh_before_run'] is True
    assert not errors,errors
    (out/'notifier-report.json').write_text(json.dumps({'http':200,'saved_policy':{k:SOURCE[k] for k in ['refresh_before_run','run_session','candle_session']},'page_errors':errors},indent=2))
    browser.close()
@@ -82,4 +103,5 @@ def run(out):
 
 if __name__=='__main__':
  parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,default=Path('visual-results'));args=parser.parse_args();run(args.out)
+
 

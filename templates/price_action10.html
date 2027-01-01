@@ -4,6 +4,7 @@
 </style></head><body><main>
 <nav><a href="/">Trading app</a><a href="/mrt-scanner/">Level Trades · Trend / MRT</a><a href="/signal-notifier/">Signal Notifier &amp; outbox</a></nav>
 <h1>Price Action 10</h1><p class="muted">Ten classic setups plus our StrongCandle swing-level break. Signal → next-bar trigger → structural stop → scale-out / exit. Underlying-price paper plans; no orders or option P&amp;L.</p>
+<p class="note">You can also configure these same monitors in <a href="/signal-notifier/">Signal Notifier → Alert sources → Price Action 10</a>, including refresh, schedule and run windows. Saving here preserves those shared settings.</p>
 <div class="toolbar"><label>Saved monitor <select id="pa-monitor" aria-label="Saved monitor"><option value="new">New monitor</option></select></label><button id="pa-new" class="secondary">New monitor</button><label>Screen refresh <select id="pa-refresh"><option value="30">30 sec</option><option value="60">60 sec</option><option value="0">Off</option></select></label><span id="pa-global" class="status"></span></div>
 <form id="pa-form" class="card"><div class="grid">
 <label>Monitor name<input id="pa-label" maxlength="100" value="Price Action 10 · 5m"></label><label>Universe<select id="pa-universe"><option value="symbols">Symbols</option><option value="watchlist">Watchlist</option></select></label>
@@ -26,3 +27,4 @@
 <section class="card"><h2>60-second checklist</h2><div id="pa-checklist" class="checklist"></div></section>
 <section class="card"><details id="pa-playbook"><summary>Discretionary playbook, exact systematic rules &amp; failure modes</summary><div id="pa-rules"></div></details></section>
 </main><script src="/static/price_action10.js?v=1"></script></body></html>
+

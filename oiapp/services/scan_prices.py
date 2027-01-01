@@ -267,7 +267,10 @@ def native_intraday(symbol, tf):
         if not expected:
             raise ValueError('No completed native '+tf+' bucket for '+symbol)
         required = expected[-1]
-        if shared.get('last') == required:
+        # Per-run reuse is safe; a prior source run cannot satisfy refresh ON.
+        if tf in cache and cache[tf].index[-1] == required:
+            return cache[tf].copy()
+        if not alert_source_policy.current().get('refresh_before_run', False) and shared.get('last') == required:
             cache[tf] = shared['frame']
             return cache[tf].copy()
         warm = ('frame' in shared and pd.Timedelta(0)<=now-shared['observed']<pd.Timedelta(days=3))
@@ -416,3 +419,4 @@ def query_daily(symbol, daily):
 def provisional(symbol):
     state = _active.get() or {}
     return state.get("items",{}).get(symbol.upper(),{}).get("current") is not None
+

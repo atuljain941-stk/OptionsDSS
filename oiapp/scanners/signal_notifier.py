@@ -1127,8 +1127,8 @@ def create_source(payload: Dict[str, Any]) -> Dict[str, Any]:
         from ..services.ema_context import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload.get('query_text') or '{}'))))
     if kind=='pa10':
-        from ..services.price_action10.engine import config
-        payload=dict(payload,query_text=json.dumps(config(json.loads(payload.get('query_text') or '{}'))))
+        from ..services.price_action10.service import normalize_payload
+        payload=normalize_payload(payload)
     if kind=='cvd_capture':
         from ..services.cvd import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload.get('query_text') or '{}'))))
@@ -1201,12 +1201,9 @@ def update_source(source_id: int, payload: Dict[str, Any]) -> Optional[Dict[str,
     if existing['kind']=='ema_context' and 'query_text' in payload:
         from ..services.ema_context import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload['query_text'] or '{}'))))
-    if existing['kind']=='pa10' and 'query_text' in payload:
-        from ..services.price_action10.engine import config
-        payload=dict(payload,query_text=json.dumps(config(json.loads(payload['query_text'] or '{}'))))
     if existing['kind']=='pa10':
-        from ..services.price_action10.service import validate_update
-        validate_update(existing,payload)
+        from ..services.price_action10.service import normalize_payload
+        payload=normalize_payload(payload,existing)
     if existing['kind']=='cvd_capture' and 'query_text' in payload:
         from ..services.cvd import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload['query_text'] or '{}'))))
@@ -2259,3 +2256,4 @@ def _run_pattern_source(source, dry_run):
                 c.executemany("UPDATE pattern_alert_trials SET delivery=? WHERE id=?", [("sent" if ok else "failed",item[0]) for item in batch]);c.commit()
         for _,_,entry in batch:entry.update(telegram_ok=ok,telegram_error=delivery_error)
     return {"ok":True,"sent":sum(a["telegram_ok"] for a in alerts),"candidates":len(alerts),"alerts":alerts,"preview":dry_run}
+

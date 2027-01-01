@@ -1,11 +1,12 @@
 """Persisted source policy, scoped to one explicit notifier run."""
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from functools import lru_cache, wraps
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo('America/New_York')
 _current = ContextVar('alert_source_policy', default=None)
+_reads = ContextVar('alert_source_fresh_reads', default=None)
 
 
 def validate(payload):
@@ -29,6 +30,11 @@ def current():
     return _current.get() or {}
 
 
+def fresh_reads():
+    """Successful provider snapshots belonging to this run, never a prior run."""
+    return _reads.get()
+
+
 @lru_cache(maxsize=32)
 def windows(day, extended):
     import pandas_market_calendars as mcal
@@ -48,7 +54,10 @@ def session_open(source, now=None):
     if mode not in ('regular', 'extended'):
         return False
     now = (now or datetime.now(timezone.utc)).astimezone(ET)
-    return any(left <= now < right for left, right in windows(str(now.date()), mode == 'extended'))
+    # Closed-candle scanners need a brief post-close check to evaluate the last
+    # regular/extended candle, including daily bars and early session closes.
+    grace = timedelta(minutes=5) if source.get('kind') == 'pa10' else timedelta(0)
+    return any(left <= now < right+grace for left, right in windows(str(now.date()), mode == 'extended'))
 
 
 def scoped(fn):
@@ -59,6 +68,7 @@ def scoped(fn):
                       refresh_before_run=bool(validate({'refresh_before_run':source.get('refresh_before_run',1)})['refresh_before_run']))
         validate(config)
         token = _current.set(config)
+        reads_token = _reads.set({})
         try:
             # Preview remains available outside the window and cannot send.
             dry_run = kwargs.get('dry_run', args[0] if args else False)
@@ -73,5 +83,7 @@ def scoped(fn):
                 result['data_policy'] = config
             return result
         finally:
+            _reads.reset(reads_token)
             _current.reset(token)
     return run
+

@@ -195,6 +195,13 @@ function fmtSourceMeta(s) {
     parts.push(wl ? `watchlist: ${wl.name}` : 'watchlist: all with options OI');
     parts.push(`min confidence ${s.min_confidence ?? 40}%`);
   }
+  if(s.kind==='pa10'){
+    try{const c=JSON.parse(s.query_text||'{}');parts.push(c.timeframe||'5m');parts.push((c.setups||[]).length+' selected setups');
+      const watch=state.watchlists.find(w=>String(w.id)===String(s.watchlist_id));parts.push(watch?'watchlist: '+watch.name:'symbols: '+(c.symbols||[]).join(', '));
+      if((c.setups||[]).includes(11))parts.push('swing window '+c.level_lookback_days+' calendar days');
+      parts.push('GEX '+(c.gex_mode||'advisory'));
+    }catch{parts.push('Invalid Price Action 10 configuration');}
+  }
   parts.push(![false, 0, '0'].includes(s.refresh_before_run) ? 'live prices + query indicators' : 'stored prices / no live refresh');
   parts.push(({regular:'regular hours ET',extended:'extended hours ET',always:'any time'})[s.run_session||'always']);
   parts.push((s.candle_session||'regular')+' intraday candles');
@@ -408,6 +415,7 @@ function levelLabel(s) {
   } catch { return 'Level Trades'; }
 }
 function setKindPanel(kind) {
+  const changedKind=state.editingKind!==kind;
   if(kind==='mrt_scanner' && !state.editingSourceId){
     $('sn-f-schedule-kind').value='time';
     if(!state.sourceFormScheduleTimes.length)state.sourceFormScheduleTimes=['10:30'];
@@ -415,7 +423,11 @@ function setKindPanel(kind) {
     updateSourceScheduleModeVisibility();
   }
   state.editingKind = kind;
-  if (!state.editingSourceId && ['mrt_scanner','impulse_cisd','earnings_swing'].includes(kind)) $('sn-f-enabled').checked=false;
+  if (!state.editingSourceId && ['mrt_scanner','impulse_cisd','earnings_swing','pa10'].includes(kind)) $('sn-f-enabled').checked=false;
+  if(kind==='pa10') {
+    if(!state.editingSourceId && changedKind){$('sn-f-interval').value='1';$('sn-f-schedule-kind').value='interval';updateSourceScheduleModeVisibility();}
+    loadPa10Editor().catch(err=>showModalError('Price Action 10 settings: '+err.message));
+  }
   document.querySelectorAll('.sn-kind-tab').forEach(el => el.classList.toggle('active', el.dataset.kind === kind));
   document.querySelectorAll('.sn-kind-panel').forEach(el => { el.style.display = el.id === `sn-kind-${kind}` ? '' : 'none'; });
 }
@@ -437,12 +449,49 @@ function scannerOptionsHtml() {
   return opts.join('');
 }
 
+// Native Price Action 10 editor reuses the common source scheduling/data policy.
+const PA10_NUMBERS=[['level_lookback_days','Swing window · calendar days'],['account','Account equity · 0 for manual size'],['risk_pct','Per-trade risk % · max 1'],['portfolio_risk_pct','Per-monitor aggregate risk %'],['daily_loss_r','Daily paper loss limit R'],['min_rr','Minimum weighted reward R'],['max_hold','Maximum holding candles'],['min_tick','Minimum tick / price increment'],['buffer_atr','Trigger / stop buffer ATR'],['signal_body','Signal body fraction'],['close_edge','Close distance from edge'],['volume_ratio','Signal / prior-20 volume · 0 off'],['gex_neutral_pct','Neutral gamma band ±%']];
+let pa10DefaultsPromise;
+async function loadPa10Editor(){
+  if(state.pa10Ready)return;
+  const token=(state.pa10Token||0)+1;state.pa10Token=token;
+  $('sn-pa10-editor').textContent='Loading Price Action 10 settings…';
+  if(!pa10DefaultsPromise)pa10DefaultsPromise=api('/price-action-10/api/state?source_id=new').catch(e=>{pa10DefaultsPromise=null;throw e;});
+  const info=await pa10DefaultsPromise;
+  if(token!==state.pa10Token||state.editingKind!=='pa10')return;
+  const source=state.pa10Source;
+  const cfg=source?{...info.config,...JSON.parse(source.query_text||'{}')}:{...info.config};
+  if(!info.config||!info.setups)throw Error('Scanner defaults unavailable');
+  state.pa10Config=cfg;
+  const tfs=['2m','5m','15m','1h','2h','4h','1d','1w'];
+  const options=choices=>choices.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+  const watches=state.watchlists.length?state.watchlists:(info.watchlists||[]);
+  $('sn-pa10-editor').innerHTML=`<div class="sn-row2"><div class="sn-field"><label>Universe</label><select class="sn-select" id="sn-pa10-universe"><option value="watchlist">Watchlist</option><option value="symbols">Symbols</option></select></div><div class="sn-field" id="sn-pa10-watch-wrap"><label>Watchlist</label><select class="sn-select" id="sn-pa10-watchlist"><option value="">Select watchlist</option>${watches.map(w=>`<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select></div><div class="sn-field" id="sn-pa10-symbol-wrap"><label>Comma-separated symbols</label><input class="sn-input" id="sn-pa10-symbols"></div></div>
+  <div class="sn-row2"><div class="sn-field"><label>Signal / entry timeframe</label><select id="sn-pa10-timeframe" class="sn-select">${options(tfs)}</select></div><div class="sn-field"><label>Higher-timeframe alignment</label><select id="sn-pa10-htf" class="sn-select">${options(['off',...tfs])}</select></div><div class="sn-field"><label>GEX agreement</label><select id="sn-pa10-gex_mode" class="sn-select">${options(['off','advisory','strict'])}</select></div></div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:12px 0">${Object.entries(info.setups).map(([id,name])=>`<label style="font-size:12px"><input type="checkbox" class="sn-pa10-setup" value="${id}" ${(cfg.setups||[]).includes(Number(id))?'checked':''}> ${id}. ${esc(name)}</label>`).join('')}</div>
+  <div class="sn-row2">${PA10_NUMBERS.slice(0,1).map(([key,label])=>`<div class="sn-field"><label>${esc(label)}</label><input type="number" step="any" class="sn-input" id="sn-pa10-${key}" value="${esc(cfg[key])}"></div>`).join('')}</div>
+  <details><summary>Risk, signal thresholds and optional filters</summary><div class="sn-row2" style="margin-top:10px">${PA10_NUMBERS.slice(1).map(([key,label])=>`<div class="sn-field"><label>${esc(label)}</label><input type="number" step="any" class="sn-input" id="sn-pa10-${key}" value="${esc(cfg[key])}"></div>`).join('')}</div></details>
+  <div style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0">${[['telegram','Telegram lifecycle alerts'],['setup_alerts','Setups & cancellations'],['refresh_gex','Refresh option inputs for candidates'],['ema_magnets','5m & 60m EMA20 magnets']].map(([key,label])=>`<label><input id="sn-pa10-${key}" type="checkbox" ${cfg[key]?'checked':''}> ${esc(label)}</label>`).join('')}</div>
+  <p class="sn-help">Opening reversal: regular-session 2m/5m/15m only. Strong candle: latest confirmed swing in X calendar days (intraday max 30; daily/weekly max 365), using our shared move/volume test. Preview never arms plans. Structural stops and targets describe underlying-price paper plans, not broker orders. Rule/session/universe changes require a new monitor while paper plans are active.</p>`;
+  $('sn-pa10-universe').value=source?(source.watchlist_id?'watchlist':'symbols'):'watchlist';
+  $('sn-pa10-watchlist').value=source?.watchlist_id||'';
+  $('sn-pa10-symbols').value=(cfg.symbols||[]).join(', ');
+  for(const key of ['timeframe','htf','gex_mode'])$('sn-pa10-'+key).value=cfg[key];
+  const universe=()=>{const watch=$('sn-pa10-universe').value==='watchlist';$('sn-pa10-watch-wrap').style.display=watch?'':'none';$('sn-pa10-symbol-wrap').style.display=watch?'none':'';};
+  $('sn-pa10-universe').onchange=universe;universe();
+  $('sn-pa10-open').href='/price-action-10/'+(source?'?source_id='+encodeURIComponent(source.id):'');
+  state.pa10Ready=true;
+}
+
 function openSourceModal(source = null) {
   if(source?.kind==='cvd_capture'){window.location.href='/mrt-scanner/cvd?source_id='+encodeURIComponent(source.id);return;}
   if(source?.kind==='ema_context'){window.location.href='/mrt-scanner/ema-context?source_id='+encodeURIComponent(source.id);return;}
-  if(source?.kind==='pa10'){window.location.href='/price-action-10/?source_id='+encodeURIComponent(source.id);return;}
   showModalError('');
   state.editingSourceId = source ? source.id : null;
+  state.originalKind = source?.kind || null;
+  state.pa10Source = source?.kind==='pa10' ? source : null;
+  state.pa10Ready = false;
+  state.pa10Token = (state.pa10Token||0)+1;
   $('sn-modal-title-text').textContent = source ? 'Edit alert source' : 'Add alert source';
   $('sn-f-label').value = source?.label || '';
   $('sn-f-enabled').checked = source ? !!source.enabled : true;
@@ -514,6 +563,7 @@ function closeSourceModal() {
 
 function buildSourcePayload() {
   const kind = state.editingKind;
+  if(state.editingSourceId && state.originalKind && kind!==state.originalKind)throw Error('Create a new source to choose a different scanner type.');
   const payload = {
     kind,
     label: $('sn-f-label').value.trim(),
@@ -561,6 +611,25 @@ function buildSourcePayload() {
     payload.min_total_oi = Math.max(0, parseInt($('sn-f-sp-min-oi').value || '50000', 10) || 50000);
     payload.min_avg_daily_volume = Math.max(0, parseFloat($('sn-f-sp-min-volume').value || '1000000') || 1000000);
     if (!payload.label) payload.label = 'Swing Positioning Scanner';
+  }
+  if(kind==='pa10'){
+    if(!state.pa10Ready)throw Error('Wait for Price Action 10 settings to load');
+    const cfg={...state.pa10Config};
+    for(const [key] of PA10_NUMBERS){const value=Number($('sn-pa10-'+key).value);if(!Number.isFinite(value))throw Error('Invalid '+key);cfg[key]=value;}
+    for(const key of ['timeframe','htf','gex_mode'])cfg[key]=$('sn-pa10-'+key).value;
+    for(const key of ['telegram','setup_alerts','refresh_gex','ema_magnets'])cfg[key]=$('sn-pa10-'+key).checked;
+    cfg.session=payload.candle_session;
+    cfg.setups=[...document.querySelectorAll('.sn-pa10-setup:checked')].map(x=>Number(x.value));
+    if(!cfg.setups.length)throw Error('Select at least one Price Action 10 setup');
+    if($('sn-pa10-universe').value==='watchlist'){
+      payload.watchlist_id=$('sn-pa10-watchlist').value;
+      if(!payload.watchlist_id)throw Error('Select a watchlist');
+    }else{
+      payload.watchlist_id='';cfg.symbols=$('sn-pa10-symbols').value.split(',').map(s=>s.trim()).filter(Boolean);
+      if(!cfg.symbols.length)throw Error('Enter symbols');
+    }
+    payload.query_text=JSON.stringify(cfg);
+    if(!payload.label)payload.label='Price Action 10 · '+cfg.timeframe;
   }
   if(kind==='earnings_swing'){
     payload.watchlist_id=$('sn-es-watchlist').value;
@@ -1123,3 +1192,4 @@ async function loadPatternPicker(source){
     $('sn-pattern-choices').innerHTML=(d.patterns||[]).map(p=>'<label style="display:block"><input type="checkbox" class="sn-pattern-choice" value="'+esc(p.key)+'" '+((cfg.patterns||[]).includes(p.key)?'checked':'')+'> '+esc(p.label)+' ('+esc(p.category)+')</label>').join('');
   }catch(e){showModalError('Pattern picker: '+e.message)}
 }
+

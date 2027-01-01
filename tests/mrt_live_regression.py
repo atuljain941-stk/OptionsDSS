@@ -515,6 +515,62 @@ class Candles(unittest.TestCase):
         self.assertEqual(first.attrs["developing"]["Close"], raw.Close.iloc[14])
         self.assertEqual(second.attrs["developing"]["Close"], raw.Close.iloc[14])
 
+    def test_new_close_refetches_a_cached_forming_candle_before_ttl(self):
+        raw=frame(4);raw.index=pd.date_range('2026-12-18T14:30Z',periods=4,freq='30min');raw['Volume']=100.
+        final=raw.copy();final.iloc[-1,final.columns.get_loc('High')]+=5;final.iloc[-1,final.columns.get_loc('Close')]+=4;final.iloc[-1,final.columns.get_loc('Volume')]=200.
+        def events(f):return [types.SimpleNamespace(time=int(t.timestamp()*1000),**{k.lower():float(r[k]) for k in f}) for t,r in f.iterrows()]
+        module=types.ModuleType(PKG+'.services.tastytrade_feed');module.feed=types.SimpleNamespace(get_candles=MagicMock(side_effect=[events(raw),events(final)]))
+        item=dict(symbol='SPY',calendar='NYSE',session='regular',refresh=60)
+        data._cache.clear();self.addCleanup(data._cache.clear)
+        with patch.dict(sys.modules,{module.__name__:module}),patch.object(data,'schedule',return_value=self.cal()):
+            before=data.load(item,'1h',pd.Timestamp('2026-12-18T16:29:50Z'),warmup=False,include_volume=True)
+            after=data.load(item,'1h',pd.Timestamp('2026-12-18T16:30:05Z'),warmup=False,include_volume=True)
+        self.assertEqual(module.feed.get_candles.call_count,2)
+        self.assertEqual(before.index[-1],pd.Timestamp('2026-12-18T15:30Z'))
+        self.assertEqual(after.index[-1],pd.Timestamp('2026-12-18T16:30Z'))
+        self.assertEqual(after.Close.iloc[-1],final.Close.iloc[-1]);self.assertEqual(after.Volume.iloc[-1],300.)
+
+    def test_source_refresh_precedes_evaluation_and_is_per_run(self):
+        policy=importlib.import_module(PKG+'.services.alert_source_policy')
+        raw=frame(4);raw.index=pd.date_range('2026-12-18T14:30Z',periods=4,freq='30min')
+        events=[types.SimpleNamespace(time=int(t.timestamp()*1000),**{k.lower():float(r[k]) for k in raw}) for t,r in raw.iterrows()]
+        order=[]
+        def fetch(*args,**kwargs):order.append('fetch');return events
+        module=types.ModuleType(PKG+'.services.tastytrade_feed');module.feed=types.SimpleNamespace(get_candles=MagicMock(side_effect=fetch))
+        item=dict(symbol='SPY',calendar='NYSE',session='regular',refresh=60)
+        now=pd.Timestamp('2026-12-18T16:30:10Z')
+        data._cache.clear();self.addCleanup(data._cache.clear)
+        @policy.scoped
+        def run(source):
+            bars=data.load(item,'1h',now,warmup=False)
+            data.load(item,'1h',now,warmup=False)
+            order.append('evaluate')
+            return {'close':bars.Close.iloc[-1]}
+        with patch.dict(sys.modules,{module.__name__:module}),patch.object(data,'schedule',return_value=self.cal()):
+            run({'refresh_before_run':1});run({'refresh_before_run':1})
+            self.assertEqual(order,['fetch','evaluate','fetch','evaluate'])
+            module.feed.get_candles.side_effect=RuntimeError('offline')
+            with self.assertRaisesRegex(ValueError,'Provider unavailable'):run({'refresh_before_run':1})
+            self.assertEqual(order,['fetch','evaluate','fetch','evaluate'])
+            module.feed.get_candles.side_effect=fetch
+            run({'refresh_before_run':1})
+            self.assertEqual(order[-2:],['fetch','evaluate'])
+
+    def test_cache_only_never_fetches_and_requires_post_close_evidence(self):
+        raw=frame(4);raw.index=pd.date_range('2026-12-18T14:30Z',periods=4,freq='30min')
+        events=[types.SimpleNamespace(time=int(t.timestamp()*1000),**{k.lower():float(r[k]) for k in raw}) for t,r in raw.iterrows()]
+        module=types.ModuleType(PKG+'.services.tastytrade_feed');module.feed=types.SimpleNamespace(get_candles=MagicMock(return_value=events))
+        item=dict(symbol='SPY',calendar='NYSE',session='regular',refresh=60)
+        data._cache.clear();self.addCleanup(data._cache.clear)
+        with patch.dict(sys.modules,{module.__name__:module}),patch.object(data,'schedule',return_value=self.cal()):
+            with self.assertRaisesRegex(ValueError,'not cached'):data.load(item,'1h',pd.Timestamp('2026-12-18T16:30:10Z'),warmup=False,cache_only=True)
+            module.feed.get_candles.assert_not_called()
+            live=data.load(item,'1h',pd.Timestamp('2026-12-18T16:30:10Z'),warmup=False)
+            cached=data.load(item,'1h',pd.Timestamp('2026-12-18T16:31:20Z'),warmup=False,cache_only=True)
+            self.assertEqual(module.feed.get_candles.call_count,1);self.assertEqual(live.Close.iloc[-1],cached.Close.iloc[-1])
+            with self.assertRaisesRegex(ValueError,'not cached'):data.load(item,'1h',pd.Timestamp('2026-12-18T17:30:05Z'),warmup=False,cache_only=True)
+            self.assertEqual(module.feed.get_candles.call_count,1)
+
     @unittest.skipUnless(importlib.util.find_spec("pandas_market_calendars"), "Exchange calendars are verified in CI")
     def test_real_extended_calendar_includes_pre_and_post_and_holidays(self):
         item = dict(symbol="SPY", calendar="NYSE", session="extended")
@@ -612,3 +668,4 @@ class Routes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

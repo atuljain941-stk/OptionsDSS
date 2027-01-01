@@ -15,11 +15,11 @@ def expected(symbol,c,now,tf=None):
     return candles.expected_close(cal,tf,candles.MINUTES[candles.base_interval(tf)],pd.Timestamp(now)-pd.Timedelta(seconds=5))
 
 
-def load(symbol,c,now,tf=None,volume=False):
+def load(symbol,c,now,tf=None,volume=False,cache_only=False):
     tf=tf or c['timeframe'];i=item(symbol,c)
     swing=11 in c['setups'] and tf==c['timeframe']
     options=dict(history_bars=500,history_days=c['level_lookback_days']+14,output_bars=16000) if swing else dict(history_bars=140)
-    bars=candles.load(i,tf,now,warmup=False,include_volume=volume,**options)
+    bars=candles.load(i,tf,now,warmup=False,include_volume=volume,cache_only=cache_only,**options)
     days=max(180,(pd.Timestamp(now)-bars.index[0]).days+10)
     cal=candles.schedule(i,now,days=days,tf=tf);cut=pd.Timestamp(now)-pd.Timedelta(seconds=5)
     if tf=='1d':grid=list(cal.market_close[cal.market_close<=cut])
@@ -73,3 +73,4 @@ def external(symbol,c,now,frames):
         if c['ema_magnets'] or tf in (c['timeframe'],c['htf']):
             f=frames(tf);out[key]=float(f.Close.ewm(span=20,adjust=False).mean().iloc[-1])
     return out
+
