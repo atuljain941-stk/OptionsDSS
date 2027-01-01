@@ -11905,8 +11905,12 @@ def api_run():
         return jsonify(error="Scanner Builder already running; wait for the current scan"), 429
     try:
         if (request.get_json(force=True) or {}).get("refresh_prices_and_indicators") is True:
-            from ..services import scan_prices
-            return scan_prices.scoped(_api_run_impl)()
+            from ..services import scan_prices, alert_source_policy
+            @alert_source_policy.scoped
+            def refreshed(source):
+                return scan_prices.scoped(_api_run_impl)()
+            return refreshed(dict(refresh_before_run=True, run_session='always',
+                                  candle_session=alert_source_policy.current().get('candle_session','regular')))
         return _api_run_impl()
     finally:
         _scan_admission.release()

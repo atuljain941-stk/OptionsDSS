@@ -109,10 +109,13 @@ class TestScanPrices(TestCase):
             self.assertEqual(result["results"][0]["close"],101)
             self.assertEqual(result["errors"][0]["symbol"],"B")
             self.assertFalse(prices.active())
+            # A second checked run must fetch again even inside the cache TTL.
+            self.assertEqual(sb.api_run()["refresh"]["refreshed"],2)
+            self.assertEqual(self.download.call_count,2)
             payload["refresh_prices_and_indicators"]=False
             stack.enter_context(patch.object(sb,"_history",return_value=raw))
             self.assertEqual(sb.api_run()["count"],0)
-            self.assertEqual(self.download.call_count,1)
+            self.assertEqual(self.download.call_count,2)
 
 
 class TestNativeIntraday(TestCase):
