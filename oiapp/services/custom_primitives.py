@@ -17,7 +17,7 @@ MAX_NODES = 6000
 @lru_cache(maxsize=1)
 def builtin_names():
     """Include evaluator aliases as well as public catalog names."""
-    tree = ast.parse((Path(__file__).parents[1]/'scanners/scanner_builder.py').read_text())
+    tree = ast.parse((Path(__file__).parents[1]/'scanners/scanner_builder.py').read_text(encoding='utf-8'))
     names = {'scan', 'expand', '__customtimeframe'}
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict):
