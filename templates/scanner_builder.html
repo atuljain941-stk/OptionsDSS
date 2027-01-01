@@ -54,6 +54,18 @@
     </div>
   </details>
 
+  <details class="panel pt-skip" id="customPrimitivePanel">
+    <summary>My custom primitives · create reusable functions</summary>
+    <p class="small">Build functions from existing primitives. Parameters have optional literal defaults; calls accept positional or named arguments. A <code>tf="selected"</code> parameter follows the query timeframe dropdown; a quoted timeframe overrides it for the whole body. Use unqualified prices such as <code>close</code> in the body.</p>
+    <div class="row tight"><select id="cp-select" aria-label="Saved custom primitive"><option value="">New primitive</option></select><button type="button" class="btn secondary smallbtn" id="cp-new">New</button><button type="button" class="btn secondary smallbtn" id="cp-from-query">Copy current query into body</button></div>
+    <div class="row" style="margin-top:10px"><div><label for="cp-name">Primitive name</label><input id="cp-name" value="StrongSRBreak" maxlength="64"></div><div style="flex:1;min-width:220px"><label for="cp-parameters">Parameters and defaults</label><input id="cp-parameters" style="width:100%" value='side="bear", tf="selected", bars=1, pivot=10'></div></div>
+    <label for="cp-description">Description</label><input id="cp-description" style="width:100%" maxlength="1000" placeholder="What this function returns">
+    <label for="cp-body">Query body · returns a condition or numeric value</label><textarea id="cp-body" rows="9" style="width:100%;font-family:monospace" spellcheck="false"></textarea>
+    <div class="row tight"><button type="button" class="btn secondary smallbtn" id="cp-validate">Validate definition</button><button type="button" class="btn" id="cp-save">Save primitive</button><button type="button" class="btn secondary smallbtn" id="cp-insert">Insert call in query</button><button type="button" class="btn danger smallbtn" id="cp-delete" disabled>Delete</button></div>
+    <p class="small">Example call: <code>StrongSRBreak("bear", "1h", 3, 10)</code> or <code>StrongSRBreak(side="bull", bars=3)</code>. Here bars searches for a recent signal; pivot controls S/R pivot sensitivity. S/R history remains the existing 290 candles. Saved edits apply to all calling queries on their next run, including Signal Notifier. New primitives do not start scans or alerts.</p>
+    <div id="cp-status" class="small" role="status" aria-live="polite"></div>
+  </details>
+
   <div class="stack">
     <div class="panel" data-pt-collapsed="1" data-pt-title="⚙️ Tools &amp; Settings">
     <div class="toolbar-grid compact-tools">
@@ -1109,8 +1121,10 @@ async function init(){await loadGlobalApiTimeout(); const toEl=document.getEleme
 bindResultsCsvButtons();
 init().then(bindResultsCsvButtons).catch(e=>{console.error(e); setStatus(e.message||'Failed to initialize');});
 </script>
+  <script src="/static/custom_primitives.js?v=20270101"></script>
   <script src="/static/panel_tools.js"></script>
 </body>
 </html>
+
 
 

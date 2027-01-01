@@ -7383,7 +7383,11 @@ def _parse_query(query_text: str) -> Node:
         raise ValueError("Query is empty")
     bindings_raw, body_text = _extract_let_bindings(text)
     if not bindings_raw:
-        return _Parser(text).parse()
+        root = _Parser(text).parse()
+        if globals().get("_CUSTOM_PRIMITIVES_READY", False):
+            from ..services.custom_primitives import expand
+            root = expand(root, globals())
+        return root
 
     bindings: Dict[str, Node] = {}
     for raw_name, rhs_text in bindings_raw:
@@ -7403,7 +7407,11 @@ def _parse_query(query_text: str) -> Node:
     if not body_text.strip():
         raise ValueError("Query is empty after 'let' bindings -- add a final expression to evaluate")
     body_node = _Parser(body_text.strip()).parse()
-    return _substitute_let_refs(body_node, bindings)
+    root = _substitute_let_refs(body_node, bindings)
+    if globals().get("_CUSTOM_PRIMITIVES_READY", False):
+        from ..services.custom_primitives import expand
+        root = expand(root, globals())
+    return root
 
 
 def _node_to_text(node: Node) -> str:
@@ -7627,6 +7635,8 @@ def _expand_scan_nodes(node: Node, stack: Tuple[str, ...]) -> Node:
     if isinstance(node, FuncCallNode) and node.name.lower() == "scan" and node.args:
         ref = _scanner_ref_name(node.args[0])
         return _expand_scan_nodes(_load_scanner_ast(ref, stack=stack), stack)
+    if isinstance(node, IndexNode):
+        return IndexNode(_expand_scan_nodes(node.expr, stack), node.bars)
     if isinstance(node, FuncCallNode):
         return FuncCallNode(node.name, [_expand_scan_nodes(a, stack) for a in node.args])
     if isinstance(node, UnaryNode):
@@ -7780,7 +7790,7 @@ def _price_only_filter(node):
         from ..services.query_indicators import INDICATORS
         if _normalize_indicator(node.name) in INDICATORS:
             return all(_price_only_filter(arg) for arg in node.args)
-        return node.name.lower().strip() in {"trendpullback","trendpullbackinfo","earlywmreversal","earlywmreversalinfo","threecandlereversal","cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","motherrange","priceactionentry","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
+        return node.name.lower().strip() in {"__customtimeframe","trendpullback","trendpullbackinfo","earlywmreversal","earlywmreversalinfo","threecandlereversal","cisdthenmss","cisdthenmssinfo","isbullflag","is_bull_flag","isbearflag","is_bear_flag","mtfsweepcisd","motherrange","priceactionentry","ema","sma","average","highest","lowest","stddev","atr","rsi","rsidiff90","crossabove","crossbelow","lookback","shift",
             "rangecompression","atrcompression","volumedryup","strongcandlepullback","strongcandlepullbackpct","strongcandlepullbackbreakout",
             "iscupandhandle","is_cup_and_handle","isinvertedcupandhandle","cuphandledeveloping","invertedcuphandledeveloping",
             "strengthhandledeveloping","strengthhandlebreakout","invertedstrengthhandledeveloping","invertedstrengthhandlebreakout",
@@ -8869,6 +8879,9 @@ def _eval_inner(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str
     if isinstance(node, FuncCallNode):
         fname = node.name.lower().strip()
         args = node.args
+        if fname == "__customtimeframe":
+            tf = tf_default if args[0].value == "selected" else _normalize_tf(args[0].value)
+            return _eval(args[1], ctx, shift=shift, tf_default=tf, stack=stack)
         from ..services.query_indicators import INDICATORS
         if fname in INDICATORS:
             args2, tf = _split_timeframe_args(list(args), tf_default)
@@ -11384,6 +11397,8 @@ def _cross_value(ctx: Dict[str, Any], left: Node, right: Node, shift: int = 0, t
 
 
 def _explain(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str = "1d", stack: Tuple[str, ...] = ()) -> List[str]:
+    if isinstance(node, FuncCallNode) and node.name.lower()=="__customtimeframe":
+        return [f"Custom primitive {node.args[2].value} => {'OK' if _eval(node,ctx,shift=shift,tf_default=tf_default,stack=stack) else 'NO'}"]
     if isinstance(node, FuncCallNode) and node.name.lower()=='trendpullback' and _eval(node,ctx,shift=shift,tf_default=tf_default,stack=stack):
         def info(field):
             return _eval(FuncCallNode('TrendPullbackInfo',[StringNode(field),*node.args]),ctx,shift=shift,tf_default=tf_default,stack=stack)
@@ -11642,17 +11657,13 @@ def api_watchlists():
 
 @scanner_builder_bp.route("/api/function_catalog", methods=["GET"])
 def api_function_catalog():
-    """Static registry data only -- FUNCTION_CATALOG and BUILTIN_SCANNERS
-    are both plain in-memory Python lists, no database access needed at
-    all. Split out from /api/catalog specifically for
-    scanner_primitives_guide.py, which previously called the heavier
-    endpoint and picked function_meta/builtin_scanners back out of a
-    response that also runs a full saved_scanners DB query it never
-    uses -- meaning a transient DB issue (lock contention, a missing
-    table) could break the primitives reference page even though every
-    byte of data it actually needs requires no database at all.
-    """
-    return jsonify({"function_meta": FUNCTION_CATALOG, "builtin_scanners": BUILTIN_SCANNERS})
+    """Static built-ins plus the optional read-only custom registry."""
+    try:
+        meta = _function_catalog_with_custom()
+    except sqlite3.Error:
+        # Keep the built-in reference available during database contention.
+        meta = FUNCTION_CATALOG
+    return jsonify({"function_meta": meta, "builtin_scanners": BUILTIN_SCANNERS})
 
 
 @scanner_builder_bp.route("/api/catalog", methods=["GET"])
@@ -11670,8 +11681,8 @@ def api_catalog():
         return jsonify({
             "saved_scanners": [dict(r) for r in rows],
             "builtin_scanners": BUILTIN_SCANNERS,
-            "function_meta": FUNCTION_CATALOG,
-            "functions": [item["signature"] for item in FUNCTION_CATALOG],
+            "function_meta": _function_catalog_with_custom(),
+            "functions": [item["signature"] for item in _function_catalog_with_custom()],
             "timeframes": TIMEFRAMES,
             "indicators": INDICATORS,
             "column_primitives": _column_primitives_payload(),
@@ -11689,7 +11700,7 @@ def api_column_templates_list():
         "templates": _column_template_rows(),
         "default_columns": _default_result_columns(),
         "column_primitives": _column_primitives_payload(),
-        "function_meta": FUNCTION_CATALOG,
+        "function_meta": _function_catalog_with_custom(),
         "timeframes": TIMEFRAMES,
         "indicators": INDICATORS,
     })
@@ -12311,7 +12322,7 @@ def _api_run_impl():
             "indicators": INDICATORS,
             "operators": [">", ">=", "<", "<=", "=", "crosses above", "crosses below"],
             "functions": FUNCTION_SIGNATURES,
-            "function_meta": FUNCTION_CATALOG,
+            "function_meta": _function_catalog_with_custom(),
             "evaluation": "boolean precedence: NOT > AND > OR",
         },
     })
@@ -12834,3 +12845,53 @@ _enrich_function_help(
     _parse_query, _node_to_text,
 )
 FUNCTION_SIGNATURES = [item["signature"] for item in FUNCTION_CATALOG]
+
+
+# Delay persisted composition until static help enrichment has finished.
+_CUSTOM_PRIMITIVES_READY = True
+
+
+def _function_catalog_with_custom():
+    from ..services.custom_primitives import catalog
+    return FUNCTION_CATALOG + catalog(DB_PATH)
+
+
+@scanner_builder_bp.route("/api/custom-primitives", methods=["GET"])
+def api_custom_primitives_list():
+    from ..services.custom_primitives import definitions
+    return jsonify(primitives=list(definitions(DB_PATH).values()))
+
+
+@scanner_builder_bp.route("/api/custom-primitives/validate", methods=["POST"])
+def api_custom_primitives_validate():
+    from ..services.custom_primitives import definitions, validate
+    try:
+        payload=request.get_json(force=True) or {}
+        if not isinstance(payload,dict):raise ValueError('Expected a primitive definition object')
+        registry=definitions(DB_PATH)
+        row=validate(payload,globals(),registry,registry.get(str(payload.get('name') or '').lower()))
+        return jsonify(ok=True,primitive=row)
+    except (ValueError,TypeError,RecursionError) as exc:
+        return jsonify(error=str(exc) if not isinstance(exc,RecursionError) else 'Expression nesting too deep'),400
+
+
+@scanner_builder_bp.route("/api/custom-primitives", methods=["POST"])
+def api_custom_primitives_save():
+    from ..services.custom_primitives import save
+    try:
+        return jsonify(ok=True,primitive=save(DB_PATH,request.get_json(force=True) or {},globals()))
+    except (ValueError,TypeError,RecursionError) as exc:
+        return jsonify(error=str(exc) if not isinstance(exc,RecursionError) else 'Expression nesting too deep'),400
+
+
+@scanner_builder_bp.route("/api/custom-primitives/<name>", methods=["DELETE"])
+def api_custom_primitives_delete(name):
+    from ..services.custom_primitives import delete
+    try:
+        payload=request.get_json(silent=True) or {}
+        if not isinstance(payload,dict):raise ValueError('Expected a revision object')
+        delete(DB_PATH,name,payload.get('revision'))
+        return jsonify(ok=True)
+    except ValueError as exc:
+        return jsonify(error=str(exc)),400
+
