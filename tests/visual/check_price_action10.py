@@ -57,10 +57,12 @@ def run(out):
             page.select_option('#pa-universe','watchlist');assert page.locator('#pa-watchlist').is_visible()
             page.select_option('#pa-watchlist','1');page.fill('#pa-label','Options PA10');page.check('#pa-enabled')
             page.select_option('#pa-timeframe','1h');page.select_option('#pa-session','extended');page.select_option('#pa-gex_mode','strict')
+            page.fill('#pa-level_lookback_days','7')
             page.uncheck('[data-pa-setup="2"]');page.click('#pa-save')
             page.wait_for_function('document.querySelector("#pa-action").textContent.includes("Saved")')
             saved=POSTS[-1][1];assert saved['watchlist_id']=='1' and saved['enabled'] and saved['config']['telegram']
             assert saved['config']['timeframe']=='1h' and saved['config']['session']=='extended' and 2 not in saved['config']['setups']
+            assert saved['config']['level_lookback_days']==7 and 11 in saved['config']['setups']
             page.click('#pa-preview');page.wait_for_function('document.querySelector("#pa-status").textContent.includes("PREVIEW")')
             assert POSTS[-1][0].endswith('/preview');assert page.locator('#pa-rows tr').count()==3
             page.locator('[data-pa-row="0"]').click();assert page.locator('#pa-chart svg').is_visible()

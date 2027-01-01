@@ -106,6 +106,18 @@ class PatternTests(unittest.TestCase):
 
 
 class RiskAndGammaTests(unittest.TestCase):
+    def test_gamma_refresh_uses_next_unexpired_chain_after_expiry_close(self):
+        now=pd.Timestamp('2026-12-30 16:01',tz='America/New_York')
+        raw=dict(signature=dict(expiry='2026-12-31',gex_quality='OK'),fetched_at=now.isoformat(),fetched_epoch=now.timestamp(),spot=100,rows=[dict(type='call',strike=101,oi=100),dict(type='put',strike=99,oi=100)])
+        called=[]
+        fake=types.ModuleType(PKG+'.scanners.spy_strategies');fake._GEX_INPUT_CACHE={}
+        fake._future_exps=lambda symbol:['2026-12-30','2026-12-31'];fake.equity_days_remaining=lambda expiry,*a:0 if expiry=='2026-12-30' else 1
+        fake._canonical_gex_input=lambda symbol,expiry,spot:(called.append(expiry) or raw)
+        fake._compute_gex=lambda *a:dict(model_quality='OK',total_gex=20,gross_gex=100,gamma_flip=100)
+        with patch.dict(sys.modules,{fake.__name__:fake}):
+            value=service.data.gamma('SPY',100,engine.config(dict(refresh_gex=True)),now)
+        self.assertEqual(called,['2026-12-31']);self.assertTrue(value['qualified'])
+
     def test_real_signal_arms_then_next_bar_fires_with_frozen_levels(self):
         c=engine.config(dict(setups=[1],gex_mode='off'));f=DATA[1];row=engine.analyze(f,c)
         self.assertEqual(row['plan']['status'],'Pending');self.assertEqual([e['stage'] for e in row['events']],['Setup'])

@@ -41,10 +41,10 @@ def gamma(symbol,spot,c,now):
     if symbol.startswith('/'):return engine.gamma_read(None,now,c)
     from ...scanners import spy_strategies as source
     today=str(pd.Timestamp(now).tz_convert('America/New_York').date())
-    candidates=[v for key,v in list(source._GEX_INPUT_CACHE.items()) if key[0]==symbol and key[1]>=today]
+    candidates=[v for key,v in list(source._GEX_INPUT_CACHE.items()) if key[0]==symbol and key[1]>=today and source.equity_days_remaining(key[1],now)>0]
     raw=min(candidates,key=lambda x:x['signature']['expiry']) if candidates else None
     if c['refresh_gex']:
-        expiries=sorted(e for e in source._future_exps(symbol) if e>=today)
+        expiries=sorted(e for e in source._future_exps(symbol) if e>=today and source.equity_days_remaining(e,now)>0)
         expiry=expiries[0] if expiries else (raw or {}).get('signature',{}).get('expiry')
         if expiry:raw=source._canonical_gex_input(symbol,expiry,spot)
     if not raw:return engine.gamma_read(None,now,c)
