@@ -46,6 +46,8 @@ def describe(result):
     if result.get('total') is not None and result.get('scanned') is not None:
         total, ready = result['total'], result.get('evaluated',result['scanned'])
         parts.append(f"Watchlist coverage: {ready}/{total}"+(f" ({ready/total:.1%})" if total else ''))
+    for symbol, reason in list((result.get('price_errors') or {}).items())[:3]:
+        parts.append(f'{symbol}: {reason}')
     recovery = result.get('price_recovery') or {}
     if recovery.get('attempted'):
         parts.append(f"Validation fallback recovered {recovery['recovered']}/{recovery['attempted']} symbols")
@@ -114,6 +116,10 @@ def _ensure_incidents(con):
                              ('action',"TEXT"),('resolved_at',"REAL"),('coverage',"REAL")):
         if name not in columns:
             con.execute(f'ALTER TABLE job_failure_incidents ADD COLUMN {name} {definition}')
+    con.execute('''CREATE TABLE IF NOT EXISTS operations_recovery_events (
+        id INTEGER PRIMARY KEY,job_key TEXT NOT NULL,label TEXT NOT NULL,observed REAL NOT NULL,
+        attempted INTEGER NOT NULL,recovered INTEGER NOT NULL,remaining INTEGER NOT NULL)''')
+    con.execute('CREATE INDEX IF NOT EXISTS idx_operations_recovery_time ON operations_recovery_events(observed)')
 
 
 def list_incidents(limit=100):
@@ -124,7 +130,9 @@ def list_incidents(limit=100):
         con.commit()
         counts = dict(con.execute("SELECT CASE WHEN active=0 THEN 'resolved' ELSE severity END, COUNT(*) FROM job_failure_incidents GROUP BY 1"))
         rows = [dict(r) for r in con.execute('SELECT job_key,label,active,first_failed,last_checked,occurrences,reason,last_notified,severity,cause,action,resolved_at,coverage FROM job_failure_incidents ORDER BY active DESC,last_checked DESC LIMIT ?', (max(1,min(200,int(limit))),))]
-    return dict(counts=counts, incidents=rows)
+        since=datetime.now(timezone.utc).timestamp()-7*86400
+        attempted,recovered=con.execute('SELECT COALESCE(SUM(attempted),0),COALESCE(SUM(recovered),0) FROM operations_recovery_events WHERE observed>=?',(since,)).fetchone()
+    return dict(counts=counts, incidents=rows,recovery=dict(attempted=attempted,recovered=recovered))
 
 
 def record(key,label,ok,reason='',now=None,*,severity='error',coverage=None):
@@ -132,6 +140,8 @@ def record(key,label,ok,reason='',now=None,*,severity='error',coverage=None):
     _ensure_table()
     at=now or datetime.now(timezone.utc);stamp=at.timestamp();label=redact(label,240);reason=redact(reason) or 'Job failed without further provider details'
     cause,action=diagnosis(reason)
+    if severity=='degraded':
+        cause,action='partial_price','Available symbols were processed; check missing symbols and provider coverage on the next scheduled run.'
     # Changing symbol lists, counts and provider wording are not new incidents.
     identity = cause if cause != 'unknown' else re.sub(r'\b\d+\b','#',reason)
     fingerprint=hashlib.sha256((severity+':'+identity).encode()).hexdigest()
@@ -164,15 +174,31 @@ def record(key,label,ok,reason='',now=None,*,severity='error',coverage=None):
         con.execute('UPDATE job_failure_incidents SET fingerprint=?,last_notified=?,outbox_id=? WHERE job_key=?',(fingerprint,stamp,outbox,key))
         # Reuse the existing bell/history if initialized; outbox is always durable.
         if con.execute("SELECT 1 FROM sqlite_master WHERE name='alert_notifications' AND type='table'").fetchone():
-            try:con.execute("INSERT INTO alert_notifications(alert_type,title,detail,source,severity) VALUES('JOB_FAILURE',?,?, 'Job monitor','error')",(label,reason))
+            try:con.execute("INSERT INTO alert_notifications(alert_type,title,detail,source,severity) VALUES('JOB_FAILURE',?,?, 'Job monitor',?)",(label,reason,'warn' if severity=='degraded' else 'error'))
             except sqlite3.OperationalError:log.debug('Bell history schema unavailable')
         con.commit();return outbox
+
+
+def record_recovery(key,label,recovery):
+    if not recovery or not recovery.get('attempted'):
+        return
+    stamp=datetime.now(timezone.utc).timestamp()
+    with closing(sqlite3.connect(DB_PATH,timeout=5)) as con:
+        con.execute('BEGIN IMMEDIATE')
+        _ensure_incidents(con)
+        con.execute('INSERT INTO operations_recovery_events(job_key,label,observed,attempted,recovered,remaining) VALUES(?,?,?,?,?,?)',
+                    (str(key),redact(label,240),stamp,int(recovery['attempted']),int(recovery.get('recovered',0)),int(recovery.get('remaining',0))))
+        con.execute('DELETE FROM operations_recovery_events WHERE observed<?',(stamp-30*86400,))
+        con.commit()
 
 
 def report_result(key,label,result):
     """Notification errors must not turn a completed data job into a failure."""
     try:
         if is_skipped(result):return None
+        if isinstance(result,dict):
+            try:record_recovery(key,label,result.get('price_recovery'))
+            except Exception as exc:log.warning('Could not persist recovery telemetry: %s',type(exc).__name__)
         if price_degraded(result):
             prices=result['prices']
             ready=int(prices.get('cached',0))+int(prices.get('refreshed',0))

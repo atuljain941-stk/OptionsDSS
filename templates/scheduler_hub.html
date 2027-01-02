@@ -128,7 +128,8 @@
         if (!response.ok || !data.ok) throw new Error('Unavailable');
         const c = data.counts || {};
         summary.textContent = (c.error || 0) + ' active failures · ' + (c.degraded || 0) +
-          ' degraded · ' + (c.resolved || 0) + ' resolved incident keys';
+          ' degraded · ' + (c.resolved || 0) + ' resolved incident keys · ' +
+          ((data.recovery || {}).recovered || 0) + '/' + ((data.recovery || {}).attempted || 0) + ' symbols recovered (7d)';
         const rows = (data.incidents || []).slice(0, 30).map(i => {
           const row = document.createElement('div');
           row.className = 'sh-job';

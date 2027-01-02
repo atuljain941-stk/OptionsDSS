@@ -1389,9 +1389,10 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
-    if scan_prices.active() is True:
+    if scheduled and not dry_run and kind in ('scanner_query','dashboard_tile','trade_scanner','swing_positioning','price_patterns','impulse_cisd') and scan_prices.active() is True:
         result.setdefault('prices',scan_prices.summary())
         result.setdefault('price_recovery',scan_prices.recovery_summary())
+        result.setdefault('price_errors',scan_prices.error_summary())
     if result.get('ok') and kind not in ('ema_context','cvd_capture','pa10'):
         warning = scan_prices.partial_warning(result.get('prices') or scan_prices.summary())
         if warning:

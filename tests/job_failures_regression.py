@@ -68,6 +68,9 @@ class Tests(unittest.TestCase):
   fail.report_result('source:17','Hourly',result);self.assertEqual(len(self.rows()),1)
   fail.report_result('source:17','Hourly',dict(ok=True))
   self.assertEqual(fail.list_incidents()['counts']['resolved'],1)
+ def test_recovery_telemetry_is_persisted_even_on_success(self):
+  fail.report_result('source:17','Hourly',dict(ok=True,price_recovery=dict(attempted=2,recovered=2,remaining=0)))
+  self.assertEqual(fail.list_incidents()['recovery'],dict(attempted=2,recovered=2));self.assertEqual(len(self.rows()),0)
  def test_changing_symbol_counts_do_not_create_new_candle_incidents(self):
   fail.record('a','A',False,'SPY: No usable session bars; 206 more unavailable',self.now)
   fail.record('a','A',False,'SPY: No usable session bars; 220 more unavailable',self.now+timedelta(hours=1))

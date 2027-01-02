@@ -53,6 +53,10 @@ def summary():
     return {k:state.get(k,0) for k in ("cached","refreshed","unavailable")}
 
 
+def error_summary():
+    return dict(list((_active.get() or {}).get('errors', {}).items())[:10])
+
+
 def recovery_summary():
     state = _active.get() or {}
     return dict(state.get('recovery', {}))
@@ -373,7 +377,7 @@ def prepare(symbols, now=None, budget=90):
     close = cal.iloc[-1].market_close
     deadline = monotonic()+max(0,min(90,budget))
     # Reserve a small part of the existing budget for validation fallback.
-    primary_deadline = deadline - min(12,max(0,budget)*.15) if policy.get('scheduled') else deadline
+    primary_deadline = deadline - min(12,max(0,min(90,budget))*.15) if policy.get('scheduled') else deadline
     if not _lock.acquire(timeout=max(0,min(5,deadline-monotonic()))):
         errors.update({s:'Price refresh busy; retry next run' for s in symbols})
         return []
@@ -407,7 +411,10 @@ def prepare(symbols, now=None, budget=90):
                 logging.getLogger(__name__).warning("Scanner price batch unavailable",exc_info=True)
                 errors.update({s:'Provider request failed: '+type(exc).__name__ for s in batch})
                 continue
-            providers.update(data.attrs.get('providers', {}) if data is not None else {})
+            if data is None:
+                errors.update({s:'Provider returned no candles' for s in batch})
+                continue
+            providers.update(data.attrs.get('providers', {}))
             for sym in batch:
                 try:
                     provider_error = data.attrs.get('provider_errors',{}).get(sym)
@@ -427,7 +434,12 @@ def prepare(symbols, now=None, budget=90):
                     errors[sym] = str(exc)[:180] or type(exc).__name__
                     continue
         if policy.get('scheduled'):
-            state['recovery'] = _recover_missing(missing, items, errors, providers, cal, now, extended, deadline)
+            try:
+                state['recovery'] = _recover_missing(missing, items, errors, providers, cal, now, extended, deadline)
+            except Exception as exc:
+                # Recovery is optional enrichment: retain already validated data.
+                logging.getLogger(__name__).warning('Scanner recovery unavailable: %s',type(exc).__name__)
+                state['recovery'] = dict(attempted=0,recovered=0,remaining=len(errors),error=type(exc).__name__)
         state.update(refreshed=len(items)-state["cached"],unavailable=len(symbols)-len(items))
         return [s for s in symbols if s in items]
     finally:
