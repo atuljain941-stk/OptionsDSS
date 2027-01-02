@@ -2,9 +2,9 @@ name: Chromium Trading Center and GEX visual checks
 on:
   push:
     branches: [fix/tastytrade-summary-collection]
-    paths: ['templates/price_action10.html', 'oiapp/static/price_action10.js', 'oiapp/static/custom_primitives.js', 'templates/scanner_builder.html', 'templates/cvd.html', 'oiapp/static/cvd.js', 'templates/ema_context.html', 'oiapp/static/ema_context.js', 'oiapp/static/app.js', 'oiapp/static/directional_backtest.js', 'oiapp/static/watchlist_ui.js', 'templates/index.html', 'templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
+    paths: ['templates/price_action10.html', 'oiapp/static/price_action10.js', 'oiapp/static/custom_primitives.js', 'oiapp/static/scanner_diagnostics.js', 'templates/scanner_builder.html', 'templates/cvd.html', 'oiapp/static/cvd.js', 'templates/ema_context.html', 'oiapp/static/ema_context.js', 'oiapp/static/app.js', 'oiapp/static/directional_backtest.js', 'oiapp/static/watchlist_ui.js', 'templates/index.html', 'templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
   pull_request:
-    paths: ['templates/price_action10.html', 'oiapp/static/price_action10.js', 'oiapp/static/custom_primitives.js', 'templates/scanner_builder.html', 'templates/cvd.html', 'oiapp/static/cvd.js', 'templates/ema_context.html', 'oiapp/static/ema_context.js', 'oiapp/static/app.js', 'oiapp/static/directional_backtest.js', 'oiapp/static/watchlist_ui.js', 'templates/index.html', 'templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
+    paths: ['templates/price_action10.html', 'oiapp/static/price_action10.js', 'oiapp/static/custom_primitives.js', 'oiapp/static/scanner_diagnostics.js', 'templates/scanner_builder.html', 'templates/cvd.html', 'oiapp/static/cvd.js', 'templates/ema_context.html', 'oiapp/static/ema_context.js', 'oiapp/static/app.js', 'oiapp/static/directional_backtest.js', 'oiapp/static/watchlist_ui.js', 'templates/index.html', 'templates/command_center.html', 'templates/signal_notifier.html', 'templates/market_data_connection.html', 'oiapp/static/market_data_connection.js', 'oiapp/static/strike_snapshots.js', 'oiapp/services/connections_status.py', 'oiapp/static/signal_notifier.js', 'oiapp/scanners/gex_pine_export.py', 'tests/gex_route*.py', 'tests/visual/**', '.github/workflows/trading-ui-visual.yml']
 permissions:
   contents: read
 jobs:
@@ -46,4 +46,5 @@ jobs:
             visual-results/market-data-report.json
             visual-results/directional-backtest-report.json
           retention-days: 14
+
 

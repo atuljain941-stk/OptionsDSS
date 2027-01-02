@@ -53,6 +53,8 @@ jobs:
       - run: python tests/query_indicators_regression.py
       - run: python tests/scanner_timeframe_regression.py
       - run: python tests/custom_primitives_regression.py
+      - run: python tests/scanner_diagnostics_regression.py
+      - run: node tests/scanner_diagnostics_node.js
       - run: node --check oiapp/static/custom_primitives.js
       - run: python tests/strike_snapshots_regression.py
       - run: python tests/pin_references_regression.py
@@ -73,4 +75,5 @@ jobs:
       - run: node --check oiapp/static/app.js
       - run: node --check oiapp/static/directional_backtest.js
       - run: node --check oiapp/static/watchlist_ui.js
+
 

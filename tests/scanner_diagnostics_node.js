@@ -1,0 +1,25 @@
+const assert=require('node:assert/strict');
+const d=require('../oiapp/static/scanner_diagnostics.js');
+const response=(body,status=200)=>({status,text:async()=>typeof body==='string'?body:JSON.stringify(body),headers:{get:()=>null}});
+(async()=>{
+  const statuses=[];let failed=0,success=0;
+  const options={onStatus:s=>statuses.push(s),onFailure:()=>failed++,onSuccess:()=>success++};
+  let result=await d.execute({}, {...options,fetcher:async()=>response({error:'Unknown primitive: BadATR',stage:'query parsing',error_type:'ValueError',request_id:'abc'},400)});
+  assert(result.diagnostics.message.includes('BadATR'));assert.equal(result.diagnostics.http_status,400);
+  assert.equal(result.diagnostics.request_id,'abc');assert(result.diagnostics.suggestions.some(x=>x.includes('parameter')));
+  result=await d.execute({}, {...options,fetcher:async()=>response('<html><h1>Internal Server Error</h1></html>',500)});
+  assert(result.diagnostics.message.includes('non-JSON'));assert(!JSON.stringify(result.diagnostics).includes('<html>'));
+  result=await d.execute({}, {...options,fetcher:async()=>{throw Error('Request timed out after 120s');}});
+  assert(result.diagnostics.suggestions.some(x=>x.includes('smaller watchlist')));
+  result=await d.execute({}, {...options,fetcher:async()=>response({count:0,results:[],error_count:1,errors:[{symbol:'SPY',error:'Missing 4h candle history',timeframe:'4h',expression:'ATR(14,"4h")'}]})});
+  assert.equal(result.diagnostics.fatal,false);assert.equal(result.diagnostics.errors[0].symbol,'SPY');
+  assert(statuses.at(-1).includes('incomplete'));assert.equal(success,1);
+  result=await d.execute({}, {...options,operation:'Validation',fetcher:async()=>response({count:0,results:[],error:'Parser failure'},400)});
+  assert(statuses.at(-1).startsWith('Validation failed: Parser failure'));
+  result=await d.execute({}, {...options,fetcher:async()=>response({count:0,results:[]})});
+  assert.equal(result.diagnostics,null);assert.equal(success,2);assert.equal(failed,4);
+  assert(!JSON.stringify(d.report({error:'access_token="SECRET" client_secret=PASSWORD Bearer xyz.token'},500)).includes('SECRET'));
+  assert.equal(d.report({count:0,errors:[],timed_out_symbols:['QQQ']}).errors[0].stage,'timeout');
+  assert.equal(d.report({price_errors:{SPY:'Provider unavailable'}},503).errors[0].symbol,'SPY');
+  console.log('Scanner diagnostic response, failure, partial-result and redaction checks passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});

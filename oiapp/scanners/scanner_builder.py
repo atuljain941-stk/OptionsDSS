@@ -8753,7 +8753,17 @@ def _eval(node: Node, ctx: Dict[str, Any], shift: int = 0, tf_default: str = "1d
             return cached_result
         # id() collision with a since-deallocated node -- not a real
         # cache hit, fall through and recompute.
-    result = _eval_inner(node, ctx, shift=shift, tf_default=tf_default, stack=stack)
+    try:
+        result = _eval_inner(node, ctx, shift=shift, tf_default=tf_default, stack=stack)
+    except Exception as exc:
+        # Keep the deepest failing function's context for the returned report.
+        if isinstance(node, FuncCallNode) and '_scan_diagnostic' not in ctx:
+            try:
+                _, error_tf = _split_timeframe_args(list(node.args), tf_default)
+                ctx['_scan_diagnostic'] = dict(expression=_node_to_text(node)[:1000], timeframe=error_tf, shift=shift)
+            except Exception:
+                pass
+        raise
     memo[key] = (node, result)
     ctx.setdefault("_eval_memo_keepalive", []).append(node)
     return result
@@ -11487,7 +11497,10 @@ def _scan_symbol_adaptive(symbol, root, benchmark, required_tfs, plan, default_t
         ctx["_optimizer_hit"] = hit
         return ctx, None
     except Exception as exc:
-        return None, str(exc)
+        from ..services.scanner_diagnostics import clean
+        details = (locals().get('ctx') or {}).get('_scan_diagnostic', {})
+        suffix = ' · '.join(str(details[k]) for k in ('timeframe','expression') if details.get(k))
+        return None, clean(f'{type(exc).__name__}: {exc}'+(' · '+suffix if suffix else ''))
 
 
 def _scan_symbol(symbol: str, root: Node, benchmark: str, required_tfs: List[str], pattern_tf=None, bar_offset=0, defer_flow=False) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -11915,7 +11928,12 @@ def api_run():
     if not _scan_admission.acquire(blocking=False):
         return jsonify(error="Scanner Builder already running; wait for the current scan"), 429
     try:
-        if (request.get_json(force=True) or {}).get("refresh_prices_and_indicators") is True:
+        import uuid
+        request.environ['scanner_request_id'] = uuid.uuid4().hex[:12]
+        request.environ['scanner_stage'] = 'request validation'
+        payload = request.get_json(force=True) or {}
+        if not isinstance(payload,dict):raise ValueError("Expected a JSON object for the scanner request")
+        if payload.get("refresh_prices_and_indicators") is True:
             from ..services import scan_prices, alert_source_policy
             @alert_source_policy.scoped
             def refreshed(source):
@@ -11923,6 +11941,14 @@ def api_run():
             return refreshed(dict(refresh_before_run=True, run_session='always',
                                   candle_session=alert_source_policy.current().get('candle_session','regular')))
         return _api_run_impl()
+    except Exception as exc:
+        from ..services.scanner_diagnostics import failure
+        from werkzeug.exceptions import HTTPException
+        status = exc.code if isinstance(exc,HTTPException) else 400 if isinstance(exc,(ValueError,TypeError)) else 500
+        reference = request.environ.get('scanner_request_id')
+        stage = request.environ.get('scanner_stage','execution')
+        logging.getLogger(__name__).error('Scanner request %s failed at %s (%s)',reference,stage,type(exc).__name__,exc_info=status>=500)
+        return jsonify(failure(exc,stage,reference)), status
     finally:
         _scan_admission.release()
 
@@ -11932,6 +11958,7 @@ def _api_run_impl():
     _req_timer.__enter__()
     _req_bucket = profiling.request_scope_start()
 
+    request.environ["scanner_stage"] = "settings and schema"
     _ensure_tables()
     payload = request.get_json(force=True) or {}
     try:
@@ -11974,7 +12001,7 @@ def _api_run_impl():
     # automatically" has come up before. Referer alone answers it:
     # scanner-builder page vs scanner_dashboard vs anything else.
     try:
-        print(f"[scanner_builder] api_run triggered from <{request.remote_addr}> | "
+        print(f"[scanner_builder] request={request.environ.get('scanner_request_id','unknown')} api_run triggered from <{request.remote_addr}> | "
               f"Referer: {request.headers.get('Referer', '(none)')} | watchlist_id={watchlist_id}")
     except Exception:
         pass
@@ -11982,13 +12009,16 @@ def _api_run_impl():
         profiling.request_scope_end()
         return jsonify({"error": "query_text is required"}), 400
 
+    request.environ["scanner_stage"] = "query parsing"
     try:
         raw_root = _parse_query(query_text)
         root = _expand_scan_nodes(raw_root, ())
     except Exception as e:
         profiling.request_scope_end()
-        return jsonify({"error": str(e)}), 400
+        from ..services.scanner_diagnostics import failure
+        return jsonify(failure(e,"query parsing",request.environ.get("scanner_request_id"))), 400
 
+    request.environ["scanner_stage"] = "columns and watchlist"
     definition_id = payload.get("definition_id")
     requested_columns = payload.get("columns") or payload.get("result_columns") or payload.get("result_columns_json")
     requested_template_id = payload.get("result_template_id") or payload.get("column_template_id")
@@ -12070,20 +12100,24 @@ def _api_run_impl():
 
     refresh = None
     unavailable = []
+    price_errors = {}
     if refresh_requested:
+        request.environ["scanner_stage"] = "price refresh"
         from ..services import scan_prices
         started = time.monotonic()
         try:
             fresh = set(scan_prices.prepare([benchmark,*symbols],budget=max(1,scan_deadline*.6)))
         except Exception as exc:
             profiling.request_scope_end()
-            return jsonify(error=f"Price refresh failed ({type(exc).__name__})"),503
+            from ..services.scanner_diagnostics import failure
+            return jsonify(failure(exc,"price refresh",request.environ.get("scanner_request_id"))),503
         refresh = scan_prices.summary()
+        price_errors = dict((scan_prices._active.get() or {}).get("errors",{}))
         unavailable = [sym for sym in symbols if sym.upper() not in fresh]
         symbols = [sym for sym in symbols if sym.upper() in fresh]
         if benchmark not in fresh or not symbols:
             profiling.request_scope_end()
-            return jsonify(error="Fresh benchmark or watchlist prices unavailable. Query stopped.",refresh=refresh),503
+            return jsonify(error=scan_prices.failure_message(benchmark),stage="price refresh",request_id=request.environ.get("scanner_request_id"),price_errors=price_errors,refresh=refresh),503
         scan_deadline = max(1,scan_deadline-int(time.monotonic()-started))
 
     _scan_backfills = _ScanBackfills()
@@ -12098,6 +12132,7 @@ def _api_run_impl():
     # and issue its own per-symbol SELECT on a cache miss. Warms the
     # existing lru_cache'd _local_daily_history_cached() so per-symbol
     # lookups below hit memory, not SQLite.
+    request.environ["scanner_stage"] = "history loading"
     _bulk_preload_daily_history(symbols)
     if not _staged and any(tf in ("1h", "2h", "4h") for tf in req_tfs):
         _bulk_preload_intraday_history(symbols)
@@ -12134,7 +12169,7 @@ def _api_run_impl():
             if res:
                 snapshots.append(res)
             elif err:
-                errors.append({"symbol":sym,"error":err})
+                errors.append({"symbol":sym,"error":err,"stage":"history / staged evaluation"})
         if timed_out_symbols:
             print(f"[scanner_builder] deadline: {len(timed_out_symbols)} symbols deferred or timed out")
     finally:
@@ -12142,7 +12177,7 @@ def _api_run_impl():
 
     if refresh is not None:
         refresh["ready"] = len(snapshots)
-        errors.extend({"symbol":s,"error":"Fresh prices unavailable"} for s in unavailable)
+        errors.extend({"symbol":s,"error":price_errors.get(s,"Fresh prices unavailable"),"stage":"price refresh"} for s in unavailable)
     rs_vals = [r.get("relative_strength") for r in snapshots if r.get("relative_strength") is not None]
     rs_sorted = sorted(rs_vals)
     n = len(rs_sorted)
@@ -12187,6 +12222,7 @@ def _api_run_impl():
     except Exception:
         _optimized_root = root  # never let a rewrite bug block scanning -- fall back to the original tree
 
+    request.environ["scanner_stage"] = "condition evaluation"
     passed: List[Dict[str, Any]] = []
     for r in snapshots:
         try:
@@ -12199,6 +12235,8 @@ def _api_run_impl():
         except Exception as e:
             ok = False
             r.setdefault("scan_error", str(e))
+            from ..services.scanner_diagnostics import evaluation_error
+            errors.append(evaluation_error(e,r))
         if ok:
             r["reason"] = _explain(root, r, shift=0, tf_default=default_tf)
             passed.append(r)
@@ -12207,10 +12245,15 @@ def _api_run_impl():
     if limit > 0:
         passed = passed[:limit]
 
+    request.environ["scanner_stage"] = "result columns and formatting"
     for r in passed:
         if defer_flow:
             _enrich_scan_flow(r)
         r["_result_columns"] = _eval_result_columns(r, parsed_columns, default_tf=default_tf)
+        for column,message in r['_result_columns'].get('_errors',{}).items():
+            definition = next((c for c in parsed_columns if c.get('label')==column),{})
+            if not definition.get('error'):
+                errors.append(dict(symbol=r.get('symbol'),column=column,expression=definition.get('expr'),error=message,stage='result column'))
 
     summary = _build_scan_summary(passed)
     # Diagnostics must not force deferred timeframe work on rejected symbols.
@@ -12272,6 +12315,7 @@ def _api_run_impl():
         # above.
         r.pop("_eval_memo", None)
         r.pop("_eval_memo_keepalive", None)
+        r.pop("_scan_diagnostic", None)
 
     passed = _json_safe(passed)
     summary = _json_safe(summary)
@@ -12296,6 +12340,7 @@ def _api_run_impl():
     return jsonify({
         "ok": True,
         "query_text": query_text,
+        "request_id": request.environ.get("scanner_request_id"),
         "default_timeframe": default_tf,
         "benchmark": benchmark,
         "watchlist_id": watchlist_id,
@@ -12312,6 +12357,7 @@ def _api_run_impl():
         "optimizer_profile": _optimizer_profile,
         "errors": errors[:50],
         "error_count": len(errors),
+        "column_errors": [dict(column=c.get("label"),expression=c.get("expr"),error=c["error"]) for c in parsed_columns if c.get("error")],
         "timed_out_symbols": timed_out_symbols,
         "loaded_count": len(snapshots),
         "symbols": symbols,
@@ -12894,4 +12940,5 @@ def api_custom_primitives_delete(name):
         return jsonify(ok=True)
     except ValueError as exc:
         return jsonify(error=str(exc)),400
+
 
