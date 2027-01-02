@@ -195,6 +195,11 @@ function fmtSourceMeta(s) {
     parts.push(wl ? `watchlist: ${wl.name}` : 'watchlist: all with options OI');
     parts.push(`min confidence ${s.min_confidence ?? 40}%`);
   }
+  if(s.kind==='leadership_bases'){
+    try{const c=JSON.parse(s.query_text||'{}');parts.push(c.timeframe||'1d',c.direction||'both',c.profile||'leadership',c.option_check?'option checks ON':'option checks OFF');
+      const w=state.watchlists.find(w=>String(w.id)===String(s.watchlist_id));parts.push(w?'watchlist: '+w.name:'symbols: '+(c.symbols||[]).join(', '));
+    }catch{parts.push('Invalid Leadership & Bases configuration');}
+  }
   if(s.kind==='pa10'){
     try{const c=JSON.parse(s.query_text||'{}');parts.push(c.timeframe||'5m');parts.push((c.setups||[]).length+' selected setups');
       const watch=state.watchlists.find(w=>String(w.id)===String(s.watchlist_id));parts.push(watch?'watchlist: '+watch.name:'symbols: '+(c.symbols||[]).join(', '));
@@ -210,7 +215,7 @@ function fmtSourceMeta(s) {
   return parts;
 }
 
-const KIND_LABELS = { pa10: 'Price Action 10', cvd_capture: 'CVD aggregate capture', ema_context: 'EMA Context', earnings_swing: 'Earnings continuation', trade_scanner: 'Trade Scanner', dashboard_tile: 'Dashboard Tile', scanner_query: 'Scanner Query', swing_positioning: 'Swing Positioning Scanner', impulse_cisd: 'Impulse & CISD', price_patterns: 'Price Action Patterns' };
+const KIND_LABELS = { leadership_bases: 'Leadership & Bases', pa10: 'Price Action 10', cvd_capture: 'CVD aggregate capture', ema_context: 'EMA Context', earnings_swing: 'Earnings continuation', trade_scanner: 'Trade Scanner', dashboard_tile: 'Dashboard Tile', scanner_query: 'Scanner Query', swing_positioning: 'Swing Positioning Scanner', impulse_cisd: 'Impulse & CISD', price_patterns: 'Price Action Patterns' };
 
 function renderSources() {
   const wrap = $('sn-sources');
@@ -415,6 +420,7 @@ function levelLabel(s) {
   } catch { return 'Level Trades'; }
 }
 function setKindPanel(kind) {
+  if(kind==='leadership_bases'){window.location.href='/leadership-bases/';return;}
   const changedKind=state.editingKind!==kind;
   if(kind==='mrt_scanner' && !state.editingSourceId){
     $('sn-f-schedule-kind').value='time';
@@ -484,6 +490,7 @@ async function loadPa10Editor(){
 }
 
 function openSourceModal(source = null) {
+  if(source?.kind==='leadership_bases'){window.location.href='/leadership-bases/?source_id='+encodeURIComponent(source.id);return;}
   if(source?.kind==='cvd_capture'){window.location.href='/mrt-scanner/cvd?source_id='+encodeURIComponent(source.id);return;}
   if(source?.kind==='ema_context'){window.location.href='/mrt-scanner/ema-context?source_id='+encodeURIComponent(source.id);return;}
   showModalError('');
