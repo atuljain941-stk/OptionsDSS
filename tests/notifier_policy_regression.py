@@ -53,6 +53,15 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(stamp=stamp,mode=mode):
                 self.assertEqual(policy.session_open({'run_session':mode},datetime.fromisoformat(stamp)),want)
 
+    def test_live_equity_always_sources_are_session_aware(self):
+        source = dict(kind='scanner_query',run_session='always',candle_session='regular',refresh_before_run=1)
+        for stamp in ('2027-01-01T12:00:00-05:00','2027-01-04T00:29:00-05:00','2027-01-04T19:47:00-05:00'):
+            self.assertFalse(policy.session_open(source,datetime.fromisoformat(stamp)))
+        self.assertTrue(policy.session_open(source,datetime.fromisoformat('2027-01-04T10:30:00-05:00')))
+        self.assertTrue(policy.session_open(dict(source,candle_session='extended'),datetime.fromisoformat('2027-01-04T19:47:00-05:00')))
+        self.assertTrue(policy.session_open(dict(source,refresh_before_run=0),datetime.fromisoformat('2027-01-01T12:00:00-05:00')))
+        self.assertTrue(policy.session_open(dict(source,kind='mrt_scanner'),datetime.fromisoformat('2027-01-04T00:29:00-05:00')))
+
     def test_common_gate_all_sources_and_preview_bypass(self):
         called=[]
         @policy.scoped
@@ -139,6 +148,25 @@ class CandleTests(unittest.TestCase):
             self.assertIn('QQQ: Provider request failed: TimeoutError',message)
         with patch.object(prices,'_sessions',return_value=self.cal),patch.object(prices,'_download',side_effect=TimeoutError):
             run()
+
+    def test_scheduled_validation_fallback_recovers_only_invalid_primary(self):
+        fallback = importlib.import_module(PKG+'.services.price_fallback')
+        good = self.regular()
+        bad = good.copy()
+        bad.index = bad.index + pd.Timedelta(minutes=30)
+        raw = pd.concat({'SPY':bad,'QQQ':good},axis=1)
+        raw.attrs['providers'] = {'SPY':'tastytrade','QQQ':'tastytrade'}
+        @policy.scoped
+        @prices.scoped
+        def run(source,scheduled=False):
+            self.assertEqual(prices.prepare(['SPY','QQQ'],self.now),['SPY','QQQ'])
+            self.assertEqual(prices.recovery_summary()['recovered'],1)
+            self.assertEqual(prices.quote('SPY')['source'],'yfinance')
+            self.assertEqual(prices.quote('QQQ')['source'],'tastytrade')
+        with patch.object(policy,'session_open',return_value=True),patch.object(prices,'_sessions',return_value=self.cal),patch.object(prices,'_download',return_value=raw),patch.object(fallback,'enabled',return_value=True),patch.object(fallback,'history',return_value=good) as recover:
+            run({'kind':'scanner_query','refresh_before_run':True},scheduled=True)
+            self.assertEqual(recover.call_count,1)
+            self.assertEqual(recover.call_args.args,('SPY',))
 
     def test_snapshot_recalculated_instead_of_reusing_prior_ema(self):
         tree=ast.parse((ROOT/'oiapp/scanners/scanner_builder.py').read_text())

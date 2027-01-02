@@ -55,6 +55,28 @@ class Tests(unittest.TestCase):
   result=dict(ok=True,failed=2,skipped=5,sample_errors=[dict(symbol='QQQ',timeframe='1h',error='No history')])
   self.assertTrue(fail.has_failure(result));self.assertIn('QQQ 1h: No history',fail.describe(result))
   fail.report_result('a','A',result);self.assertEqual(len(self.rows()),1)
+ def test_partial_price_incident_is_degraded_and_deduplicated(self):
+  result=dict(ok=True,partial=True,warning='Partial price refresh: 22/24 symbols ready; 2 skipped. No stale prices used.',prices=dict(cached=0,refreshed=22,unavailable=2),total=24,scanned=22,benchmark_ready=True)
+  fail.report_result('source:17','Hourly',result)
+  self.assertEqual(len(self.rows()),0)
+  incident=fail.list_incidents()['incidents'][0]
+  self.assertEqual(incident['severity'],'degraded');self.assertAlmostEqual(incident['coverage'],22/24)
+  self.assertIn('22/24',incident['reason'])
+  fail.report_result('source:17','Hourly',result);fail.report_result('source:17','Hourly',result)
+  self.assertEqual(len(self.rows()),1)
+  result.update(warning='Partial price refresh: 21/24 symbols ready; 3 skipped. No stale prices used.',scanned=21,prices=dict(cached=0,refreshed=21,unavailable=3))
+  fail.report_result('source:17','Hourly',result);self.assertEqual(len(self.rows()),1)
+  fail.report_result('source:17','Hourly',dict(ok=True))
+  self.assertEqual(fail.list_incidents()['counts']['resolved'],1)
+ def test_changing_symbol_counts_do_not_create_new_candle_incidents(self):
+  fail.record('a','A',False,'SPY: No usable session bars; 206 more unavailable',self.now)
+  fail.record('a','A',False,'SPY: No usable session bars; 220 more unavailable',self.now+timedelta(hours=1))
+  self.assertEqual(len(self.rows()),1)
+  self.assertIn('Next action:',self.rows()[0]['message'])
+ def test_partial_with_delivery_failure_is_not_degraded(self):
+  result=dict(ok=True,partial=True,warning='Partial price refresh: 22/24 symbols ready',prices=dict(refreshed=22,unavailable=2),alerts=[dict(symbol='SPY',telegram_ok=False)])
+  self.assertFalse(fail.price_degraded(result))
+  fail.report_result('a','A',result);self.assertEqual(len(self.rows()),1)
  def test_skip_and_zero_matches_do_not_alert_or_resolve_open_incident(self):
   fail.record('a','A',False,'timeout',self.now)
   for value in ('paused','skipped','busy','cancelled'):fail.report_result('a','A',{value:True,'ok':True})

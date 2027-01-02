@@ -75,6 +75,12 @@ def api_run_now(job_key: str):
     return jsonify(result)
 
 
+@scheduler_hub_bp.route("/api/operations", methods=["GET"])
+def api_operations():
+    from .job_failures import list_incidents
+    return jsonify(ok=True, **list_incidents())
+
+
 @scheduler_hub_bp.route("/api/history", methods=["GET"])
 def api_history():
     """Persistent run history (start/end/duration/status) for every job --

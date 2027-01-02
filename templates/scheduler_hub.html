@@ -69,6 +69,12 @@
       </div>
     </div>
 
+    <div class="sh-card">
+      <div class="sh-group-title" style="margin-top:0">Operations Health</div>
+      <div class="sh-sub" id="sh-operations-summary">Loading incident status…</div>
+      <div id="sh-operations" aria-live="polite"></div>
+    </div>
+
     <div id="sh-groups"></div>
 
     <div class="sh-card">
@@ -112,6 +118,43 @@
       }
     }
     loadIntegrations();
+
+    async function loadOperations() {
+      const summary = document.getElementById('sh-operations-summary');
+      const list = document.getElementById('sh-operations');
+      try {
+        const response = await fetch('/scheduler-hub/api/operations');
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error('Unavailable');
+        const c = data.counts || {};
+        summary.textContent = (c.error || 0) + ' active failures · ' + (c.degraded || 0) +
+          ' degraded · ' + (c.resolved || 0) + ' resolved incident keys';
+        const rows = (data.incidents || []).slice(0, 30).map(i => {
+          const row = document.createElement('div');
+          row.className = 'sh-job';
+          const title = document.createElement('div');
+          title.className = 'sh-job-title';
+          title.textContent = (i.active ? i.severity.toUpperCase() : 'RESOLVED') + ' · ' + i.label;
+          const reason = document.createElement('div');
+          reason.className = 'sh-job-desc';
+          reason.textContent = i.reason || '';
+          const detail = document.createElement('div');
+          detail.className = 'sh-job-meta';
+          detail.textContent = i.occurrences + ' occurrence(s) · ' + (i.last_checked ? new Date(i.last_checked*1000).toLocaleString() : '') +
+            (i.coverage == null ? '' : ' · ' + (100*i.coverage).toFixed(1) + '% coverage');
+          const action = document.createElement('div');
+          action.className = 'sh-job-desc';
+          action.textContent = i.active && i.action ? 'Next action: ' + i.action : '';
+          row.append(title, reason, detail, action);
+          return row;
+        });
+        list.replaceChildren(...rows);
+      } catch (_) {
+        summary.textContent = 'Operations status unavailable; check application logs.';
+      }
+    }
+    loadOperations();
+    setInterval(loadOperations, 15000);
 
     async function loadHistory() {
       try {

@@ -924,10 +924,12 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
 
     req_tfs = _required_timeframes(root, default_tf=default_timeframe)
     benchmark = (benchmark or "SPY").upper()
+    total = len(symbols)
     fresh = set(scan_prices.prepare([benchmark,"SPY",*symbols]))
     symbols = [s for s in symbols if s.upper() in fresh]
+    coverage = dict(total=total, scanned=len(symbols), benchmark_ready=benchmark in fresh)
     if not symbols or benchmark not in fresh:
-        return {"ok":False,"error":scan_prices.failure_message(benchmark=benchmark)}
+        return dict(ok=False,error=scan_prices.failure_message(benchmark=benchmark),**coverage)
     passed: List[Dict[str, Any]] = []
     evaluation_errors=[]
     from ..services.task_executor import get_background_executor
@@ -963,6 +965,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
         result=_send_combined_alert(passed, source_id=source_id, source_kind=source_kind,
                                      source_label=source_label, score_expr=score_expr,
                                      symbols_scanned=len(symbols), dry_run=dry_run)
+        result.update(coverage, evaluated=len(symbols)-len(evaluation_errors))
         if evaluation_errors:result.update(partial=True,errors=evaluation_errors[:10])
         return result
 
@@ -1041,7 +1044,7 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
 
     return {
         "ok": True,
-        "scanned": len(symbols),
+        **coverage, "evaluated": len(symbols)-len(evaluation_errors),
         "candidates": len(passed),
         "sent": len(sent),
         "skipped_duplicate": len(skipped),
@@ -1386,6 +1389,9 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
+    if scan_prices.active() is True:
+        result.setdefault('prices',scan_prices.summary())
+        result.setdefault('price_recovery',scan_prices.recovery_summary())
     if result.get('ok') and kind not in ('ema_context','cvd_capture','pa10'):
         warning = scan_prices.partial_warning(result.get('prices') or scan_prices.summary())
         if warning:

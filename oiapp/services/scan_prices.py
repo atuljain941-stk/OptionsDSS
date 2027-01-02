@@ -34,6 +34,7 @@ def scoped(fn):
             result = fn(*args, **kwargs)
             if isinstance(result,dict) and _active.get():
                 result.setdefault("prices", summary())
+                result.setdefault("price_recovery", recovery_summary())
                 if alert_source_policy.current():
                     result.setdefault('price_errors', dict(list(_active.get().get('errors', {}).items())[:32]))
                 result.setdefault('price_providers', {s:i.get('provider','unknown') for s,i in _active.get().get('items',{}).items()})
@@ -50,6 +51,11 @@ def active():
 def summary():
     state = _active.get() or {}
     return {k:state.get(k,0) for k in ("cached","refreshed","unavailable")}
+
+
+def recovery_summary():
+    state = _active.get() or {}
+    return dict(state.get('recovery', {}))
 
 
 def failure_message(benchmark=None):
@@ -300,6 +306,47 @@ def native_intraday(symbol, tf):
         return result.copy()
 
 
+def _recover_missing(symbols, items, errors, providers, cal, now, extended, deadline):
+    """One bounded read-only recovery pass, never replay an alert-producing job.
+
+    The adapter already falls back on transport errors. Here, recover primary
+    candles that arrived but failed session/coverage validation. Never shift
+    timestamps or mix providers to manufacture a completed bar.
+    """
+    from .price_refresh import budget as refresh_budget, histories
+    from .price_fallback import history, enabled
+    recovery = dict(attempted=0, recovered=0, remaining=len(errors))
+    if not enabled() or monotonic() >= deadline:
+        return recovery
+    # Retry a bounded number; benchmark(s) are first in the original request.
+    candidates = [s for s in symbols if s in errors and providers.get(s) == 'tastytrade'][:8]
+    if not candidates:
+        return recovery
+    recovery['attempted'] = len(candidates)
+    with refresh_budget(deadline):
+        frames, failures = histories(candidates, lambda s: history(
+            s, period='60d', interval='30m' if extended else '1h',
+            prepost=extended, refresh=True))
+    for sym, frame in frames.items():
+        try:
+            item = (_parse_extended if extended else _parse)(frame, cal, now)
+            item['provider'] = 'yfinance'
+            item['quote']['source'] = 'yfinance'
+            key = (sym, 'extended') if extended else sym
+            items[sym] = _cache[key] = item
+            _cache.move_to_end(key)
+            if len(_cache)>1800:
+                _cache.popitem(last=False)
+            errors.pop(sym, None)
+            recovery['recovered'] += 1
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError) as exc:
+            errors[sym] = (errors[sym]+'; Yahoo validation: '+str(exc))[:240]
+    for sym, reason in failures.items():
+        errors[sym] = (errors[sym]+'; Yahoo recovery: '+reason)[:240]
+    recovery['remaining'] = len(errors)
+    return recovery
+
+
 def prepare(symbols, now=None, budget=90):
     """Share successful batches across sources. Never fall back to stale data."""
     state = _active.get()
@@ -312,15 +359,21 @@ def prepare(symbols, now=None, budget=90):
     symbols = list(dict.fromkeys(s.upper() for s in symbols))
     items = {}
     errors = {}
-    state.update(items=items,cached=0,refreshed=0,unavailable=len(symbols),errors=errors)
+    state.update(items=items,cached=0,refreshed=0,unavailable=len(symbols),errors=errors,recovery={})
+    providers = {}
     policy = alert_source_policy.current()
     extended = policy.get('candle_session') == 'extended'
     force = policy.get('refresh_before_run', False)
     if not symbols:
         return []
     cal = _sessions(now)
+    if cal.empty:
+        errors.update({s:'No exchange session in history window' for s in symbols})
+        return []
     close = cal.iloc[-1].market_close
     deadline = monotonic()+max(0,min(90,budget))
+    # Reserve a small part of the existing budget for validation fallback.
+    primary_deadline = deadline - min(12,max(0,budget)*.15) if policy.get('scheduled') else deadline
     if not _lock.acquire(timeout=max(0,min(5,deadline-monotonic()))):
         errors.update({s:'Price refresh busy; retry next run' for s in symbols})
         return []
@@ -342,18 +395,19 @@ def prepare(symbols, now=None, budget=90):
         # placed immediately after it by notifier/builder callers.
         missing.sort(key=lambda symbol:symbol!='SPY')
         for start in range(0,len(missing),32):
-            if monotonic()>deadline:
+            if monotonic()>primary_deadline:
                 errors.update({s:'Refresh time budget exceeded' for s in missing[start:]})
                 break
             batch = missing[start:start+32]
             try:
                 from .price_refresh import budget as refresh_budget
-                with refresh_budget(deadline):
+                with refresh_budget(primary_deadline):
                     data = _download(batch)
             except Exception as exc:
                 logging.getLogger(__name__).warning("Scanner price batch unavailable",exc_info=True)
                 errors.update({s:'Provider request failed: '+type(exc).__name__ for s in batch})
                 continue
+            providers.update(data.attrs.get('providers', {}) if data is not None else {})
             for sym in batch:
                 try:
                     provider_error = data.attrs.get('provider_errors',{}).get(sym)
@@ -372,6 +426,8 @@ def prepare(symbols, now=None, budget=90):
                 except (KeyError,ValueError,TypeError,IndexError,AttributeError) as exc:
                     errors[sym] = str(exc)[:180] or type(exc).__name__
                     continue
+        if policy.get('scheduled'):
+            state['recovery'] = _recover_missing(missing, items, errors, providers, cal, now, extended, deadline)
         state.update(refreshed=len(items)-state["cached"],unavailable=len(symbols)-len(items))
         return [s for s in symbols if s in items]
     finally:
