@@ -184,6 +184,7 @@ def delivery_allowed(payload):
         event=c.execute('SELECT body FROM lb_events WHERE id=?',(payload['event_id'],)).fetchone()
     if not r or not event:return False
     row=json.loads(r[0]);e=json.loads(event[0]);stage=payload['stage']
+    if stage!='Option candidate' and stage not in cfg['alert_stages']:return False
     if row.get('data_error') or row.get('policy')!=payload['policy']:return False
     if (row.get('base') or {}).get('id')!=(e.get('base') or {}).get('id'):return False
     if stage not in ('Invalidated','Expired') and payload['symbol'] not in symbols(src,cfg):return False

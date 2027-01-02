@@ -155,6 +155,7 @@ class ServiceTests(unittest.TestCase):
         with sqlite3.connect(self.db) as con:p=json.loads(con.execute('SELECT payload_json FROM alert_outbox').fetchone()[0])
         with patch.object(service,'market_now',return_value=self.second[0].index[-1]+pd.Timedelta(seconds=20)):
             self.assertTrue(service.delivery_allowed(p));self.src['enabled']=False;self.assertFalse(service.delivery_allowed(p));self.src['enabled']=True
+            original=self.src['query_text'];self.src['query_text']=json.dumps(dict(self.c,alert_stages=[]));self.assertFalse(service.delivery_allowed(p));self.src['query_text']=original
             self.src['refresh_before_run']=False;self.assertTrue(service.delivery_allowed(p))
             self.run_frame(self.third);self.assertFalse(service.delivery_allowed(p))
     def test_native_source_integration_and_page_default(self):
