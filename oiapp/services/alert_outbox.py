@@ -187,7 +187,7 @@ def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
             finally:con.close()
             if not claimed:continue
             ok,err=_dispatch(row)
-        elif row["source"] == "pa10":
+        elif row["source"] in ("pa10", "leadership_bases"):
             con = _conn()
             try:
                 claimed = con.execute("UPDATE alert_outbox SET status='sending' WHERE id=? AND status='pending'", (row['id'],)).rowcount
@@ -197,13 +197,16 @@ def process_due_alerts(limit: int = 50, source=None) -> Dict[str, int]:
             if not claimed:
                 continue
             try:
-                from .price_action10.service import delivery_allowed
+                if row['source'] == 'leadership_bases':
+                    from .leadership_bases.service import delivery_allowed
+                else:
+                    from .price_action10.service import delivery_allowed
                 if delivery_allowed(json.loads(row['payload_json'])):
                     ok, err = _dispatch(row)
                 else:
-                    ok, err = False, 'Price Action 10 event expired, superseded, disabled or changed before delivery'
+                    ok, err = False, row['source']+' event expired, superseded, disabled or changed before delivery'
             except Exception as exc:
-                ok, err = False, 'Price Action 10 delivery requires reconciliation: '+type(exc).__name__
+                ok, err = False, row['source']+' delivery requires reconciliation: '+type(exc).__name__
         elif row["source"] == "journal_structure":
             con = _conn()
             try:

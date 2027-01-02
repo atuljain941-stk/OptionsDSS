@@ -56,7 +56,7 @@ def session_open(source, now=None):
     now = (now or datetime.now(timezone.utc)).astimezone(ET)
     # Closed-candle scanners need a brief post-close check to evaluate the last
     # regular/extended candle, including daily bars and early session closes.
-    grace = timedelta(minutes=5) if source.get('kind') == 'pa10' else timedelta(0)
+    grace = timedelta(minutes=20) if source.get('kind') == 'leadership_bases' else timedelta(minutes=5) if source.get('kind') == 'pa10' else timedelta(0)
     return any(left <= now < right+grace for left, right in windows(str(now.date()), mode == 'extended'))
 
 
@@ -73,7 +73,7 @@ def scoped(fn):
             # Preview remains available outside the window and cannot send.
             dry_run = kwargs.get('dry_run', args[0] if args else False)
             scheduled = kwargs.get('scheduled', args[1] if len(args)>1 else False)
-            native_preview = source.get('kind') in ('mrt_scanner','impulse_cisd','earnings_swing','pa10') and not scheduled
+            native_preview = source.get('kind') in ('mrt_scanner','impulse_cisd','earnings_swing','pa10','leadership_bases') and not scheduled
             if not (dry_run or native_preview) and not session_open(source):
                 return dict(ok=True, skipped=True, sent=0, candidates=0,
                             note='Outside configured '+config['run_session']+' trading window (America/New_York)',

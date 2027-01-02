@@ -50,7 +50,7 @@ _WATCHER_STARTED = False
 _WATCHER_LOCK = threading.Lock()
 _WATCHER_TICK_SEC = 30  # how often the background loop wakes up to check sources
 
-SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns", "impulse_cisd", "earnings_swing", "ema_context", "cvd_capture", "pa10")
+SOURCE_KINDS = ("trade_scanner", "dashboard_tile", "scanner_query", "swing_positioning", "mrt_scanner", "price_patterns", "impulse_cisd", "earnings_swing", "ema_context", "cvd_capture", "pa10", "leadership_bases")
 
 
 # ── DB helpers ──────────────────────────────────────────────────────────
@@ -1126,6 +1126,9 @@ def create_source(payload: Dict[str, Any]) -> Dict[str, Any]:
     if kind=='ema_context':
         from ..services.ema_context import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload.get('query_text') or '{}'))))
+    if kind=='leadership_bases':
+        from ..services.leadership_bases.service import normalize
+        payload=normalize(payload)
     if kind=='pa10':
         from ..services.price_action10.service import normalize_payload
         payload=normalize_payload(payload)
@@ -1201,6 +1204,9 @@ def update_source(source_id: int, payload: Dict[str, Any]) -> Optional[Dict[str,
     if existing['kind']=='ema_context' and 'query_text' in payload:
         from ..services.ema_context import config
         payload=dict(payload,query_text=json.dumps(config(json.loads(payload['query_text'] or '{}'))))
+    if existing['kind']=='leadership_bases':
+        from ..services.leadership_bases.service import normalize
+        payload=normalize(payload,existing)
     if existing['kind']=='pa10':
         from ..services.price_action10.service import normalize_payload
         payload=normalize_payload(payload,existing)
@@ -1305,6 +1311,9 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
                 source_id=sid,
                 source_label=label,
             )
+        elif kind == "leadership_bases":
+            from ..services.leadership_bases.service import run
+            result=run(source,dry_run=dry_run or not scheduled,scheduled=scheduled)
         elif kind == "pa10":
             from ..services.price_action10.service import run
             result=run(source,dry_run=dry_run or not scheduled,scheduled=scheduled)
@@ -1386,14 +1395,14 @@ def run_source(source: Dict[str, Any], dry_run: bool = False, scheduled: bool = 
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
-    if result.get('ok') and kind not in ('ema_context','cvd_capture','pa10'):
+    if result.get('ok') and kind not in ('ema_context','cvd_capture','pa10','leadership_bases'):
         warning = scan_prices.partial_warning(result.get('prices') or scan_prices.summary())
         if warning:
             result.update(partial=True,warning=warning)
     if scheduled and not dry_run and sid is not None:
         from ..services.job_failures import has_failure,describe
         if has_failure(result):result.setdefault('warning',describe(result))
-    if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd','earnings_swing','ema_context','cvd_capture','pa10') or scheduled):
+    if sid is not None and not dry_run and (kind not in ('mrt_scanner','impulse_cisd','earnings_swing','ema_context','cvd_capture','pa10','leadership_bases') or scheduled):
         _mark_source_run(sid, int(result.get("sent") or 0), result.get('warning') if result.get("ok") else result.get("error"))
     if scheduled and not dry_run and sid is not None:
         from ..services.job_failures import report_source
