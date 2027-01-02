@@ -123,7 +123,7 @@ def run(out):
    page.set_viewport_size(dict(width=390,height=844))
    page.locator('#scanDiagnostics').scroll_into_view_if_needed();page.screenshot(path=str(out/'scanner-errors-mobile.png'))
    MODE='ok';page.click('#runBtn')
-   page.wait_for_function("document.querySelector('#scanDiagnostics').hidden")
+   page.wait_for_function("document.querySelector('#scanDiagnostics').hidden && document.querySelector('#status').textContent.includes('Done')")
    assert 'Done' in page.locator('#status').inner_text()
    assert not errors,errors
    (out/'scanner-timeframe-report.json').write_text(json.dumps(dict(passed=True,requests=len(POSTS),errors=errors),indent=2));browser.close()

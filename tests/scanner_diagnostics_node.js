@@ -21,5 +21,10 @@ const response=(body,status=200)=>({status,text:async()=>typeof body==='string'?
   assert(!JSON.stringify(d.report({error:'access_token="SECRET" client_secret=PASSWORD Bearer xyz.token'},500)).includes('SECRET'));
   assert.equal(d.report({count:0,errors:[],timed_out_symbols:['QQQ']}).errors[0].stage,'timeout');
   assert.equal(d.report({price_errors:{SPY:'Provider unavailable'}},503).errors[0].symbol,'SPY');
+  let release;const priorSuccess=success;
+  const old=d.execute({}, {...options,fetcher:()=>new Promise(resolve=>release=resolve)});
+  await d.execute({}, {...options,fetcher:async()=>response({error:'Newer request failed'},500)});
+  release(response({count:0,results:[]}));assert.equal((await old).superseded,true);assert.equal(success,priorSuccess);
+  assert(statuses.at(-1).includes('Newer request failed'));
   console.log('Scanner diagnostic response, failure, partial-result and redaction checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

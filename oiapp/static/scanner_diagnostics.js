@@ -32,7 +32,7 @@
       error_count:count||rows.length,errors:rows.slice(0,100).map(r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,text(v)]))),suggestions:[...new Set(fixes.map(text))],
       shown:rows.length,reported_error_count:Number(data.error_count)||0};
   }
-  let latest=null;
+  let latest=null, sequence=0;
   function render(value) {
     latest=value;
     if(typeof document==='undefined')return;
@@ -54,6 +54,7 @@
     button.onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(latest,null,2));button.textContent='Copied';}catch{add('pre',JSON.stringify(latest,null,2));button.disabled=true;}};
   }
   async function execute(payload, options={}) {
+    const token=++sequence;
     const operation=options.operation||'Scan', started=Date.now();let status=0,stage='request';render(null);
     try {
       const fetcher=options.fetcher||fetch;
@@ -65,13 +66,16 @@
       }
       if(!data || typeof data!=='object' || Array.isArray(data))data={error:'Server returned an invalid scanner response',stage:'response decoding'};
       if(!data.error && data.ok!==false && status<400 && (!Array.isArray(data.results) || !Number.isFinite(Number(data.count))))data={error:'Server returned an invalid scanner response',stage:'response decoding'};
+      if(token!==sequence)return {data,superseded:true};
       const diagnostics=report(data,status,operation);
       if(diagnostics?.fatal){render(diagnostics);options.onStatus?.(`${operation} failed: ${diagnostics.message}`);options.onFailure?.(diagnostics);return {data,diagnostics};}
       stage='display';await options.onSuccess?.(data,Date.now()-started,!!diagnostics);
+      if(token!==sequence)return {data,superseded:true};
       render(diagnostics);
       if(diagnostics)options.onStatus?.(`${operation} incomplete: ${diagnostics.error_count} issue(s). See error details below.`);
       return {data,diagnostics};
     } catch(error) {
+      if(token!==sequence)return {superseded:true};
       const diagnostics=report({error:text(error?.message || String(error) || "Unknown browser error"),stage},status,operation);
       render(diagnostics);options.onStatus?.(`${operation} failed: ${diagnostics.message}`);options.onFailure?.(diagnostics);
       return {diagnostics};
