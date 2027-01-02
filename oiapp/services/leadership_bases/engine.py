@@ -159,7 +159,7 @@ def analyze(bars,market,sector,cfg,previous=None,extras=None):
     alignment=market_context['state']==wanted and (not ex.get('sector_applicable',True) or sector_context['state']==wanted)
     chart=[dict(time=t.isoformat(),open=float(r.Open),high=float(r.High),low=float(r.Low),close=float(r.Close)) for t,r in f.tail(80).iterrows()]
     row=dict(side=side,state=state,event=event,baseline=baseline,bar_close=f.index[-1].isoformat(),close=float(b.Close),base=frozen,
-        score=reading['score'],checks=reading['checks'],market_regime=market_context,sector_regime=sector_context,sector=ex.get('sector') or {},
+        score=reading['score'],checks=reading['checks'],disabled_checks=(["growth"] if not c['require_growth'] else [])+(["sector_relative_strength"] if not c['require_sector'] else []),market_regime=market_context,sector_regime=sector_context,sector=ex.get('sector') or {},
         alignment=bool(alignment),growth=growth,story=ex.get('story'),data_error=None,chart=chart,
         metrics=dict(impulse=reading['impulse'],rs=rs,sector_rs=sr,contraction=contraction,volume_dryup=dryup,demand_proxy=reading['demand'],
             dollar_volume=float(dollar_volume),extension_atr=float((b.Close-b.ema13)/b.atr),relative_volume=float(b.Volume/f.Volume.iloc[-21:-1].mean())))

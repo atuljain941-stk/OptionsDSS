@@ -54,7 +54,7 @@ class EngineTests(unittest.TestCase):
             with self.subTest(c=c),self.assertRaises(ValueError):engine.config(c)
     def test_frozen_lifecycle_and_first_retest(self):
         c,(f,m,r),(f2,m2,t),(f3,m3,ret)=lifecycle()
-        self.assertEqual(r['state'],'Ready');self.assertTrue(r['baseline']);self.assertTrue(all(r['checks'].values()),r['checks'])
+        self.assertIn('growth',r['disabled_checks']);self.assertEqual(r['state'],'Ready');self.assertTrue(r['baseline']);self.assertTrue(all(r['checks'].values()),r['checks'])
         self.assertEqual(t['state'],'Triggered');self.assertFalse(t['baseline']);self.assertEqual(t['base']['id'],r['base']['id'])
         self.assertEqual(t['base']['trigger'],r['base']['trigger']);self.assertEqual(ret['state'],'Retest');self.assertEqual(ret['event'],'Retest')
         inv=ret['base']['invalidation'];f4=append(f3,[inv+.1,inv+.2,inv-1.5,inv-1,3e6]);m4=append(m3,[90,90.5,89.5,90,2e6])

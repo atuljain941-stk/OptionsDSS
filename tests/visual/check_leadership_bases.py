@@ -56,7 +56,7 @@ def run(out):
             browser=p.chromium.launch();page=browser.new_page(viewport=dict(width=1440,height=1050));errors=[]
             page.on('pageerror',lambda e:errors.append(str(e)));page.goto(f'http://127.0.0.1:{server.server_port}/')
             page.wait_for_selector('#lb-num-base_bars',state='attached');page.wait_for_function('!document.querySelector("#lb-save").disabled');assert not POSTS
-            assert not page.is_checked('#lb-option-check');assert not page.is_checked('#lb-enabled');assert page.is_checked('#lb-refresh')
+            assert not page.is_visible('#lb-symbol-wrap');assert page.is_visible('#lb-watch-wrap');assert not page.is_checked('#lb-option-check');assert not page.is_checked('#lb-enabled');assert page.is_checked('#lb-refresh')
             page.select_option('#lb-watch','1');page.fill('#lb-label','Options · Daily leaders');page.select_option('#lb-profile','credit_vertical')
             page.click('#lb-save');page.wait_for_function('document.querySelector("#lb-status").textContent.includes("saved")')
             saved=POSTS[-1][1];assert not saved['config']['option_check'] and not saved['enabled']
