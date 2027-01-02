@@ -927,9 +927,9 @@ def _run_scanner_query(*, query_text: str, watchlist_id: Optional[str], benchmar
     total = len(symbols)
     fresh = set(scan_prices.prepare([benchmark,"SPY",*symbols]))
     symbols = [s for s in symbols if s.upper() in fresh]
-    coverage = dict(total=total, scanned=len(symbols), benchmark_ready=benchmark in fresh)
-    if not symbols or benchmark not in fresh:
-        return dict(ok=False,error=scan_prices.failure_message(benchmark=benchmark),**coverage)
+    coverage = dict(total=total, scanned=len(symbols), benchmark_ready=benchmark in fresh and 'SPY' in fresh)
+    if not symbols or not coverage['benchmark_ready']:
+        return dict(ok=False,error=scan_prices.failure_message(benchmark=benchmark if benchmark not in fresh else 'SPY'),**coverage)
     passed: List[Dict[str, Any]] = []
     evaluation_errors=[]
     from ..services.task_executor import get_background_executor

@@ -151,7 +151,9 @@ def record(key,label,ok,reason='',now=None,*,severity='error',coverage=None):
         con.execute('''INSERT INTO job_failure_incidents(job_key,label,active,first_failed,last_checked,occurrences,reason)
             VALUES(?,?,1,?,?,1,?) ON CONFLICT(job_key) DO UPDATE SET label=excluded.label,active=1,
             first_failed=CASE WHEN active=0 THEN excluded.first_failed ELSE first_failed END,
-            last_checked=excluded.last_checked,occurrences=CASE WHEN active=0 THEN 1 ELSE occurrences+1 END,reason=excluded.reason''',
+            last_checked=excluded.last_checked,occurrences=CASE WHEN active=0 THEN 1 ELSE occurrences+1 END,reason=excluded.reason,
+            last_notified=CASE WHEN active=0 THEN NULL ELSE last_notified END,
+            fingerprint=CASE WHEN active=0 THEN NULL ELSE fingerprint END''',
             (key,label,stamp,stamp,reason))
         con.execute('UPDATE job_failure_incidents SET severity=?,cause=?,action=?,coverage=?,resolved_at=NULL WHERE job_key=?',(severity,cause,action,coverage,key))
         if not notify:con.commit();return None

@@ -21,4 +21,4 @@ jobs:
       - run: python tests/job_failures_regression.py
       - run: python tests/notifier_policy_regression.py
       - run: python tests/price_refresh_regression.py
-      - run: python tests/scheduler_budget_regression.py
+      - run: PYTHONPATH=. python tests/scheduler_budget_regression.py
